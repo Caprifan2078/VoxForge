@@ -44,6 +44,8 @@ class StreamConfig:
 
 STABLE=StreamConfig()
 FAST=StreamConfig(600,120,280)
+# Experimental: same one-second model context, shorter forward hop.
+RAPID=StreamConfig(400,80,520)
 
 
 class Stitcher:
@@ -164,6 +166,22 @@ def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_c
     limit=config.hop_ms*.8/1000
     return {"max_seconds":max(times),"limit_seconds":limit,"eligible":max(times)<=limit}
 
+def auto_profile(probe,cancel=lambda:False):
+    """Probe the shared one-second context once, then the stable context if needed."""
+    if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
+    fast=probe(RAPID)
+    elapsed=fast["max_seconds"]
+    if not math.isfinite(elapsed) or elapsed<0:raise ValueError("Invalid preflight timing")
+    if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
+    for profile in (RAPID,FAST):
+        if elapsed<=profile.hop_ms*.8/1000:return profile
+    stable=probe(STABLE)
+    elapsed=stable["max_seconds"]
+    if not math.isfinite(elapsed) or elapsed<0:raise ValueError("Invalid preflight timing")
+    if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
+    if elapsed<=STABLE.hop_ms*.8/1000:return STABLE
+    raise RuntimeError(f"CPU не успевает даже в стабильном режиме ({elapsed*1000:.0f} мс). Микрофон не открыт. Используйте быстрый DSP LIVE или другой CPU/GPU.")
+
 def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None):
     """Actual mic -> selected output. Delayed prototype; requires physical testing."""
     import sounddevice as sd
@@ -180,10 +198,14 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     if progress:progress({"phase":"preflight","hops":0})
     model.reference_embedding(reference)
     if cancel():return {"hops":0,"max_compute_seconds":0.}
-    if config==FAST:
-        probe=probe_profile(lambda x,i:model.convert(x,reference,seed=i,strength=strength,match_volume=match_volume)[0],reference,config,cancel)
+    def measure(profile):
+        return probe_profile(lambda x,i:model.convert(x,reference,seed=i,strength=strength,match_volume=match_volume)[0],reference,profile,cancel)
+    if config is None:
+        config=auto_profile(measure,cancel)
+    else:
+        probe=measure(config)
         if not probe["eligible"]:
-            raise RuntimeError(f"Fast LIVE unavailable: preflight {probe['max_seconds']*1000:.0f} ms; safe budget {probe['limit_seconds']*1000:.0f} ms. Choose the standard profile.")
+            raise RuntimeError(f"CPU не успевает: {probe['max_seconds']*1000:.0f} мс; бюджет {probe['limit_seconds']*1000:.0f} мс. Выберите авто или более стабильный режим. Микрофон не открыт.")
     if cancel():return {"hops":0,"max_compute_seconds":0.}
     buffers=AudioBuffers(channels,config)
     stitch=Stitcher(lambda x,i:model.convert(x,reference,seed=i,strength=strength,match_volume=match_volume)[0],config)
@@ -196,7 +218,7 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
         if not buffers.exchange(indata,outdata,frames):raise sd.CallbackAbort
     # Worker holds at most one window plus a capture block. No unbounded queue.
     assembler=CaptureAssembler(config);max_compute=0.
-    if progress:progress({"phase":"buffering","hops":0})
+    if progress:progress({"phase":"buffering","hops":0,"profile_ms":config.hop_ms})
     with sd.RawStream(device=(input_id,output_id),channels=(1,channels),
                       dtype="int16",samplerate=DEVICE_RATE,blocksize=BLOCK,
                       latency="high",callback=callback) as stream:
