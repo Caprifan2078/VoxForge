@@ -25,6 +25,9 @@ cp vendor/rnnoise/COPYING app/src/main/assets/licenses/RNNoise.txt
 cp vendor/stretch/LICENSE.txt app/src/main/assets/licenses/Signalsmith-Stretch.txt
 cp vendor/linear/LICENSE.txt app/src/main/assets/licenses/Signalsmith-Linear.txt
 
+# Android CI receives already verified neural assets from the host QA job.
+if [[ "${VOX_SKIP_NEURAL:-0}" == 1 ]]; then exit 0; fi
+
 # Silero VAD is bundled, not downloaded by the installed app. Refuse mismatched weights.
 mkdir -p app/src/main/assets/models
 model=app/src/main/assets/models/silero_vad.onnx
@@ -36,7 +39,11 @@ curl --fail --location --retry 3 --max-time 60 -o app/src/main/assets/licenses/S
 # The corresponding desktop JAR is also used for independent JVM inference QA.
 ort=vendor/onnxruntime-1.27.0.jar
 if [[ ! -s "$ort" ]]; then
-  curl --fail --location --retry 3 --max-time 180 -o "$ort.tmp" https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime/1.27.0/onnxruntime-1.27.0.jar
+  suffix=com/microsoft/onnxruntime/onnxruntime/1.27.0/onnxruntime-1.27.0.jar
+  if ! curl --fail --location --retry 3 --retry-delay 10 --max-time 180 -o "$ort.tmp" "https://repo.maven.apache.org/maven2/$suffix"; then
+    rm -f "$ort.tmp"
+    curl --fail --location --retry 3 --retry-delay 10 --max-time 180 -o "$ort.tmp" "https://repo1.maven.org/maven2/$suffix"
+  fi
   mv "$ort.tmp" "$ort"
 fi
 python3 - "$ort" <<'PY'
@@ -56,7 +63,9 @@ if [[ ! -s app/src/main/assets/licenses/ONNX-Runtime.txt || ! -s app/src/main/as
   # Python distribution includes the upstream LICENSE and ThirdPartyNotices.
   # Download only; never execute or install the wheel.
   mkdir -p vendor/ort-notices-wheel
+  if ! compgen -G "vendor/ort-notices-wheel/onnxruntime-1.27.0-*.whl" >/dev/null; then
   python3 -m pip download --disable-pip-version-check --index-url https://pypi.org/simple --no-deps --only-binary=:all: --dest vendor/ort-notices-wheel onnxruntime==1.27.0
+  fi
   python3 - <<'PY'
 import pathlib, zipfile
 wheels = list(pathlib.Path("vendor/ort-notices-wheel").glob("onnxruntime-1.27.0-*.whl"))

@@ -55,3 +55,5 @@ Android instrumentation tests the actual packaged JNI library on the emulator (s
 0.10 QA: the desktop Java ONNX package is tested with the same NeuralSpeech implementation before Android build. ONNX notices are extracted from the corresponding desktop package or exact upstream release source, not assumed present in the Android AAR.
 
 0.10 Studio: adjustable pause attenuation 0–30 dB, asymmetric smooth gain ramps, estimated speech and attenuated-pause durations after processing. Pure JVM speech-mask tests cover 84 length/strength combinations including 30-second input, exact preservation of detected speech, padding and cancellation. The model still needs confirmed actual inference and Android validation.
+
+0.10 CI: after one successful host ONNX execution, a separate run hit Maven HTTP 429. Cache the pinned JVM runtime and notice wheel, back off on temporary download failures, and transfer validated model/license assets to the Android job instead of downloading them twice. SHA-256 remains mandatory in both jobs.

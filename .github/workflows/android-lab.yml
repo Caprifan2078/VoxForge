@@ -14,7 +14,20 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/cache@v4
+        with:
+          path: |
+            android-lab/vendor/onnxruntime-1.27.0.jar
+            android-lab/vendor/ort-notices-wheel/
+          key: vox-ort-1.27.0-${{ runner.os }}-${{ runner.arch }}-v1
       - run: bash android-lab/prepare_deps.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Neural-Assets
+          path: |
+            android-lab/app/src/main/assets/models/
+            android-lab/app/src/main/assets/licenses/
+          if-no-files-found: error
       - run: cmake -S android-lab/native -B build-lab -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build-lab --parallel 2
       - run: ctest --test-dir build-lab --output-on-failure -V
@@ -88,7 +101,16 @@ jobs:
         with:
           gradle-version: '8.9'
           cache-read-only: false
-      - run: bash android-lab/prepare_deps.sh
+      - run: VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Neural-Assets
+          path: android-lab/app/src/main/assets
+      - name: Verify transferred neural model and notices
+        run: |
+          echo "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3  android-lab/app/src/main/assets/models/silero_vad.onnx" | sha256sum -c -
+          test -s android-lab/app/src/main/assets/licenses/ONNX-Runtime.txt
+          test -s android-lab/app/src/main/assets/licenses/ONNX-Runtime-ThirdPartyNotices.txt
       - uses: actions/download-artifact@v4
         with:
           name: VoxForge-Voice-Demos
