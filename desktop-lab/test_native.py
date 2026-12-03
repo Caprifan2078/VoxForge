@@ -50,6 +50,31 @@ class DesktopDSP(unittest.TestCase):
                 energies[i]+=sum(v*v for v in samples)
             self.assertTrue(all(v>0 for v in energies))
             self.assertGreater(len(set(energies)),1)
+    def test_catalog_outputs(self):
+        # Read the actual production catalog without importing audio devices.
+        import ast
+        from pathlib import Path
+        from features import validate_preset
+        tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))
+        node=next(n for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(v,ast.Name) and v.id=="PRESETS" for v in n.targets))
+        presets=ast.literal_eval(node.value)
+        self.assertEqual(len(presets),16)
+        self.assertEqual(len({p[0] for p in presets}),16)
+        outputs=[]
+        for p in presets:
+            name,mode,pitch,formant,mix,effect=validate_preset(p)
+            out=bytearray(FRAME*2);energy=0;record=[]
+            with Engine(LIB,mode) as engine:
+                for k in range(150):
+                    src=array.array("h",[int(8000*math.sin(2*math.pi*155*(k*FRAME+i)/48000)+2000*math.sin(2*math.pi*310*(k*FRAME+i)/48000)) for i in range(FRAME)]).tobytes()
+                    engine.process(src,out,1,pitch,formant,mix,effect,.5)
+                    samples=array.array("h",out)
+                    self.assertLessEqual(max(abs(v) for v in samples),16384,name)
+                    energy+=sum(v*v for v in samples)
+                    if k>=100:record.append(bytes(out))
+            self.assertGreater(energy,0,name)
+            outputs.append(b"".join(record))
+        self.assertEqual(len(set(outputs[2:])),14)
     def test_close(self):
         engine=Engine(LIB,0);engine.close();engine.close()
         with self.assertRaises(RuntimeError):engine.process(bytes(960),bytearray(960),1)
