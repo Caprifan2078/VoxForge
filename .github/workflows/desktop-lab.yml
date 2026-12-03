@@ -19,6 +19,7 @@ jobs:
       - run: cmake -S android-lab/native -B build-desktop -DCMAKE_BUILD_TYPE=Release && cmake --build build-desktop --target voxdesktop --parallel 2
       - run: python3 desktop-lab/test_native.py build-desktop/voxdesktop.so
       - run: python3 desktop-lab/test_features.py
+      - run: python3 desktop-lab/test_mode_paths.py
       - run: python3 -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py
   windows:
     runs-on: windows-latest
@@ -42,6 +43,7 @@ jobs:
           python-version: '3.12'
       - run: python desktop-lab/test_native.py build-desktop/voxdesktop.dll
       - run: python desktop-lab/test_features.py
+      - run: python desktop-lab/test_mode_paths.py
       - run: python -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py
       - name: Package source-based desktop test kit
         shell: pwsh

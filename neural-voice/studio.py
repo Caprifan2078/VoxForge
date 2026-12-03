@@ -7,6 +7,7 @@ import queue
 import json
 import os
 import sys
+import subprocess
 from voice_converter import run, VoiceConverter, read_wav
 from install_models import install
 from voice_gallery import available, gallery_root
@@ -15,6 +16,17 @@ from reference_quality import inspect_reference,trim_reference_edges
 from streaming import live_session, STABLE, FAST, RAPID, OutputLevel
 from cpu_calibration import calibrate,AutoThreads
 from audio_devices import list_devices,choices,choose_device,confirm_device,discord_pairs,cable_endpoint
+
+def sibling_executable(executable, target):
+    from pathlib import Path
+    if target not in ("LIVE","Neural"):raise ValueError("Invalid mode")
+    root=Path(executable).resolve().parent.parent
+    folder=root/("VoxForge-"+target)
+    candidate=folder/("VoxForge-"+target+".exe")
+    if not candidate.is_file() or candidate.is_symlink() or folder.is_symlink():
+        raise FileNotFoundError("Нужен полный комплект VoxForge: не найден "+candidate.name)
+    if candidate.resolve().parent!=folder.resolve():raise ValueError("Invalid executable path")
+    return candidate
 
 def default_models():
     if getattr(sys,"frozen",False):
@@ -60,7 +72,9 @@ def main(qa=None):
     frame.bind("<Configure>",lambda _:canvas.configure(scrollregion=canvas.bbox("all")))
     canvas.bind("<Configure>",lambda e:canvas.itemconfigure(window,width=e.width))
     root.bind_all("<MouseWheel>",lambda e:canvas.yview_scroll(-int(e.delta/120),"units"))
-    ttk.Label(frame,text="VoxForge  /  Голоса",font=("Segoe UI",22,"bold")).pack(anchor="w")
+    header=ttk.Frame(frame);header.pack(fill="x")
+    ttk.Label(header,text="VoxForge  /  Голоса",font=("Segoe UI",22,"bold")).pack(side="left")
+    ttk.Button(header,text="← Быстрые эффекты",command=lambda:open_live()).pack(side="right")
     ttk.Label(frame,text="Выберите голос, настройте выход, включите микрофон.").pack(anchor="w")
     quick=ttk.LabelFrame(frame,text="01  •  Говорить в LIVE",padding=10);quick.pack(fill="x",pady=(10,8))
     ttk.Label(frame,text="02  •  Записи и расширенные настройки",font=("Segoe UI",12,"bold")).pack(anchor="w",pady=(8,0))
@@ -486,6 +500,16 @@ def main(qa=None):
                 except Exception as e:qa_finish(e)
                 return
         root.after(100,poll)
+    def open_live():
+        if busy:status.set("Сначала остановите текущую операцию.");return
+        if not getattr(sys,"frozen",False):
+            status.set("Переключение доступно в полном Windows-комплекте.");return
+        try:
+            target=sibling_executable(sys.executable,"LIVE")
+            stop_audio()
+            subprocess.Popen([str(target)],cwd=str(target.parent),shell=False)
+        except (OSError,ValueError) as e:status.set(str(e));return
+        root.destroy()
     def close():
         if busy:
             live_level.set(0);cancelled.set();status.set("Остановка запрошена; после завершения операции закройте окно");return
