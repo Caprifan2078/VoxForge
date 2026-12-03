@@ -69,7 +69,24 @@ class Live:
 class App:
     def __init__(self,root,lib):
         self.root=root;self.lib=lib;self.live=None
-        root.title("VoxForge • Desktop Lab")
+        root.title("VoxForge • LIVE")
+        root.configure(background="#111827")
+        style=ttk.Style(root);style.theme_use("clam")
+        style.configure(".",background="#111827",foreground="#e5edf8",font=("Segoe UI",10))
+        style.configure("TLabel",background="#111827",foreground="#e5edf8")
+        style.configure("TButton",background="#26354a",foreground="#e5edf8",padding=5)
+        style.map("TButton",background=[("active","#344c68"),("disabled","#202b3b")],foreground=[("disabled","#8090a4")])
+        style.configure("Live.TButton",background="#16734e",foreground="#ffffff",font=("Segoe UI",11,"bold"))
+        style.map("Live.TButton",background=[("active","#19875b"),("disabled","#26354a")])
+        style.configure("TCombobox",fieldbackground="#202b3b",background="#26354a",foreground="#e5edf8",arrowcolor="#e5edf8")
+        style.map("TCombobox",fieldbackground=[("readonly","#202b3b")],foreground=[("readonly","#e5edf8")],selectbackground=[("readonly","#202b3b")],selectforeground=[("readonly","#e5edf8")])
+        style.configure("TCheckbutton",background="#111827",foreground="#e5edf8")
+        style.map("TCheckbutton",background=[("active","#202b3b")])
+        style.configure("TLabelframe",background="#111827",bordercolor="#34445a")
+        style.configure("TLabelframe.Label",background="#111827",foreground="#9fb4cb")
+        style.configure("TScale",background="#111827",troughcolor="#26354a")
+        root.option_add("*TCombobox*Listbox.background","#202b3b")
+        root.option_add("*TCombobox*Listbox.foreground","#e5edf8")
         root.geometry("760x650");root.minsize(620,560)
         self.custom=[];self.clip=None
         try:self.custom=load_presets(preset_path())
@@ -78,7 +95,7 @@ class App:
         root.protocol("WM_DELETE_WINDOW",self.quit)
         frame=ttk.Frame(root,padding=20);frame.pack(fill="both",expand=True)
         ttk.Label(frame,text="VOXFORGE / LIVE",font=("Segoe UI",22,"bold")).pack(anchor="w")
-        ttk.Label(frame,text="Локальный DSP • 48 кГц • без облака").pack(anchor="w",pady=(0,12))
+        ttk.Label(frame,text="Быстрые эффекты голоса • без нейроклонирования • офлайн").pack(anchor="w",pady=(0,12))
         self.inputs={};self.outputs={}
         ttk.Label(frame,text="Микрофон").pack(anchor="w")
         self.input=ttk.Combobox(frame,state="readonly");self.input.pack(fill="x")
@@ -97,7 +114,7 @@ class App:
         ttk.Label(frame,text="Громкость выхода (начните с низкой)").pack(anchor="w",pady=(8,0))
         ttk.Scale(frame,from_=0,to=100,variable=self.gain,command=self.set_gain).pack(fill="x")
         bar=ttk.Frame(frame);bar.pack(fill="x",pady=12)
-        self.start_btn=ttk.Button(bar,text="Запустить LIVE",command=self.start);self.start_btn.pack(side="left",expand=True,fill="x")
+        self.start_btn=ttk.Button(bar,text="● Включить микрофон",style="Live.TButton",command=self.start);self.start_btn.pack(side="left",expand=True,fill="x")
         self.stop_btn=ttk.Button(bar,text="Остановить",command=self.stop,state="disabled");self.stop_btn.pack(side="left",expand=True,fill="x")
         board=ttk.LabelFrame(frame,text="Soundboard • звуки в выбранный выход",padding=8);board.pack(fill="x",pady=5)
         self.clip_label=tk.StringVar(value="WAV 48 кГц PCM16, до 10 секунд")
@@ -185,7 +202,7 @@ class App:
                 channels=2;sd.check_output_settings(device=o,channels=2,dtype="int16",samplerate=RATE)
             self.live=Live(self.lib,i,o,channels,self.settings(),self.presets[self.preset.current()][1])
             for w in (self.input,self.output,self.preset,self.refresh_btn,self.start_btn,self.add_preset,self.remove_preset):w.configure(state="disabled")
-            self.stop_btn.configure(state="normal");self.status.set("LIVE активен")
+            self.stop_btn.configure(state="normal");self.status.set("Микрофон включён • голос: "+self.preset.get())
         except Exception as e: self.status.set("Не удалось запустить: "+str(e))
     def stop(self):
         live,self.live=self.live,None
