@@ -22,7 +22,7 @@ def default_models():
     return Path(os.environ.get("LOCALAPPDATA",Path.home()/".local"/"share"))/"VoxForge"/"OpenVoice"
 
 def main(qa=None):
-    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("850x760");root.minsize(650,500)
+    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("650x500" if qa is not None else "850x760");root.minsize(650,500)
     root.columnconfigure(0,weight=1);root.rowconfigure(0,weight=1)
     footer=ttk.Frame(root,padding=(12,8));footer.grid(row=1,column=0,sticky="ew")
     footer.columnconfigure(0,weight=1)
@@ -279,9 +279,28 @@ def main(qa=None):
         Path(qa.report).write_text(json.dumps(report,ensure_ascii=False),encoding="utf-8")
         qa_code=1 if error else 0
         root.destroy()
+    def qa_resize(width,height,continuation,attempt=0):
+        # A Windows Configure event can update the toplevel before Tk lays
+        # out descendants. Let the main loop complete real configure events.
+        # Fail after a bounded wait; do not skip the strict containment test.
+        if attempt==0:root.geometry(f"{width}x{height}")
+        root.update_idletasks()
+        if (root.winfo_width(),root.winfo_height())==(width,height) and footer.winfo_width()==width and body.winfo_height()+footer.winfo_height()==height:
+            continuation();return
+        if attempt>=40:
+            qa_finish(f"Layout did not settle: root {root.winfo_width()}x{root.winfo_height()}, footer {footer.winfo_width()}x{footer.winfo_height()}, body {body.winfo_height()}")
+            return
+        root.after(50,lambda:qa_resize(width,height,continuation,attempt+1))
+    def qa_large():
+        try:check_footer()
+        except Exception as e:qa_finish(e);return
+        qa_resize(650,500,qa_start)
+    def qa_initial():
+        try:check_footer()
+        except Exception as e:qa_finish(e);return
+        qa_resize(850,760,qa_large)
     def qa_start():
         try:
-            root.geometry("650x500");root.update_idletasks()
             # Check both scroll ends and long status text, including during work.
             for pos in (0.,1.):
                 canvas.yview_moveto(pos);check_footer()
@@ -347,7 +366,7 @@ def main(qa=None):
         stop_audio();root.destroy()
     root.protocol("WM_DELETE_WINDOW",close)
     if qa is not None:
-        root.after(100,qa_start)
+        root.after(100,lambda:qa_resize(650,500,qa_initial))
         root.after(100000,lambda:qa_finish("GUI test timed out"))
     poll();root.mainloop()
     return qa_code if qa is not None else 0
