@@ -58,8 +58,8 @@ class DesktopDSP(unittest.TestCase):
         tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))
         node=next(n for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(v,ast.Name) and v.id=="PRESETS" for v in n.targets))
         presets=ast.literal_eval(node.value)
-        self.assertEqual(len(presets),16)
-        self.assertEqual(len({p[0] for p in presets}),16)
+        self.assertEqual(len(presets),20)
+        self.assertEqual(len({p[0] for p in presets}),20)
         outputs=[]
         for p in presets:
             name,mode,pitch,formant,mix,effect=validate_preset(p)
@@ -74,7 +74,7 @@ class DesktopDSP(unittest.TestCase):
                     if k>=100:record.append(bytes(out))
             self.assertGreater(energy,0,name)
             outputs.append(b"".join(record))
-        self.assertEqual(len(set(outputs[2:])),14)
+        self.assertEqual(len(set(outputs[2:])),18)
     def test_close(self):
         engine=Engine(LIB,0);engine.close();engine.close()
         with self.assertRaises(RuntimeError):engine.process(bytes(960),bytearray(960),1)
