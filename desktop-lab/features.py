@@ -70,12 +70,15 @@ class Soundboard:
         if type(volume) not in (int,float) or not math.isfinite(volume) or not 0<=volume<=.5:raise ValueError("Invalid volume")
         self.command=(clip,float(volume))
     def stop(self):self.command=(None,0.)
-    def mix(self,dest,channels):
+    def mix(self,dest,channels,master_gain=1.):
         command=self.command
         if command is not self.active:self.active=command;self.position=0
         clip,volume=command
         if clip is None or self.position>=len(clip)//2:return
         if channels not in (1,2) or len(dest)!=FRAME*channels*2:raise ValueError("Invalid output buffer")
+        if type(master_gain) not in (int,float) or not math.isfinite(master_gain) or not 0<=master_gain<=1:
+            raise ValueError("Invalid master gain")
+        volume*=master_gain
         source=memoryview(clip).cast("h")
         out=memoryview(dest).cast("h")
         count=min(FRAME,len(source)-self.position)
