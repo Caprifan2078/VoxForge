@@ -34,6 +34,7 @@ jobs:
       - name: Compare fixed and aligned joins using identical neural outputs
         run: python research/voice-quality/independent_similarity.py --data work/test.parquet --models model-cache --verifier work/wespeaker.onnx --report reports/independent-human-qa.json
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: VoxForge-Phase-Join-Report
           path: reports/independent-human-qa.json
