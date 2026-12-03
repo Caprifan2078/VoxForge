@@ -10,6 +10,7 @@ import numpy as np
 from scipy.signal import resample_poly
 import parselmouth
 from vosk import Model, KaldiRecognizer, SetLogLevel
+from voice_gallery import VOICES
 
 SENTENCE="проверяем преобразование тембра голоса"
 # Measured from the original gallery with Praat, same pitch floor/ceiling.
@@ -63,11 +64,11 @@ def main():
     source,sr=audio(a.source);source_text=recognize(model,source,sr)
     expected=norm(SENTENCE);source_wer=edit(expected,norm(source_text))/len(expected)
     rows=[]
-    for key in BASELINE:
+    for key,_,_,_,_ in VOICES:
         x,sr=audio(gallery/(key+"-preview.wav"));ref,rr=audio(gallery/(key+"-reference.wav"))
         m=acoustic(x,sr);m["reference"]=acoustic(ref,rr)
         words=recognize(model,x,sr)
-        m.update({"id":key,"baseline_f0_hz":BASELINE[key],"transcript":words,
+        m.update({"id":key,"baseline_f0_hz":BASELINE.get(key),"transcript":words,
                   "wer":edit(expected,norm(words))/len(expected),
                   "char_error_rate":edit(list("".join(expected)),list("".join(norm(words))))/len("".join(expected))})
         assert m["clipped_samples"]==0 and m["f0_median_hz"] is not None and m["voiced_fraction"]>.05,key
@@ -76,7 +77,7 @@ def main():
     pairs=[]
     for x,y in itertools.combinations(rows,2):
         separation=abs(12*math.log2(x["f0_median_hz"]/y["f0_median_hz"]))
-        previous=abs(12*math.log2(x["baseline_f0_hz"]/y["baseline_f0_hz"]))
+        previous=abs(12*math.log2(x["baseline_f0_hz"]/y["baseline_f0_hz"])) if x["baseline_f0_hz"] and y["baseline_f0_hz"] else None
         pairs.append({"a":x["id"],"b":y["id"],"semitones":separation,"baseline_semitones":previous})
     report={"source":{"transcript":source_text,"wer":source_wer,"baseline_reliable":source_wer<=.25},"voices":rows,"pairs":pairs,
             "closest_pair":min(pairs,key=lambda q:q["semitones"]),
