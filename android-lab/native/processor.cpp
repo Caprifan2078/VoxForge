@@ -1,4 +1,6 @@
 #include "processor.h"
+#include "pitch_tracker.h"
+#include <random>
 #include "rnnoise.h"
 #include "signalsmith-stretch.h"
 #include <algorithm>
@@ -12,18 +14,19 @@ struct Processor::Impl {
     struct DenoiseDeleter { void operator()(DenoiseState* p) const { if(p) rnnoise_destroy(p); } };
     std::unique_ptr<DenoiseState, DenoiseDeleter> noise;
     signalsmith::stretch::SignalsmithStretch<float> stretch;
+    PitchTracker tracker{rate};float trackedHz=160;int unvoiced=0;bool gotPitch=false;
     std::array<float, frame> in{}, clean{}, shifted{}, previous{};
     float lastPitch = 1000, lastFormants = 1000, lastMix = -1;
     float hp=0, prevFx=0, lp=0, held=0; unsigned phase=0, ticks=0; float envelope=0;
-    explicit Impl(Mode m) : mode(m) {
-        if (m < Mode::Dry || m > Mode::BothAdaptive) throw std::invalid_argument("mode");
+    explicit Impl(Mode m,long seed) : mode(m),stretch(seed) {
+        if (m < Mode::Dry || m > Mode::BothTracked) throw std::invalid_argument("mode");
         if (usesNoise()) {
             if (rnnoise_get_frame_size() != frame) throw std::runtime_error("RNNoise frame size");
             noise.reset(rnnoise_create(nullptr));
             if (!noise) throw std::runtime_error("RNNoise init");
         }
         if (usesPitch()) {
-            if (mode == Mode::PitchFast || mode == Mode::BothFast || mode == Mode::PitchAdaptive || mode == Mode::BothAdaptive) {
+            if (mode == Mode::PitchFast || mode == Mode::BothFast || mode == Mode::PitchAdaptive || mode == Mode::BothAdaptive || mode == Mode::PitchTracked || mode == Mode::BothTracked) {
                 stretch.configure(1, 1920, 480, true);
             } else {
                 stretch.presetCheaper(1, rate, true);
@@ -32,10 +35,11 @@ struct Processor::Impl {
             stretch.setFormantFactor(1.f, true);
         }
     }
-    bool usesNoise() const { return mode == Mode::Clean || mode == Mode::Both || mode == Mode::BothFast || mode==Mode::BothAdaptive; }
-    bool usesPitch() const { return mode == Mode::Pitch || mode == Mode::Both || mode == Mode::PitchFast || mode == Mode::BothFast || mode==Mode::PitchAdaptive || mode==Mode::BothAdaptive; }
+    bool usesNoise() const { return mode == Mode::Clean || mode == Mode::Both || mode == Mode::BothFast || mode==Mode::BothAdaptive || mode==Mode::BothTracked; }
+    bool usesPitch() const { return mode == Mode::Pitch || mode == Mode::Both || mode == Mode::PitchFast || mode == Mode::BothFast || mode==Mode::PitchAdaptive || mode==Mode::BothAdaptive || mode==Mode::PitchTracked || mode==Mode::BothTracked; }
 };
-Processor::Processor(Mode mode) : p(std::make_unique<Impl>(mode)) {}
+Processor::Processor(Mode mode) : Processor(mode,static_cast<long>(std::random_device{}())) {}
+Processor::Processor(Mode mode,long seed) : p(std::make_unique<Impl>(mode,seed)) {}
 Processor::~Processor() = default;
 int Processor::delaySamples() const {
     // RNNoise classic uses 50% overlap (one 10 ms frame); device buffering is separate.
@@ -64,6 +68,21 @@ void Processor::process(const int16_t* input, int16_t* output, float semitones, 
     }
     for (int i=0;i<frame;i++) src[i]=std::isfinite(src[i]) ? std::clamp(src[i]/32768.f,-1.f,1.f) : 0.f;
     if (p->usesPitch()) {
+        if(p->mode==Mode::PitchTracked||p->mode==Mode::BothTracked){
+            // Observe the actual normalized input to the shifter, never the processed output.
+            // Retain a confident estimate through short unvoiced segments; no added lookahead.
+            for(int i=0;i<frame;i++)if(p->tracker.push(src[i])){
+                float hz=p->tracker.hz();
+                if(hz>=65&&hz<=600&&p->tracker.confidence()>=.82f){
+                    p->trackedHz=p->gotPitch?p->trackedHz+.3f*(hz-p->trackedHz):hz;
+                    p->gotPitch=true;p->unvoiced=0;
+                }else if(++p->unvoiced>18){
+                    p->trackedHz+=.1f*(160.f-p->trackedHz);
+                    p->gotPitch=false;p->unvoiced=19;
+                }
+            }
+            p->stretch.setFormantBase(p->trackedHz/rate);
+        }
         float target=std::isfinite(semitones)?std::clamp(semitones,-12.f,12.f):0.f;
         if (p->lastPitch!=target) {
             p->stretch.setTransposeSemitones(target);

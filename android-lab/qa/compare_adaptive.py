@@ -20,7 +20,7 @@ for f0 in (100,160,240,320):
     src=out/'in.pcm';dst=out/'out.pcm';src.write_bytes(pcm.tobytes())
     for shift in (-5,5):
         dstf=f0*2**(shift/12)
-        for mode in (4,6):
+        for mode in (4,6,8):
             delay=int(subprocess.check_output([renderer,str(mode),str(shift),'0','0',str(src),str(dst)],text=True))
             data=array.array('h');data.frombytes(dst.read_bytes())
             y=data[delay+rate//2:delay+rate//2+9600]
@@ -31,10 +31,10 @@ for f0 in (100,160,240,320):
             ideal=[envelope(dstf*h)/math.sqrt(h) for h in hs]
             al=sum(math.log(a) for a in actual)/len(hs); il=sum(math.log(a) for a in ideal)/len(hs)
             error=math.sqrt(sum((20/math.log(10)*(math.log(a)-al-math.log(b)+il))**2 for a,b in zip(actual,ideal))/len(hs))
-            rows.append(dict(input_hz=f0,pitch=shift,mode='adaptive' if mode==6 else 'fixed',envelope_rmse_db=round(error,3),rms=round(rms(y),3),declared_delay_ms=delay/48))
+            rows.append(dict(input_hz=f0,pitch=shift,mode={4:'fixed',6:'adaptive',8:'tracked'}[mode],envelope_rmse_db=round(error,3),rms=round(rms(y),3),declared_delay_ms=delay/48))
 src.unlink();dst.unlink()
 (out/'adaptive.json').write_text(json.dumps(rows,indent=2))
-for mode in ('fixed','adaptive'):
+for mode in ('fixed','adaptive','tracked'):
     selected=[r['envelope_rmse_db'] for r in rows if r['mode']==mode]
     print(mode,'mean synthetic harmonic envelope RMSE dB',round(sum(selected)/len(selected),3))
-print('16 fixed/adaptive synthetic render cases completed; lower error is better for this fixture only')
+print('24 fixed/adaptive/tracked synthetic render cases completed; lower error is better for this fixture only')

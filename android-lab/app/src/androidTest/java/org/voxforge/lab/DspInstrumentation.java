@@ -19,7 +19,7 @@ public final class DspInstrumentation extends Instrumentation {
             long h=MainActivity.create(0);req(h!=0,"dry JNI create");
             try{req(MainActivity.delay(h)==0,"dry delay");req(MainActivity.process(h,in,out,0,0,0),"dry JNI process");req(Arrays.equals(in,out),"dry PCM exact");}
             finally{MainActivity.destroy(h);}
-            for(int mode=1;mode<=7;mode++){
+            for(int mode=1;mode<=9;mode++){
                 h=MainActivity.create(mode);req(h!=0,"mode create "+mode);
                 double energy=0, re=0,im=0, baseRe=0,baseIm=0;
                 try{
@@ -34,7 +34,7 @@ public final class DspInstrumentation extends Instrumentation {
                         }
                     }
                     req(energy>1,"silent mode "+mode);
-                    if(mode==2||mode==4||mode==6)req(re*re+im*im>10*(baseRe*baseRe+baseIm*baseIm),"target pitch");
+                    if(mode==2||mode==4||mode==6||mode==8)req(re*re+im*im>10*(baseRe*baseRe+baseIm*baseIm),"target pitch");
                 }finally{MainActivity.destroy(h);}
             }
             for(VoiceCatalog.Voice v:VoiceCatalog.ALL){
@@ -77,7 +77,7 @@ public final class DspInstrumentation extends Instrumentation {
                 req(d.readInt()==0x52494646,"RIFF signature");d.skipBytes(40);
                 for(int i=0;i<count;i++)req(StudioWav.readSample(d)==(short)(i%20000-10000),"PCM exact");
             }
-            result.putString("stream","\nVOXLAB_ANDROID_JNI_PASS: 2100 frames; eight modes; all previews decoded; aligned WAV export\n");
+            result.putString("stream","\nVOXLAB_ANDROID_JNI_PASS: 2700 frames; ten modes; all previews decoded; aligned WAV export\n");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable e){
             result.putString("stream","\nVOXLAB_ANDROID_JNI_FAIL: "+e+"\n");

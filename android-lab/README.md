@@ -39,3 +39,5 @@ Android instrumentation tests the actual packaged JNI library on the emulator (s
 0.9: experimental adaptive formant-base modes (existing fixed modes retained); bounded local Android MediaCodec compressed audio import in addition to strict PCM WAV. Supports decoded mono/stereo PCM16 at 44.1/48 kHz, max 30 s and 16 MiB source. MP3/AAC fixture decoding and frequency checks run on emulator. No RVC model yet.
 
 0.9 follow-up: compact transport and search, themed action buttons; synthetic harmonic-envelope A/B benchmark at 100/160/240/320 Hz and ±5 semitones. Fixed formants remain the default pending evaluation.
+
+0.9.1: port of VoxForge 0.30's anti-alias normalized-autocorrelation pitch estimator, used for two additional experimental formant modes. Confident estimates are smoothed, unvoiced frames use a bounded fallback, no extra audio buffer delay. The comparison renderer uses a fixed random seed for reproducibility. The existing fixed modes remain default.
