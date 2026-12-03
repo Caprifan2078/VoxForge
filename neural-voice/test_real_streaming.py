@@ -3,14 +3,14 @@ import argparse,json,time
 from pathlib import Path
 import numpy as np
 from voice_converter import VoiceConverter,read_wav,write_wav,spectrogram,RATE
-from streaming import Stitcher,STABLE,FAST,RAPID
+from streaming import Stitcher,STABLE,FAST,RAPID,SHORT
 def main():
     p=argparse.ArgumentParser()
     for k in ("models","source","reference","output","report"):p.add_argument("--"+k,required=True)
     a=p.parse_args();model=VoiceConverter(a.models);x=read_wav(a.source);ref=read_wav(a.reference)
     model.reference_embedding(ref)
     reports=[]
-    for name,c in (("stable",STABLE),("fast",FAST),("rapid",RAPID)):
+    for name,c in (("stable",STABLE),("fast",FAST),("rapid",RAPID),("short600",SHORT)):
         count=round(8*RATE/c.hop)
         src=np.tile(x,5)[:c.hop*count+c.overlap]
         padded=np.pad(src,(c.context,0))
