@@ -59,7 +59,8 @@ class Stitcher:
         c=self.config
         if window.shape!=(c.window,) or not np.isfinite(window).all():
             raise ValueError("Invalid neural window")
-        if float(np.sqrt(np.mean(window*window)))<.003:
+        # Old voiced context alone must not trigger synthesis of a silent hop.
+        if float(np.sqrt(np.mean(window[c.context:]*window[c.context:])))<.003:
             z=np.zeros(c.window,dtype=np.float32)
         else:
             z=np.asarray(self.convert(window,self.count),dtype=np.float32)
@@ -118,6 +119,28 @@ class AudioBuffers:
         try:self.output.put_nowait(pcm.tobytes())
         except queue.Full:raise RuntimeError("Output backlog; stopped")
 
+def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_counter):
+    """Warmup plus 3 timed calls on the selected reference, before mic opens.
+    This is a conservative screening test, not a hardware latency guarantee."""
+    x=np.asarray(reference,dtype=np.float32)
+    if x.ndim!=1 or not len(x) or not np.isfinite(x).all():
+        raise ValueError("Invalid reference for LIVE preflight")
+    if len(x)<config.window:
+        x=np.tile(x,int(np.ceil(config.window/len(x))))
+    sample=x[:config.window].copy()
+    if float(np.sqrt(np.mean(sample*sample)))<.003:
+        raise ValueError("Reference begins with silence; choose a clear voice sample")
+    times=[]
+    for i in range(4):
+        if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
+        start=clock();z=np.asarray(convert(sample,i),dtype=np.float32);elapsed=clock()-start
+        if z.shape!=(config.window,) or not np.isfinite(z).all() or elapsed<0 or not math.isfinite(elapsed):
+            raise ValueError("Invalid preflight output")
+        if i:times.append(elapsed)
+    # Reserve 20% for OS scheduling, resampling, callbacks and variation.
+    limit=config.hop_ms*.8/1000
+    return {"max_seconds":max(times),"limit_seconds":limit,"eligible":max(times)<=limit}
+
 def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE):
     """Actual mic -> selected output. Delayed prototype; requires physical testing."""
     import sounddevice as sd
@@ -131,6 +154,11 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     except sd.PortAudioError:
         channels=2;sd.check_output_settings(device=output_id,channels=2,dtype="int16",samplerate=DEVICE_RATE)
     model.reference_embedding(reference)
+    if cancel():return {"hops":0,"max_compute_seconds":0.}
+    if config==FAST:
+        probe=probe_profile(lambda x,i:model.convert(x,reference,seed=i,strength=strength)[0],reference,config,cancel)
+        if not probe["eligible"]:
+            raise RuntimeError(f"Fast LIVE unavailable: preflight {probe['max_seconds']*1000:.0f} ms; safe budget {probe['limit_seconds']*1000:.0f} ms. Choose the standard profile.")
     if cancel():return {"hops":0,"max_compute_seconds":0.}
     buffers=AudioBuffers(channels,config)
     stitch=Stitcher(lambda x,i:model.convert(x,reference,seed=i,strength=strength)[0],config)

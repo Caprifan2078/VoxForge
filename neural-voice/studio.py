@@ -180,7 +180,7 @@ def main():
         busy=True;cancelled.clear();stop_audio()
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled");stop.configure(state="normal")
-        status.set("LIVE: загрузка модели, затем обработка с буфером; выход 25%. Нажмите отмену для остановки.")
+        status.set("LIVE: загрузка модели; быстрый режим проверяет CPU перед открытием микрофона. Выход 25%.")
         def work():
             nonlocal cached_path,cached_model
             try:
@@ -193,7 +193,7 @@ def main():
         threading.Thread(target=work,daemon=False).start()
     b=ttk.Button(frame,text="Преобразовать голос",command=begin);b.pack(fill="x");widgets.append(b)
     fast_live=tk.BooleanVar(value=False)
-    fast_cb=ttk.Checkbutton(frame,text="Ускоренный LIVE (600 мс шаг, эксперимент)",variable=fast_live);fast_cb.pack(anchor="w");widgets.append(fast_cb)
+    fast_cb=ttk.Checkbutton(frame,text="Ускоренный LIVE (600 мс, проверка CPU перед запуском)",variable=fast_live);fast_cb.pack(anchor="w");widgets.append(fast_cb)
     live_btn=ttk.Button(frame,text="● Нейросетевой LIVE (эксперимент, с задержкой)",command=begin_live);live_btn.pack(fill="x",pady=4);widgets.append(live_btn)
     actions=ttk.Frame(frame);actions.pack(fill="x",pady=4)
     def request_cancel():

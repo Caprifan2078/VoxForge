@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,STABLE,StreamConfig
+from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,STABLE,StreamConfig,probe_profile
 class StreamingTests(unittest.TestCase):
     def test_identity(self):
         x=np.sin(np.arange(HOP*4+OVERLAP)*.03).astype(np.float32)*.2
@@ -51,6 +51,19 @@ class StreamingTests(unittest.TestCase):
                 self.assertFalse(b.exchange(bytes(BLOCK*2),out,BLOCK))
         for args in ((500,100,0),(600,140,261),(600,700,0)):
             with self.assertRaises(ValueError):StreamConfig(*args)
+    def test_preflight(self):
+        for elapsed,eligible in ((.1,True),(.47,True),(.5,False),(.7,False)):
+            values=iter([v for i in range(4) for v in (float(i),float(i)+elapsed)])
+            result=probe_profile(lambda x,i:x,np.full(FAST.window,.1,dtype=np.float32),FAST,clock=lambda:next(values))
+            self.assertEqual(result["eligible"],eligible)
+        with self.assertRaises(InterruptedError):
+            probe_profile(lambda x,i:x,np.full(FAST.window,.1,dtype=np.float32),FAST,cancel=lambda:True)
+    def test_past_context_silence(self):
+        def forbidden(x,i):
+            self.fail("Silent hop should not call model")
+        w=np.zeros(FAST.window,dtype=np.float32);w[:FAST.context]=.5
+        stitch=Stitcher(forbidden,FAST)
+        self.assertFalse(np.any(stitch.push(w)))
     def test_capture_bound(self):
         b=AudioBuffers(1);out=bytearray(BLOCK*2)
         for _ in range(150):self.assertTrue(b.exchange(bytes(BLOCK*2),out,BLOCK))
