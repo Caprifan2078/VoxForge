@@ -1,0 +1,154 @@
+"""VoxForge desktop lab: explicit local microphone-to-output routing."""
+import argparse
+import threading
+import time
+import tkinter as tk
+from tkinter import ttk, messagebox
+import sounddevice as sd
+from native import Engine, FRAME, RATE, default_library
+
+PRESETS=(
+    ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
+    ("Глубокий бас",5,-5,-3,.75,0),("Светлый голос",5,4,2,.7,0),
+    ("Мультяшный",5,9,5,.5,0),("Робот",5,-2,-1,.6,1),
+    ("Рация",5,0,0,.5,2),("Призрак",5,-3,-4,.35,6),
+)
+
+class Live:
+    def __init__(self,lib,input_id,output_id,channels,settings,mode):
+        self.stop_event=threading.Event()
+        self.error=None
+        self.blocks=0
+        self.xruns=0
+        self.max_ms=0.
+        self.engine=Engine(lib,mode)
+        self.channels=channels
+        self.settings=settings
+        self.stream=None
+        self.silence=bytes(FRAME*channels*2)
+        try:
+            self.stream=sd.RawStream(device=(input_id,output_id),channels=(1,channels),
+                dtype="int16",samplerate=RATE,blocksize=FRAME,latency="low",callback=self.callback)
+            self.stream.start()
+        except BaseException:
+            self.close()
+            raise
+    def callback(self,indata,outdata,frames,timing,status):
+        if frames!=FRAME:
+            outdata[:]=bytes(len(outdata))
+            self.error="Unexpected audio block size"
+            self.stop_event.set()
+            raise sd.CallbackAbort
+        outdata[:]=self.silence
+        if self.stop_event.is_set(): raise sd.CallbackAbort
+        try:
+            started=time.perf_counter()
+            self.engine.process(indata,outdata,self.channels,*self.settings)
+            self.max_ms=max(self.max_ms,(time.perf_counter()-started)*1000)
+            self.blocks+=1
+            if status: self.xruns+=1
+        except Exception as e:
+            outdata[:]=self.silence
+            self.error=str(e)
+            self.stop_event.set()
+            raise sd.CallbackAbort
+    def close(self):
+        self.stop_event.set()
+        try:
+            if self.stream is not None:
+                try: self.stream.abort()
+                finally: self.stream.close()
+        finally:
+            self.stream=None
+            self.engine.close()
+
+class App:
+    def __init__(self,root,lib):
+        self.root=root;self.lib=lib;self.live=None
+        root.title("VoxForge • Desktop Lab")
+        root.geometry("660x520");root.minsize(580,450)
+        root.protocol("WM_DELETE_WINDOW",self.quit)
+        frame=ttk.Frame(root,padding=20);frame.pack(fill="both",expand=True)
+        ttk.Label(frame,text="VOXFORGE / LIVE",font=("Segoe UI",22,"bold")).pack(anchor="w")
+        ttk.Label(frame,text="Локальный DSP • 48 кГц • без облака").pack(anchor="w",pady=(0,12))
+        self.inputs={};self.outputs={}
+        ttk.Label(frame,text="Микрофон").pack(anchor="w")
+        self.input=ttk.Combobox(frame,state="readonly");self.input.pack(fill="x")
+        ttk.Label(frame,text="Выход: виртуальный кабель или наушники").pack(anchor="w",pady=(8,0))
+        self.output=ttk.Combobox(frame,state="readonly");self.output.pack(fill="x")
+        self.refresh_btn=ttk.Button(frame,text="Обновить устройства",command=self.refresh);self.refresh_btn.pack(anchor="w",pady=6)
+        self.safe=tk.BooleanVar(value=False)
+        ttk.Checkbutton(frame,text="Подтверждаю: выбран кабель или наушники, не динамики",variable=self.safe).pack(anchor="w")
+        self.output.bind("<<ComboboxSelected>>",lambda _:self.safe.set(False))
+        ttk.Label(frame,text="Голос").pack(anchor="w",pady=(10,0))
+        self.preset=ttk.Combobox(frame,state="readonly",values=[p[0] for p in PRESETS]);self.preset.current(0);self.preset.pack(fill="x")
+        self.gain=tk.DoubleVar(value=25)
+        ttk.Label(frame,text="Громкость выхода (начните с низкой)").pack(anchor="w",pady=(8,0))
+        ttk.Scale(frame,from_=0,to=100,variable=self.gain,command=self.set_gain).pack(fill="x")
+        bar=ttk.Frame(frame);bar.pack(fill="x",pady=12)
+        self.start_btn=ttk.Button(bar,text="Запустить LIVE",command=self.start);self.start_btn.pack(side="left",expand=True,fill="x")
+        self.stop_btn=ttk.Button(bar,text="Остановить",command=self.stop,state="disabled");self.stop_btn.pack(side="left",expand=True,fill="x")
+        self.status=tk.StringVar(value="Выберите устройства")
+        ttk.Label(frame,textvariable=self.status,wraplength=580).pack(anchor="w")
+        ttk.Label(frame,text="Discord / OBS: выход VoxForge → CABLE Input; микрофон в приложении → CABLE Output. Требуется отдельный установленный драйвер.",wraplength=580).pack(anchor="w",pady=8)
+        self.refresh();root.after(250,self.poll)
+    def refresh(self):
+        if self.live:return
+        try:
+            devices=sd.query_devices();apis=sd.query_hostapis()
+            self.inputs={};self.outputs={}
+            for i,d in enumerate(devices):
+                name=f"{i}: {d['name']} [{apis[d['hostapi']]['name']}]"
+                if d["max_input_channels"]>0:self.inputs[name]=i
+                if d["max_output_channels"]>0:self.outputs[name]=i
+            self.input.configure(values=list(self.inputs));self.output.configure(values=list(self.outputs))
+            self.input.set("");self.output.set("");self.safe.set(False)
+        except Exception as e:self.status.set(str(e))
+    def settings(self):
+        _,_,pitch,formants,mix,effect=PRESETS[self.preset.current()]
+        return pitch,formants,mix,effect,self.gain.get()/100
+    def set_gain(self,_=None):
+        if self.live:self.live.settings=self.settings()
+    def start(self):
+        if self.live:return
+        try:
+            if not self.safe.get():raise ValueError("Подтвердите безопасный выход")
+            i=self.inputs[self.input.get()];o=self.outputs[self.output.get()]
+            a=sd.query_devices(i);b=sd.query_devices(o)
+            if a["hostapi"]!=b["hostapi"]:raise ValueError("Выберите устройства одного аудио API")
+            if i==o:raise ValueError("Вход и выход должны быть разными устройствами")
+            sd.check_input_settings(device=i,channels=1,dtype="int16",samplerate=RATE)
+            channels=1
+            try:sd.check_output_settings(device=o,channels=1,dtype="int16",samplerate=RATE)
+            except sd.PortAudioError:
+                channels=2;sd.check_output_settings(device=o,channels=2,dtype="int16",samplerate=RATE)
+            self.live=Live(self.lib,i,o,channels,self.settings(),PRESETS[self.preset.current()][1])
+            for w in (self.input,self.output,self.preset,self.refresh_btn,self.start_btn):w.configure(state="disabled")
+            self.stop_btn.configure(state="normal");self.status.set("LIVE активен")
+        except Exception as e: self.status.set("Не удалось запустить: "+str(e))
+    def stop(self):
+        live,self.live=self.live,None
+        if live:
+            try:live.close()
+            except Exception as e:self.status.set("Ошибка остановки: "+str(e))
+            else:self.status.set("Остановлено")
+        for w in (self.input,self.output,self.preset):w.configure(state="readonly")
+        self.start_btn.configure(state="normal");self.refresh_btn.configure(state="normal");self.stop_btn.configure(state="disabled")
+    def poll(self):
+        if self.live:
+            l=self.live
+            if l.error or not l.stream.active:
+                error=l.error or "Аудиопоток остановлен"
+                self.stop();self.status.set(error)
+            else:self.status.set(f"LIVE • DSP {l.engine.delay_ms:.0f} мс • max CPU {l.max_ms:.2f} мс • сбои {l.xruns} • кадры {l.blocks}")
+        self.root.after(250,self.poll)
+    def quit(self):
+        self.stop();self.root.destroy()
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--library",default=str(default_library()))
+    args=parser.parse_args()
+    root=tk.Tk();App(root,args.library);root.mainloop()
+
+if __name__=="__main__":main()
