@@ -12,7 +12,7 @@ import numpy as np
 from piper import PiperVoice
 from vosk import Model,SetLogLevel
 from quality_eval import audio,recognize,norm,edit,acoustic
-from voice_converter import VoiceConverter,read_wav,write_wav
+from voice_converter import VoiceConverter,read_wav,write_wav,spectrogram
 from voice_gallery import VOICES
 from streaming import Stitcher,STABLE,FAST
 
@@ -60,7 +60,10 @@ def main():
     SetLogLevel(-1);asr=Model(a.asr)
     converter=VoiceConverter(a.models)
     references={v[0]:read_wav(Path(a.gallery)/(v[0]+"-reference.wav")) for v in VOICES}
-    rows=[];profiles=[]
+    rows=[];profiles=[];sweep=[]
+    strengths=(.65,.8,1.)
+    target_embeddings={k:converter.embed(spectrogram(v)) for k,v in references.items()}
+    def cosine(a,b):return float(np.sum(a*b)/max(1e-9,np.linalg.norm(a)*np.linalg.norm(b)))
     for i,phrase in enumerate(PHRASES):
         path=out/f"source-{i}.wav"
         with wave.open(str(path),"wb") as w:tts.synthesize_wav(phrase,w)
@@ -70,13 +73,20 @@ def main():
         baseline=wer(phrase,source_text)
         baseline_ok=baseline<=.25
         for key,ref in references.items():
-            z,stats=converter.convert(x,ref,seed=0,match_volume=True)
-            assert z.shape==x.shape and np.isfinite(z).all() and np.max(np.abs(z))<=.981
-            words=recognize(asr,z,22050);score=wer(phrase,words)
-            rows.append({"phrase":i,"voice":key,"source_text":source_text,"expected":phrase,"converted_text":words,
+            target=target_embeddings[key]
+            source_cos=cosine(converter.embed(spectrogram(x)),target)
+            for amount in strengths:
+                z,stats=converter.convert(x,ref,seed=0,strength=amount,match_volume=True)
+                assert z.shape==x.shape and np.isfinite(z).all() and np.max(np.abs(z))<=.981
+                words=recognize(asr,z,22050);score=wer(phrase,words)
+                sim=cosine(converter.embed(spectrogram(z)),target)
+                row={"phrase":i,"voice":key,"strength":amount,"source_text":source_text,"expected":phrase,"converted_text":words,
                          "baseline_wer":baseline,"converted_wer":score,"delta_wer":score-baseline,
-                         "baseline_reliable":baseline_ok,"peak":float(np.max(np.abs(z))),"inference_seconds":stats["inference_seconds"]})
-            if i==0:write_wav(out/f"{key}-converted.wav",z)
+                         "baseline_reliable":baseline_ok,"peak":float(np.max(np.abs(z))),"inference_seconds":stats["inference_seconds"],
+                         "source_target_cosine":source_cos,"converted_target_cosine":sim,"cosine_gain":sim-source_cos}
+                sweep.append(row)
+                if amount==1.:rows.append(row)
+                if i==0:write_wav(out/(f"{key}-converted.wav" if amount==1. else f"{key}-strength-{round(amount*100)}.wav"),z)
         if i==0:
             ref=references["bright_f"]
             for name,c in (("stable",STABLE),("fast",FAST)):
@@ -89,6 +99,12 @@ def main():
                 profiles.append({"profile":name,"source_text":source_text,"converted_text":text,"baseline_wer":baseline,"converted_wer":wer(phrase,text),"baseline_reliable":baseline_ok})
                 write_wav(out/f"stream-{name}.wav",z)
     valid=[r for r in rows if r["baseline_reliable"]]
+    strength_summary=[]
+    for amount in strengths:
+        group=[r for r in sweep if r["baseline_reliable"] and r["strength"]==amount]
+        if group:strength_summary.append({"strength":amount,"count":len(group),"mean_wer":float(np.mean([r["converted_wer"] for r in group])),"mean_delta_wer":float(np.mean([r["delta_wer"] for r in group])),"mean_target_cosine":float(np.mean([r["converted_target_cosine"] for r in group])),"mean_cosine_gain":float(np.mean([r["cosine_gain"] for r in group]))})
+    (out/"strength-quality.json").write_text(json.dumps({"summary":strength_summary,"rows":sweep},ensure_ascii=False,indent=2),encoding="utf-8")
+    print("PIPER STRENGTH QA",json.dumps(strength_summary))
     report={"piper_revision":REV,"piper_sha256":SHA,"source_count":len(PHRASES),"comparisons":len(rows),
             "reliable_comparisons":len(valid),
             "mean_delta_wer_reliable":float(np.mean([r["delta_wer"] for r in valid])) if valid else None,
