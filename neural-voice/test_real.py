@@ -56,3 +56,20 @@ for invalid in (-.1,1.1,float("nan"),float("inf")):
     else:raise AssertionError("Invalid strength accepted")
 out.with_name("strength-sweep.json").write_text(json.dumps(results,indent=2))
 print("OPENVOICE STRENGTH SWEEP",json.dumps(results))
+
+# Paired actual-model experiment: edge trimming vs artificially padded reference.
+from reference_quality import trim_reference_edges
+padded=np.pad(y,(RATE*2,RATE*2))
+trimmed,trim_meta=trim_reference_edges(padded,RATE)
+assert trim_meta["removed_seconds"]>2.5
+trim_wet,_=v.convert(x,trimmed,0)
+padded_wet,_=v.convert(x,padded,0)
+for z in (trim_wet,padded_wet):
+    assert z.shape==x.shape and np.isfinite(z).all() and np.max(np.abs(z))<=.981
+write_wav(out.with_name("reference-trimmed.wav"),trim_wet)
+write_wav(out.with_name("reference-padded.wav"),padded_wet)
+trim_report={**trim_meta,"padded_target_cosine":cos(v.embed(spectrogram(padded_wet)),target),
+             "trimmed_target_cosine":cos(v.embed(spectrogram(trim_wet)),target),
+             "original_target_cosine":cos(converted,target),"note":"Same-model diagnostic, no universal improvement asserted."}
+out.with_name("reference-trim-report.json").write_text(json.dumps(trim_report,indent=2))
+print("REFERENCE TRIM QA",json.dumps(trim_report))

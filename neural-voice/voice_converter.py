@@ -15,6 +15,7 @@ from scipy.fft import rfft
 import onnxruntime as ort
 from math import gcd
 from level import match_level
+from reference_quality import trim_reference_edges
 
 RATE=22050
 HOP=256
@@ -134,17 +135,20 @@ def write_wav(path,x):
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
 
-def run(source,reference,output,model_dir,seed=0,model=None,cancel=None,strength=1.0,match_volume=False):
+def run(source,reference,output,model_dir,seed=0,model=None,cancel=None,strength=1.0,match_volume=False,trim_reference=False):
     out=Path(output).resolve()
     if out in (Path(source).resolve(),Path(reference).resolve()):raise ValueError("Output must not overwrite original or reference")
     if cancel is not None and cancel():raise InterruptedError("Cancelled")
     x=read_wav(source);ref=read_wav(reference)
+    trim_stats=None
+    if trim_reference:ref,trim_stats=trim_reference_edges(ref,RATE)
     if cancel is not None and cancel():raise InterruptedError("Cancelled")
     if model is None:model=VoiceConverter(model_dir)
     if cancel is not None and cancel():raise InterruptedError("Cancelled")
     result,stats=model.convert(x,ref,seed,strength,match_volume)
     if cancel is not None and cancel():raise InterruptedError("Cancelled")
     write_wav(out,result)
+    if trim_stats is not None:stats['reference_trim']=trim_stats
     return stats
 
 if __name__=="__main__":
@@ -154,5 +158,6 @@ if __name__=="__main__":
     parser.add_argument("--models",required=True);parser.add_argument("--seed",type=int,default=0)
     parser.add_argument("--strength",type=float,default=1.0)
     parser.add_argument("--match-volume",action="store_true")
+    parser.add_argument("--trim-reference",action="store_true")
     args=parser.parse_args()
-    print(json.dumps(run(args.source,args.reference,args.output,args.models,args.seed,strength=args.strength,match_volume=args.match_volume),indent=2))
+    print(json.dumps(run(args.source,args.reference,args.output,args.models,args.seed,strength=args.strength,match_volume=args.match_volume,trim_reference=args.trim_reference),indent=2))

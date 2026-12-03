@@ -11,7 +11,7 @@ from voice_converter import run, VoiceConverter, read_wav
 from install_models import install
 from voice_gallery import available, gallery_root
 from record_audio import microphone_wav
-from reference_quality import inspect_reference
+from reference_quality import inspect_reference,trim_reference_edges
 from streaming import live_session, STABLE, FAST
 
 def default_models():
@@ -90,6 +90,8 @@ def main(qa=None):
         widgets.append(btn);strength_buttons.append(btn)
     match_volume=tk.BooleanVar(value=True)
     volume_btn=ttk.Checkbutton(frame,text="Согласовать громкость результата с исходником (до 3 дБ)",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
+    trim_ref=tk.BooleanVar(value=False)
+    trim_cb=ttk.Checkbutton(frame,text="Убрать тишину по краям эталона (эксперимент)",variable=trim_ref);trim_cb.pack(anchor="w");widgets.append(trim_cb)
     status=tk.StringVar(value="Выберите файлы")
     consent=tk.BooleanVar(value=False)
     # A permission confirmation applies to the selected reference, not every future file.
@@ -169,7 +171,7 @@ def main(qa=None):
         if busy:return
         if not consent.get() or not all(v.get() for v in vals.values()):status.set("Укажите все файлы и подтвердите разрешение");return
         args={k:v.get() for k,v in vals.items()}
-        amount=round(strength.get())/100;level_match=match_volume.get()
+        amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get()
         if Path(args["output"]).exists() and not messagebox.askyesno("Сохранить","Заменить существующий выходной файл?"):return
         busy=True;cancelled.clear();stop_audio()
         for w in widgets:w.configure(state="disabled")
@@ -182,7 +184,7 @@ def main(qa=None):
                 if cached_path!=path or cached_model is None:
                     new_model=VoiceConverter(path)
                     cached_model=new_model;cached_path=path
-                stats=run(args["source"],args["reference"],args["output"],path,model=cached_model,cancel=cancelled.is_set,strength=amount,match_volume=level_match)
+                stats=run(args["source"],args["reference"],args["output"],path,model=cached_model,cancel=cancelled.is_set,strength=amount,match_volume=level_match,trim_reference=trim)
                 results.put((True,(stats,args["output"])))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
@@ -204,7 +206,7 @@ def main(qa=None):
             if output_id is None:return
             if input_id not in {i for i,n in inputs} or output_id not in {i for i,n in outputs}:raise ValueError("Неверное устройство")
             profile=FAST if fast_live.get() else STABLE
-            amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get()
+            amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get()
             if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
             if not messagebox.askyesno("Безопасный выход","Подтвердите: выбран безопасный выход (наушники или виртуальный кабель), не динамики. Микрофон будет активен до остановки."):return
             path=Path(vals["models"].get()).resolve();reference_path=vals["reference"].get()
@@ -218,6 +220,7 @@ def main(qa=None):
             nonlocal cached_path,cached_model
             try:
                 ref=read_wav(reference_path)
+                if trim:ref,_=trim_reference_edges(ref)
                 if cached_path!=path or cached_model is None:
                     cached_model=VoiceConverter(path);cached_path=path
                 stats=live_session(cached_model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match,progress=publish_progress)
@@ -347,7 +350,9 @@ def main(qa=None):
                 _,kind,path=data;vals[kind].set(path);status.set("Запись сохранена: "+Path(path).name)
             elif ok:
                 stats,path=data;last_output=Path(path).resolve()
-                status.set(f"Готово: {stats['seconds']:.2f} с аудио; вычисления {stats['inference_seconds']:.2f} с")
+                msg=f"Готово: {stats['seconds']:.2f} с аудио; вычисления {stats['inference_seconds']:.2f} с"
+                if "reference_trim" in stats:msg+=f"; убрано тишины {stats['reference_trim']['removed_seconds']:.2f} с"
+                status.set(msg)
             else:status.set("Ошибка: "+str(data))
             listen.configure(state="normal" if last_output is not None else "disabled")
             if qa is not None:

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 import wave
 import numpy as np
-from reference_quality import inspect_reference
+from reference_quality import inspect_reference,trim_reference_edges
 
 class ReferenceQualityTests(unittest.TestCase):
     def write(self,path,x,rate=16000):
@@ -40,4 +40,21 @@ class ReferenceQualityTests(unittest.TestCase):
             with self.assertRaises(ValueError):inspect_reference(p)
             self.write(p,np.ones(32000));p.write_bytes(p.read_bytes()[:-100])
             with self.assertRaises(ValueError):inspect_reference(p)
+    def test_trim_preserves_internal_pause(self):
+        sr=22050;voice=(.2*np.sin(np.arange(sr)*.03)).astype(np.float32)
+        original=np.concatenate([np.zeros(sr),voice,np.zeros(sr),voice,np.zeros(sr)]).astype(np.float32)
+        before=original.copy()
+        z,m=trim_reference_edges(original,sr)
+        self.assertTrue(np.array_equal(original,before))
+        self.assertGreater(m["removed_seconds"],1.5)
+        self.assertEqual(int(np.count_nonzero(z)),int(np.count_nonzero(original)))
+        self.assertTrue(np.any(np.convolve((z==0).astype(np.float32),np.ones(100),mode="valid")>=100))
+        self.assertGreaterEqual(len(z),3*sr)
+    def test_trim_short_and_invalid(self):
+        sr=22050;x=np.zeros(sr*3,dtype=np.float32);x[-sr//10:]=.2
+        y,m=trim_reference_edges(x,sr)
+        self.assertEqual(len(y),sr)
+        self.assertEqual(float(y[-1]),float(x[-1]))
+        for x in (np.zeros(sr),np.zeros(sr-1),np.full(sr,np.nan)):
+            with self.assertRaises(ValueError):trim_reference_edges(x,sr)
 if __name__=="__main__":unittest.main()
