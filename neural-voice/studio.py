@@ -11,6 +11,7 @@ from voice_converter import run, VoiceConverter, read_wav
 from install_models import install
 from voice_gallery import available, gallery_root
 from record_audio import microphone_wav
+from reference_quality import inspect_reference
 from streaming import live_session, STABLE, FAST
 
 def default_models():
@@ -56,6 +57,7 @@ def main(qa=None):
     rec_source=ttk.Button(frame,text="● Записать свой голос",command=lambda:record_now("source"));rec_source.pack(anchor="w");widgets.append(rec_source)
     field("reference","Образец собственного голоса или голоса с разрешением владельца","open")
     rec_ref=ttk.Button(frame,text="● Записать эталон",command=lambda:record_now("reference"));rec_ref.pack(anchor="w");widgets.append(rec_ref)
+    check_ref=ttk.Button(frame,text="Проверить качество эталона",command=lambda:check_reference());check_ref.pack(anchor="w");widgets.append(check_ref)
     voices=available(gallery_root())
     gallery=ttk.LabelFrame(frame,text="Галерея синтетических голосов • эксперимент",padding=7);gallery.pack(fill="x",pady=6)
     row=ttk.Frame(gallery);row.pack(fill="x")
@@ -100,6 +102,19 @@ def main(qa=None):
     def publish_progress(value):
         nonlocal live_progress
         live_progress=value
+    def check_reference():
+        nonlocal busy
+        if busy:return
+        path=vals["reference"].get()
+        if not path:status.set("Выберите WAV-эталон");return
+        busy=True;cancelled.clear();stop_audio()
+        for w in widgets:w.configure(state="disabled")
+        listen.configure(state="disabled")
+        status.set("Проверка локального WAV…")
+        def work():
+            try:results.put((True,("quality",inspect_reference(path))))
+            except Exception as e:results.put((False,str(e)))
+        threading.Thread(target=work,daemon=False).start()
     def record_now(kind):
         nonlocal busy
         if busy:return
@@ -302,6 +317,11 @@ def main(qa=None):
             voice_choice.configure(state="readonly")
             stop.configure(state="disabled")
             if ok and data is None:status.set("Модели проверены. Выберите исходник и образец.")
+            elif ok and len(data)==2 and data[0]=="quality":
+                _,m=data
+                hints={"very_quiet":"слишком тихо","clipping":"перегрузка","dc_offset":"смещение сигнала","short_active":"мало активного звука","mostly_quiet":"много тишины","stereo_cancellation":"каналы взаимно гасятся"}
+                advice=", ".join(hints[k] for k in m["warnings"]) or "грубых дефектов сигнала не обнаружено"
+                status.set(f"Эталон: {m['seconds']:.1f} с • активный звук {m['active_seconds']:.1f} с • RMS {m['rms_dbfs']:.1f} дБFS • {advice}. Это не оценка естественности или речи.")
             elif ok and len(data)==2 and data[0]=="live":
                 _,stats=data;status.set(f"LIVE остановлен: {stats['hops']} блоков, max обработка {stats['max_compute_seconds']:.2f} с")
             elif ok and len(data)==3 and data[0]=="record":
