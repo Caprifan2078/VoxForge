@@ -78,7 +78,7 @@ def main():
         separation=abs(12*math.log2(x["f0_median_hz"]/y["f0_median_hz"]))
         previous=abs(12*math.log2(x["baseline_f0_hz"]/y["baseline_f0_hz"]))
         pairs.append({"a":x["id"],"b":y["id"],"semitones":separation,"baseline_semitones":previous})
-    report={"source":{"transcript":source_text,"wer":source_wer},"voices":rows,"pairs":pairs,
+    report={"source":{"transcript":source_text,"wer":source_wer,"baseline_reliable":source_wer<=.25},"voices":rows,"pairs":pairs,
             "closest_pair":min(pairs,key=lambda q:q["semitones"]),
             "note":"Vosk small Russian ASR is imperfect, especially on synthetic speech. WER is a proxy for intelligibility, not MOS. F0 distance is not identity or perceptual timbre."}
     Path(a.report).write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
