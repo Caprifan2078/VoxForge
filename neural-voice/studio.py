@@ -14,6 +14,7 @@ from record_audio import microphone_wav
 from reference_quality import inspect_reference,trim_reference_edges
 from streaming import live_session, STABLE, FAST
 from cpu_calibration import calibrate
+from audio_devices import list_devices,choices,choose_device,confirm_device
 
 def default_models():
     if getattr(sys,"frozen",False):
@@ -156,6 +157,9 @@ def main(qa=None):
             try:results.put((True,("quality",inspect_reference(path))))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
+    def current_devices():
+        import sounddevice as sd
+        return list_devices(sd.query_devices(),sd.query_hostapis())
     def record_now(kind):
         nonlocal busy
         if busy:return
@@ -164,13 +168,8 @@ def main(qa=None):
         if not messagebox.askyesno("Микрофон","Записать звук с выбранного микрофона в локальный WAV? Запись начнётся после выбора файла."):
             return
         try:
-            import sounddevice as sd
-            devices=[(i,d["name"]) for i,d in enumerate(sd.query_devices()) if d["max_input_channels"]>0]
-            if not devices:raise RuntimeError("Микрофоны не найдены")
-            listing="\n".join(f"{i}: {n}" for i,n in devices)
-            device=simpledialog.askinteger("Микрофон","Введите номер устройства:\n"+listing,parent=root)
+            device=choose_device(root,"Микрофон",choices(current_devices(),"input"))
             if device is None:return
-            if device not in {i for i,n in devices}:raise ValueError("Неверное устройство")
             seconds=simpledialog.askinteger("Длительность","Секунд записи (1–20)",initialvalue=8,minvalue=1,maxvalue=20,parent=root)
             if seconds is None:return
             dest=filedialog.asksaveasfilename(defaultextension=".wav",filetypes=[("WAV","*.wav")])
@@ -183,7 +182,7 @@ def main(qa=None):
         status.set(f"● Запись {seconds} с…")
         def work():
             try:
-                microphone_wav(dest,seconds,device,cancelled.is_set)
+                microphone_wav(dest,seconds,confirm_device(device,current_devices()),cancelled.is_set)
                 results.put((True,("record",kind,dest)))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
@@ -231,16 +230,11 @@ def main(qa=None):
             status.set("Выберите эталон и подтвердите разрешение");return
         if not messagebox.askyesno("Экспериментальный LIVE","Задержка несколько секунд. Используйте наушники или отдельный виртуальный кабель, не динамики. При перегрузке поток остановится. Запустить выбор устройств?"):return
         try:
-            import sounddevice as sd
-            devices=list(enumerate(sd.query_devices()))
-            inputs=[(i,d["name"]) for i,d in devices if d["max_input_channels"]>0]
-            outputs=[(i,d["name"]) for i,d in devices if d["max_output_channels"]>0]
-            if not inputs or not outputs:raise RuntimeError("Не найдены аудиоустройства")
-            input_id=simpledialog.askinteger("LIVE: микрофон","Номер входа:\n"+"\n".join(f"{i}: {n}" for i,n in inputs),parent=root)
-            if input_id is None:return
-            output_id=simpledialog.askinteger("LIVE: выход","Номер наушников или кабеля:\n"+"\n".join(f"{i}: {n}" for i,n in outputs),parent=root)
-            if output_id is None:return
-            if input_id not in {i for i,n in inputs} or output_id not in {i for i,n in outputs}:raise ValueError("Неверное устройство")
+            devices=current_devices()
+            input_device=choose_device(root,"LIVE: микрофон",choices(devices,"input"))
+            if input_device is None:return
+            output_device=choose_device(root,"LIVE: наушники или виртуальный кабель",choices(devices,"output",input_device))
+            if output_device is None:return
             profile=FAST if fast_live.get() else STABLE
             amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads()
             if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
@@ -257,6 +251,8 @@ def main(qa=None):
                 ref=read_wav(reference_path)
                 if trim:ref,_=trim_reference_edges(ref)
                 model=get_model(path,threads)
+                devices=current_devices()
+                input_id=confirm_device(input_device,devices);output_id=confirm_device(output_device,devices)
                 stats=live_session(model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match,progress=publish_progress)
                 results.put((True,("live",stats)))
             except Exception as e:results.put((False,str(e)))
