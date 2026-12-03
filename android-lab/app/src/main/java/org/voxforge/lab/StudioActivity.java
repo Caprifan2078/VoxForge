@@ -66,14 +66,14 @@ public final class StudioActivity extends Activity {
         });
         voice.setSelection(VoiceCatalog.valid(getIntent().getIntExtra("voice",0)));
         render=button(root,"Обработать запись",this::render);
-        neural=button(root,"ИИ: приглушить шум в паузах",this::neuralRender);neural.setId(R.id.studio_neural);
-        root.addView(label("Эксперимент: Silero VAD, локальная модель. Не меняет личность голоса; оригинал сохраняется.",13));
-        neuralDepth=slider(root,"Приглушение пауз, дБ",0,30,18);neuralDepth.setId(R.id.studio_neural_depth);
         resultInfo=label("Результат ещё не создан",14);resultInfo.setId(R.id.studio_result);root.addView(resultInfo);
         playDry=button(root,"▶ Оригинал",()->play(original));
         playWet=button(root,"▶ Результат",()->play(processed));playWet.setId(R.id.studio_play_wet);
         export=button(root,"Сохранить WAV",this::requestExport);
         erase=button(root,"Удалить запись",()->{if(worker==null){stopPlayback();clear();status.setText("Запись удалена");refresh();}});
+        neural=button(root,"ИИ: приглушить шум в паузах",this::neuralRender);neural.setId(R.id.studio_neural);
+        root.addView(label("Эксперимент: Silero VAD, локальная модель. Не меняет личность голоса; оригинал сохраняется.",13));
+        neuralDepth=slider(root,"Приглушение пауз, дБ",0,30,18);neuralDepth.setId(R.id.studio_neural_depth);
         root.addView(advanced);
         root.addView(label("Локальная обработка. Временная запись удаляется при закрытии студии; экспорт — только по твоей команде.",14));
         refresh();

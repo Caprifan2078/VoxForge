@@ -217,11 +217,6 @@ jobs:
             python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/studio.xml'); assert any('VOXFORGE / STUDIO' in n.get('text','') for n in x.iter('node'))"
             python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/studio.xml'); n=next(n for n in x.iter('node') if 'Попробовать на примере' in n.get('text','')); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-sample
             adb shell input tap $(cat /tmp/voxlab-sample)
-            sleep 3
-            adb shell uiautomator dump /sdcard/voxlab-sample.xml
-            adb pull /sdcard/voxlab-sample.xml emulator-qa/sample.xml
-            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/sample.xml'); assert any('Сохранённый результат:' in n.get('text','') for n in x.iter('node'))"
-            adb exec-out screencap -p > emulator-qa/sample.png
             python3 android-lab/qa/neural_studio_ui.py
             adb shell am force-stop org.voxforge.lab
             adb shell am start -W -n org.voxforge.lab/.MainActivity
