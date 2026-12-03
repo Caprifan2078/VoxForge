@@ -105,6 +105,12 @@ jobs:
           Compress-Archive -Path dist/VoxForge-Neural -DestinationPath VoxForge-Neural-Windows-x64.zip
           Get-FileHash VoxForge-Neural-Windows-x64.zip -Algorithm SHA256 | Format-List | Out-File SHA256-Neural.txt
       - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: VoxForge-Windows-GUI-Failure
+          path: neural-results/windows-gui-test.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
         with:
           name: VoxForge-Neural-Windows-x64
           path: |

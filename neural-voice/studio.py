@@ -22,8 +22,10 @@ def default_models():
 
 def main(qa=None):
     root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("850x760");root.minsize(650,500)
-    footer=ttk.Frame(root,padding=(12,8));footer.pack(side="bottom",fill="x")
-    body=ttk.Frame(root);body.pack(side="top",fill="both",expand=True)
+    root.columnconfigure(0,weight=1);root.rowconfigure(0,weight=1)
+    footer=ttk.Frame(root,padding=(12,8));footer.grid(row=1,column=0,sticky="ew")
+    footer.columnconfigure(0,weight=1)
+    body=ttk.Frame(root);body.grid(row=0,column=0,sticky="nsew")
     canvas=tk.Canvas(body,highlightthickness=0)
     scrollbar=ttk.Scrollbar(body,orient="vertical",command=canvas.yview)
     canvas.configure(yscrollcommand=scrollbar.set)
@@ -88,6 +90,8 @@ def main(qa=None):
     volume_btn=ttk.Checkbutton(frame,text="Согласовать громкость результата с исходником (до 3 дБ)",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
     status=tk.StringVar(value="Выберите файлы")
     consent=tk.BooleanVar(value=False)
+    # A permission confirmation applies to the selected reference, not every future file.
+    vals["reference"].trace_add("write",lambda *_:consent.set(False))
     c=ttk.Checkbutton(frame,text="Я имею разрешение на использование голоса-образца",variable=consent);c.pack(anchor="w",pady=8);widgets.append(c)
     results=queue.Queue();busy=False
     cached_path=None;cached_model=None;last_output=None
@@ -152,7 +156,7 @@ def main(qa=None):
         args={k:v.get() for k,v in vals.items()}
         amount=round(strength.get())/100;level_match=match_volume.get()
         if Path(args["output"]).exists() and not messagebox.askyesno("Сохранить","Заменить существующий выходной файл?"):return
-        busy=True;cancelled.clear()
+        busy=True;cancelled.clear();stop_audio()
         for w in widgets:w.configure(state="disabled")
         stop.configure(state="normal");listen.configure(state="disabled")
         status.set("Модель преобразует голос на CPU…")
@@ -216,7 +220,7 @@ def main(qa=None):
     actions=ttk.Frame(frame);actions.pack(fill="x",pady=4)
     def request_cancel():
         cancelled.set();status.set("Отмена запрошена; завершается текущий блок записи или вызов ONNX")
-    stop=ttk.Button(footer,text="■ Остановить / отменить",command=request_cancel,state="disabled");stop.pack(side="right",padx=(8,0))
+    stop=ttk.Button(footer,text="■ Остановить / отменить",command=request_cancel,state="disabled");stop.grid(row=0,column=1,sticky="e",padx=(8,0))
     def play_file(path):
         if not path:return
         try:
@@ -233,28 +237,41 @@ def main(qa=None):
             import winsound
             winsound.PlaySound(None,0)
     ttk.Button(actions,text="Стоп звука",command=stop_audio).pack(side="left")
-    status_label=ttk.Label(footer,textvariable=status,wraplength=480);status_label.pack(side="left",fill="x",expand=True)
+    status_label=ttk.Label(footer,textvariable=status,wraplength=480);status_label.grid(row=0,column=0,sticky="ew")
     footer.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-220)))
-    qa_code=1
+    qa_code=1;qa_layout=[]
+    def check_footer():
+        # All dimensions use Tk client coordinates, not decorated screen origins.
+        # Windows can report a different root origin for a decorated toplevel.
+        root.update_idletasks()
+        if not stop.winfo_ismapped():raise AssertionError("Stop button not mapped")
+        x=stop.winfo_x()+footer.winfo_x();y=stop.winfo_y()+footer.winfo_y()
+        w=stop.winfo_width();h=stop.winfo_height()
+        record={"client":[root.winfo_width(),root.winfo_height()],"stop":[x,y,w,h],
+                "footer":[footer.winfo_x(),footer.winfo_y(),footer.winfo_width(),footer.winfo_height()],
+                "scroll":list(canvas.yview()),"screen_delta_y":stop.winfo_rooty()-root.winfo_rooty()}
+        qa_layout.append(record)
+        if min(x,y)<0 or w<2 or h<2 or x+w>root.winfo_width() or y+h>root.winfo_height():
+            raise AssertionError("Stop button outside client viewport: "+str(record))
+        if stop.winfo_x()+w>footer.winfo_width() or stop.winfo_y()+h>footer.winfo_height():
+            raise AssertionError("Stop clipped by footer: "+str(record))
     def qa_finish(error=None):
         nonlocal qa_code
         if qa is None:return
         report={"status":"FAIL" if error else "PASS","error":str(error) if error else None,
                 "gallery_count":len(voices),"window_size":[root.winfo_width(),root.winfo_height()],
-                "strength":strength.get(),"output":str(last_output) if last_output else None}
+                "strength":strength.get(),"output":str(last_output) if last_output else None,"layout":qa_layout}
         Path(qa.report).write_text(json.dumps(report,ensure_ascii=False),encoding="utf-8")
         qa_code=1 if error else 0
         root.destroy()
     def qa_start():
         try:
             root.geometry("650x500");root.update_idletasks()
-            if not stop.winfo_ismapped():raise AssertionError("Stop button not mapped")
-            # Verify the fixed footer stays inside the actual window at both scroll ends.
+            # Check both scroll ends and long status text, including during work.
             for pos in (0.,1.):
-                canvas.yview_moveto(pos);root.update_idletasks()
-                y0=stop.winfo_rooty()-root.winfo_rooty()
-                if y0<0 or y0+stop.winfo_height()>root.winfo_height():
-                    raise AssertionError("Stop button outside viewport")
+                canvas.yview_moveto(pos);check_footer()
+            status.set("Проверка длинного сообщения: "+"Обработка аудио и проверка состояния. "*5)
+            check_footer()
             if len(voices)!=8:raise AssertionError("Bundled gallery incomplete")
             voice_choice.current(3);use_btn.invoke()
             if vals["reference"].get()!=str(voices[3][2]):raise AssertionError("Gallery selection did not update reference")
@@ -266,6 +283,7 @@ def main(qa=None):
             if Path(qa.output).exists():raise AssertionError("QA needs a fresh output")
             consent.set(True);convert_btn.invoke()
             if not busy or str(stop.cget("state"))!="normal":raise AssertionError("Conversion did not start")
+            check_footer()
         except Exception as e:qa_finish(e)
     def poll():
         nonlocal busy,last_output,live_progress
@@ -299,7 +317,7 @@ def main(qa=None):
                     if last_output is None or not last_output.is_file():raise AssertionError("No converted WAV")
                     if read_wav(last_output).shape!=read_wav(qa.source).shape:raise AssertionError("Output duration mismatch")
                     if str(listen.cget("state"))!="normal" or str(stop.cget("state"))!="disabled":raise AssertionError("Post-render controls wrong")
-                    qa_finish()
+                    check_footer();qa_finish()
                 except Exception as e:qa_finish(e)
                 return
         root.after(100,poll)
