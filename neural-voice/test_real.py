@@ -90,3 +90,20 @@ try:v.reference_embedding(long_ref[:RATE*10])
 except ValueError:pass
 else:raise AssertionError("Short pooled reference accepted")
 print("POOLED REFERENCE PASS")
+
+# Actual comparison workflow: three real conversions with identical source/reference.
+import tempfile
+from clone_audition import audition
+with tempfile.TemporaryDirectory() as td:
+    v.reference_mode="whole"
+    steps=[]
+    rows=audition(v,source,ref,td,progress=steps.append)
+    assert steps==[1,2,3] and [r["strength"] for r in rows]==[65,80,100]
+    assert all(read_wav(r["path"]).shape==x.shape for r in rows)
+    assert len({r["path"].read_bytes() for r in rows})==3
+with tempfile.TemporaryDirectory() as td:
+    try:audition(v,source,ref,td,cancel=lambda:True)
+    except InterruptedError:pass
+    else:raise AssertionError("Cancelled audition ran")
+    assert not list(Path(td).iterdir())
+print("AUDITION REAL MODEL PASS")

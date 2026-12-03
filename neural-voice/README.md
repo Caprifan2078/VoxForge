@@ -71,3 +71,5 @@ Experimental manual 600 ms context: 300 ms hop, 60 ms overlap, 240 ms left conte
 My voices: local named profiles remember the WAV location, exact file digest and conversion strength (up to 64 profiles). No audio or embeddings are copied, no permission is persisted. Re-selecting requires permission again, changed/missing files cannot be loaded. Removing a profile never removes its WAV. Keep original recordings in a stable local folder.
 
 Experimental expanded gallery: 14 original synthetic presets with generated previews; none are celebrity impersonations or separate trained models. Optional three-segment reference conditioning accepts 15–20 s of valid WAV after any edge trim. Prior four-speaker diagnostic showed a small similarity improvement; it is not guaranteed for a given recording. Default remains whole-reference conditioning.
+
+Compare cloning: use the same local source and authorized reference to render 65%, 80% and 100% strength; listen and apply the preferred setting. No automatic likeness guarantee. Temporary previews are removed on dialog dismissal or render failure; no audio upload. The microphone stays closed.
