@@ -42,6 +42,21 @@ class FeatureTests(unittest.TestCase):
             b.stop();out=bytearray(FRAME*ch*2);b.mix(out,ch);self.assertFalse(any(out))
         with self.assertRaises(ValueError):b.play(b"1")
         with self.assertRaises(ValueError):b.play(clip,1)
+    def test_master_gain_controls_soundboard(self):
+        clip=array.array("h",[20000]*1000).tobytes()
+        for channels in (1,2):
+            b=Soundboard()
+            b.play(clip,.5)
+            out=bytearray(FRAME*channels*2)
+            b.mix(out,channels,master_gain=0)
+            self.assertFalse(any(out))
+            self.assertEqual(b.position,FRAME)
+            b.mix(out,channels,master_gain=.5)
+            self.assertEqual(max(array.array("h",out)),5000)
+            self.assertEqual(b.position,FRAME*2)
+            b.play(clip,.5)
+            with self.assertRaises(ValueError):
+                b.mix(out,channels,master_gain=float("nan"))
     def test_stress(self):
         b=Soundboard();clip=array.array("h",[-30000]*480).tobytes()
         for i in range(2000):
