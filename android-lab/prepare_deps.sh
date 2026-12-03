@@ -52,14 +52,25 @@ with zipfile.ZipFile(sys.argv[1]) as z:
             (out / dest).write_bytes(z.read(min(matches, key=len)))
 PY
 if [[ ! -s app/src/main/assets/licenses/ONNX-Runtime.txt || ! -s app/src/main/assets/licenses/ONNX-Runtime-ThirdPartyNotices.txt ]]; then
-  # The release tag exists in the source repository even if raw CDN paths fail.
-  ortsrc=vendor/ort-notices
-  if [[ ! -d "$ortsrc/.git" ]]; then
-    git clone --depth 1 --filter=blob:none --sparse --branch v1.27.0 https://github.com/microsoft/onnxruntime.git "$ortsrc"
-  fi
-  [[ "$(git -C "$ortsrc" describe --tags --exact-match)" == v1.27.0 ]]
-  cp "$ortsrc/LICENSE" app/src/main/assets/licenses/ONNX-Runtime.txt
-  cp "$ortsrc/ThirdPartyNotices.txt" app/src/main/assets/licenses/ONNX-Runtime-ThirdPartyNotices.txt
+  # The upstream repository can be unavailable. Microsoft's exact-version
+  # Python distribution includes the upstream LICENSE and ThirdPartyNotices.
+  # Download only; never execute or install the wheel.
+  mkdir -p vendor/ort-notices-wheel
+  python3 -m pip download --disable-pip-version-check --index-url https://pypi.org/simple --no-deps --only-binary=:all: --dest vendor/ort-notices-wheel onnxruntime==1.27.0
+  python3 - <<'PY'
+import pathlib, zipfile
+wheels = list(pathlib.Path("vendor/ort-notices-wheel").glob("onnxruntime-1.27.0-*.whl"))
+if len(wheels) != 1:
+    raise SystemExit("Expected exactly one pinned ONNX wheel")
+out = pathlib.Path("app/src/main/assets/licenses")
+with zipfile.ZipFile(wheels[0]) as z:
+    for dest, name in [("ONNX-Runtime.txt", "license"), ("ONNX-Runtime-ThirdPartyNotices.txt", "thirdpartynotices.txt")]:
+        matches = [n for n in z.namelist() if n.rsplit("/", 1)[-1].lower() in (name, name+".txt")]
+        if not matches:
+            raise SystemExit(f"Missing upstream notice {name}")
+        (out / dest).write_bytes(z.read(min(matches, key=len)))
+PY
+
 fi
 test -s app/src/main/assets/licenses/ONNX-Runtime.txt
 test -s app/src/main/assets/licenses/ONNX-Runtime-ThirdPartyNotices.txt
