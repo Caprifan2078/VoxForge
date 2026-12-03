@@ -13,7 +13,7 @@ from install_models import install
 from voice_gallery import available, gallery_root
 from record_audio import microphone_wav
 from reference_quality import inspect_reference,trim_reference_edges
-from streaming import live_session, STABLE, FAST, RAPID, OutputLevel
+from streaming import live_session, STABLE, FAST, RAPID, SHORT, OutputLevel
 from cpu_calibration import calibrate,AutoThreads
 from audio_devices import list_devices,choices,choose_device,confirm_device,discord_pairs,cable_endpoint
 
@@ -302,7 +302,7 @@ def main(qa=None):
                 if discord_input is not None:confirm_device(discord_input,devices)
             except RuntimeError:
                 route=None;discord_input=None;route_status.set("Выход изменился — настройте заново");raise
-            profile=(None,STABLE,FAST,RAPID)[profile_choice.current()]
+            profile=(None,STABLE,FAST,RAPID,SHORT)[profile_choice.current()]
             amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();automatic_cpu=cpu_choice.current()==0
             if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
             path=Path(vals["models"].get()).resolve();reference_path=vals["reference"].get()
@@ -343,7 +343,7 @@ def main(qa=None):
     live_scale=ttk.Scale(quick,from_=0,to=50,variable=live_volume,command=change_live_volume);live_scale.pack(fill="x");widgets.append(live_scale)
     speed_row=ttk.Frame(quick);speed_row.pack(fill="x",pady=3)
     ttk.Label(speed_row,text="Задержка:").pack(side="left")
-    profile_choice=ttk.Combobox(speed_row,state="readonly",values=["Авто · по скорости ПК","Стабильный · буфер 2,20 с","Быстрый · буфер 1,32 с","Эксперимент · буфер 0,88 с"])
+    profile_choice=ttk.Combobox(speed_row,state="readonly",values=["Авто · по скорости ПК","Стабильный · буфер 2,20 с","Быстрый · буфер 1,32 с","Эксперимент · буфер 0,88 с","Тест 600 мс · буфер 0,66 с"])
     profile_choice.current(0);profile_choice.pack(side="left",fill="x",expand=True,padx=(8,0));widgets.append(profile_choice)
     route_row=ttk.Frame(quick);route_row.pack(fill="x",pady=4)
     ttk.Label(route_row,textvariable=route_status,wraplength=390).pack(side="left",fill="x",expand=True)
