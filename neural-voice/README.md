@@ -63,3 +63,5 @@ Device chooser: named modal list (no numeric typing or implicit output), shows h
 Automatic LIVE thread calibration is session-local and benchmarks the selected reference before opening the microphone. First startup may take longer; explicit CPU selection skips this step. Actual profile preflight still runs on each start. The public independent human-speech benchmark in run 47205589768 is a small English diagnostic, not a speaker identity or Russian perceptual guarantee.
 
 Neural LIVE volume remains adjustable during playback (0–50%). Zero silences queued output blocks as they play; they are not replayed after volume is restored. The microphone remains open until Stop. Device/OS output buffers may still contain prior audio.
+
+In the full portable Windows package, the header mode button opens the other bundled application only when idle and then closes this window. Standalone packages require the sibling application; no microphone starts automatically.
