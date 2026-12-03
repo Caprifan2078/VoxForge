@@ -29,3 +29,5 @@ Android instrumentation tests the actual packaged JNI library on the emulator (s
 0.5.1: Android 64-bit native load segments must be 16 KiB aligned; CI checks ELF headers and APK zip alignment. This is a package compatibility check, not a physical 16 KiB device test.
 
 0.6: SAF import of PCM16 mono/stereo WAV at 44.1 or 48 kHz (30 s maximum); rational 160/147 windowed-sinc resampling; previous recording preserved on rejected or cancelled import. CI explicitly recovers only the observed Pixel Launcher ANR, not app crashes.
+
+0.7: named voice gallery, twelve actual synthesized DSP previews, selection passed to Studio, advanced sliders collapsed, three distinct post-effects (ring modulation, radio, sample/bit reduction). These are DSP styles, not cloned or learned speaker identities.

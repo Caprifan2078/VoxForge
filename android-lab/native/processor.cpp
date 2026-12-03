@@ -14,6 +14,7 @@ struct Processor::Impl {
     signalsmith::stretch::SignalsmithStretch<float> stretch;
     std::array<float, frame> in{}, clean{}, shifted{}, previous{};
     float lastPitch = 1000, lastFormants = 1000, lastMix = -1;
+    float hp=0, prevFx=0, lp=0, held=0; unsigned phase=0, ticks=0;
     explicit Impl(Mode m) : mode(m) {
         if (m < Mode::Dry || m > Mode::BothFast) throw std::invalid_argument("mode");
         if (usesNoise()) {
@@ -41,7 +42,7 @@ int Processor::delaySamples() const {
     return (p->usesNoise() ? frame : 0) +
         (p->usesPitch() ? p->stretch.inputLatency() + p->stretch.outputLatency() : 0);
 }
-void Processor::process(const int16_t* input, int16_t* output, float semitones, float formants, float noiseMix) {
+void Processor::process(const int16_t* input, int16_t* output, float semitones, float formants, float noiseMix, int effect) {
     if (p->mode == Mode::Dry) {
         std::copy_n(input, frame, output);
         return;
@@ -80,7 +81,18 @@ void Processor::process(const int16_t* input, int16_t* output, float semitones, 
     }
     for(int i=0;i<frame;i++) {
         float x=std::isfinite(src[i])?std::clamp(src[i],-0.98f,0.98f):0.f;
-        output[i]=static_cast<int16_t>(std::lrint(x*32767.f));
+        if(effect==1){ // ring modulation with dry component
+            x*=.32f+.68f*std::sin(6.28318530718f*float(p->phase)/480.f);
+            p->phase=(p->phase+1)%480;
+        }else if(effect==2){ // high-pass 350 Hz, low-pass 3 kHz
+            p->hp=.955f*(p->hp+x-p->prevFx);p->prevFx=x;
+            p->lp+=.325f*(p->hp-p->lp);
+            x=std::tanh(2.2f*p->lp)*.7f;
+        }else if(effect==3){
+            if(p->ticks++%6==0)p->held=std::round(x*63.f)/63.f;
+            x=p->held;
+        }
+        output[i]=static_cast<int16_t>(std::lrint(std::clamp(x,-.98f,.98f)*32767.f));
     }
 }
 }

@@ -33,12 +33,23 @@ jobs:
           espeak-ng -v ru -s 150 -w /tmp/speech.wav 'Проверяем качество изменения голоса. Тихая речь и звонкие согласные должны оставаться разборчивыми. Это синтетический тест, а не живой микрофон.'
           ffmpeg -hide_banner -loglevel error -y -i /tmp/speech.wav -ar 48000 -ac 1 -c:a pcm_s16le /tmp/voxlab-48.wav
           python3 android-lab/qa/speech_eval.py build-lab/voxlab_render /tmp/voxlab-48.wav speech-eval
+      - name: Generate bundled voice previews
+        run: |
+          espeak-ng -v ru -s 150 -w /tmp/demo.wav 'Привет! Это пример голоса в приложении Воксфордж.'
+          ffmpeg -hide_banner -loglevel error -y -i /tmp/demo.wav -ar 48000 -ac 1 -c:a pcm_s16le /tmp/demo48.wav
+          python3 android-lab/qa/make_demos.py build-lab/voxlab_render /tmp/demo48.wav voice-demos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Voice-Demos
+          path: voice-demos/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: VoxForge-Lab-Speech-Evaluation
           path: speech-eval/
           if-no-files-found: error
   android:
+    needs: native-test
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -52,6 +63,10 @@ jobs:
           gradle-version: '8.9'
           cache-read-only: false
       - run: bash android-lab/prepare_deps.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Voice-Demos
+          path: android-lab/app/src/main/assets/voices
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools

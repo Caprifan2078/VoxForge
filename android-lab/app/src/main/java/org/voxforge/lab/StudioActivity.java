@@ -19,7 +19,8 @@ public final class StudioActivity extends Activity {
     private boolean visible;
     private TextView status;
     private Button record,stop,render,playDry,playWet,export,erase,importWav;
-    private Spinner mode;
+    private Spinner mode, voice;
+    private int effect;
     private SeekBar pitch,formant,mix;
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private TextView label(String t,int size){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);v.setTextColor(Color.WHITE);return v;}
@@ -48,8 +49,17 @@ public final class StudioActivity extends Activity {
         record=button(root,"● Записать голос",this::askRecord);
         importWav=button(root,"Открыть WAV • до 30 с",this::requestImport);
         stop=button(root,"■ Стоп",()->{recording=false;cancel=true;stopPlayback();});
+        root.addView(label("Выбери готовый голос",18));
+        voice=new Spinner(this);voice.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,VoiceCatalog.labels()));root.addView(voice);
         mode=new Spinner(this);mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Оригинал","RNNoise","Signalsmith — студия","Гибрид — студия","Signalsmith — LIVE","Гибрид — LIVE"}));mode.setSelection(3);root.addView(mode);
         pitch=slider(root,"Высота", -12,12,0);formant=slider(root,"Тембр",-6,6,0);mix=slider(root,"Очистка, %",0,100,100);
+        voice.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> parent,android.view.View view,int n,long id){
+                VoiceCatalog.Voice v=VoiceCatalog.ALL[n];effect=v.effect;mode.setSelection(v.mode==5?3:v.mode);pitch.setProgress(v.pitch+12);formant.setProgress(v.formant+6);mix.setProgress(v.mix);
+            }
+            public void onNothingSelected(AdapterView<?> parent){}
+        });
+        voice.setSelection(VoiceCatalog.valid(getIntent().getIntExtra("voice",0)));
         render=button(root,"Обработать запись",this::render);
         playDry=button(root,"▶ Оригинал",()->play(original));
         playWet=button(root,"▶ Результат",()->play(processed));
@@ -66,7 +76,7 @@ public final class StudioActivity extends Activity {
         boolean idle=worker==null&&player==null, has=samples>0&&original.isFile(),wet=processed.isFile();
         record.setEnabled(idle);importWav.setEnabled(idle);stop.setEnabled(!idle);render.setEnabled(idle&&has);
         playDry.setEnabled(idle&&has);playWet.setEnabled(idle&&wet);export.setEnabled(idle&&wet);erase.setEnabled(idle&&has);
-        mode.setEnabled(idle);pitch.setEnabled(idle);formant.setEnabled(idle);mix.setEnabled(idle);
+        voice.setEnabled(idle);mode.setEnabled(idle);pitch.setEnabled(idle);formant.setEnabled(idle);mix.setEnabled(idle);
     }
     private void clear(){samples=0;raw.delete();original.delete();processed.delete();}
     private void cleanup(){if(directory==null)return;clear();File[] files=directory.listFiles();if(files!=null)for(File file:files)file.delete();directory.delete();}
@@ -121,7 +131,7 @@ public final class StudioActivity extends Activity {
     private void render(){
         if(worker!=null||samples<=0||player!=null||!visible)return;
         final int m=mode.getSelectedItemPosition(),p=pitch.getProgress()-12,f=formant.getProgress()-6;
-        final float strength=mix.getProgress()/100f;
+        final float strength=mix.getProgress()/100f;final int fx=effect;
         final int count=samples;cancel=false;status.setText("Обработка…");
         worker=new Thread(()->{
             long h=0;File tmp=new File(directory,"render.tmp");String message;
@@ -129,7 +139,7 @@ public final class StudioActivity extends Activity {
                 h=MainActivity.create(m);if(h==0)throw new IOException("Движок недоступен");
                 final long engine=h;
                 StudioWav.render(raw,tmp,count,MainActivity.delay(h),(in,out)->{
-                    if(!MainActivity.process(engine,in,out,p,f,strength))throw new IOException("Ошибка DSP");
+                    if(!MainActivity.processStyled(engine,in,out,p,f,strength,fx))throw new IOException("Ошибка DSP");
                 },()->cancel||dead);
                 if(cancel||dead)throw new InterruptedIOException("Отменено");
                 java.nio.file.Files.move(tmp.toPath(),processed.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
