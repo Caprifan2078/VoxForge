@@ -222,6 +222,7 @@ jobs:
             adb pull /sdcard/voxlab-sample.xml emulator-qa/sample.xml
             python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/sample.xml'); assert any('Сохранённый результат:' in n.get('text','') for n in x.iter('node'))"
             adb exec-out screencap -p > emulator-qa/sample.png
+            python3 android-lab/qa/neural_studio_ui.py
             adb shell am force-stop org.voxforge.lab
             adb shell am start -W -n org.voxforge.lab/.MainActivity
             adb shell pidof org.voxforge.lab

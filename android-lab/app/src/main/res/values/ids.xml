@@ -1,1 +1,1 @@
-<resources><item name="preview_voice" type="id"/><item name="favorite_voice" type="id"/><item name="voice_search" type="id"/></resources>
+<resources><item name="preview_voice" type="id"/><item name="favorite_voice" type="id"/><item name="voice_search" type="id"/><item name="studio_neural" type="id"/><item name="studio_neural_depth" type="id"/><item name="studio_result" type="id"/><item name="studio_play_wet" type="id"/></resources>

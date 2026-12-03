@@ -100,7 +100,7 @@ public final class DspInstrumentation extends Instrumentation {
             }
             NeuralSpeech.render(model,raw,wav,nSpeech,()->false);
             req(wav.length()==44L+nSpeech*2,"neural render duration");
-            result.putString("stream","\nVOXLAB_ANDROID_JNI_PASS: 2700 frames; ten modes; all previews decoded; aligned WAV export\n");
+            result.putString("stream","\nVOXLAB_ANDROID_JNI_PASS: 2700 frames; ten modes; all previews decoded; aligned WAV export\n"+result.getString("neural")+"\n");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable e){
             result.putString("stream","\nVOXLAB_ANDROID_JNI_FAIL: "+e+"\n");

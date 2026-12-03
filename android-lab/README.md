@@ -59,3 +59,5 @@ Android instrumentation tests the actual packaged JNI library on the emulator (s
 0.10 CI: after one successful host ONNX execution, a separate run hit Maven HTTP 429. Cache the pinned JVM runtime and notice wheel, back off on temporary download failures, and transfer validated model/license assets to the Android job instead of downloading them twice. SHA-256 remains mandatory in both jobs.
 
 Desktop LIVE lab: separate experimental Windows/Linux frontend uses the same native DSP through an exported C ABI; explicit microphone/output selection, eight presets, smooth gain and optional external virtual cable. Separate Linux/Windows CI verifies native PCM behavior. Not a system driver, not yet physical-device verified.
+
+0.10 end-to-end neural QA: stable resource IDs and emulator UI workflow import the bundled recording, press the real neural processing button, verify speech/pause statistics and enabled result playback, and capture a screenshot. Instrumentation logs actual model inference probabilities and elapsed time explicitly. No physical microphone verification yet.
