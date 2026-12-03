@@ -58,6 +58,15 @@ class StreamingTests(unittest.TestCase):
             self.assertEqual(result["eligible"],eligible)
         with self.assertRaises(InterruptedError):
             probe_profile(lambda x,i:x,np.full(FAST.window,.1,dtype=np.float32),FAST,cancel=lambda:True)
+    def test_preflight_leading_silence(self):
+        ref=np.concatenate((np.zeros(2*RATE,dtype=np.float32),np.full(FAST.window,.2,dtype=np.float32),np.zeros(RATE,dtype=np.float32)))
+        calls=[]
+        def convert(x,i):
+            calls.append(i);self.assertTrue(np.allclose(x,.2));return x
+        values=iter([v for i in range(4) for v in (float(i),float(i)+.1)])
+        self.assertTrue(probe_profile(convert,ref,FAST,clock=lambda:next(values))["eligible"])
+        self.assertEqual(calls,[0,1,2,3])
+        with self.assertRaises(ValueError):probe_profile(convert,np.zeros(FAST.window,dtype=np.float32),FAST)
     def test_past_context_silence(self):
         def forbidden(x,i):
             self.fail("Silent hop should not call model")

@@ -22,8 +22,10 @@ def default_models():
 
 def main():
     root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("850x760");root.minsize(650,500)
-    canvas=tk.Canvas(root,highlightthickness=0)
-    scrollbar=ttk.Scrollbar(root,orient="vertical",command=canvas.yview)
+    footer=ttk.Frame(root,padding=(12,8));footer.pack(side="bottom",fill="x")
+    body=ttk.Frame(root);body.pack(side="top",fill="both",expand=True)
+    canvas=tk.Canvas(body,highlightthickness=0)
+    scrollbar=ttk.Scrollbar(body,orient="vertical",command=canvas.yview)
     canvas.configure(yscrollcommand=scrollbar.set)
     scrollbar.pack(side="right",fill="y");canvas.pack(side="left",fill="both",expand=True)
     frame=ttk.Frame(canvas,padding=20)
@@ -172,7 +174,7 @@ def main():
             if output_id is None:return
             if input_id not in {i for i,n in inputs} or output_id not in {i for i,n in outputs}:raise ValueError("Неверное устройство")
             profile=FAST if fast_live.get() else STABLE
-            amount=round(strength.get())/100
+            amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get()
             if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
             if not messagebox.askyesno("Безопасный выход","Подтвердите: выбран безопасный выход (наушники или виртуальный кабель), не динамики. Микрофон будет активен до остановки."):return
             path=Path(vals["models"].get()).resolve();reference_path=vals["reference"].get()
@@ -180,25 +182,29 @@ def main():
         busy=True;cancelled.clear();stop_audio()
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled");stop.configure(state="normal")
-        status.set("LIVE: загрузка модели; быстрый режим проверяет CPU перед открытием микрофона. Выход 25%.")
+        status.set(f"LIVE: загрузка модели; быстрый режим проверяет CPU. Выход {live_gain*100:.0f}%.")
         def work():
             nonlocal cached_path,cached_model
             try:
                 ref=read_wav(reference_path)
                 if cached_path!=path or cached_model is None:
                     cached_model=VoiceConverter(path);cached_path=path
-                stats=live_session(cached_model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile)
+                stats=live_session(cached_model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match)
                 results.put((True,("live",stats)))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
     b=ttk.Button(frame,text="Преобразовать голос",command=begin);b.pack(fill="x");widgets.append(b)
+    live_volume=tk.DoubleVar(value=25)
+    live_volume_label=tk.StringVar(value="Громкость LIVE: 25% (максимум 50%)")
+    ttk.Label(frame,textvariable=live_volume_label).pack(anchor="w")
+    live_scale=ttk.Scale(frame,from_=0,to=50,variable=live_volume,command=lambda v:live_volume_label.set(f"Громкость LIVE: {float(v):.0f}% (максимум 50%)"));live_scale.pack(fill="x");widgets.append(live_scale)
     fast_live=tk.BooleanVar(value=False)
     fast_cb=ttk.Checkbutton(frame,text="Ускоренный LIVE (600 мс, проверка CPU перед запуском)",variable=fast_live);fast_cb.pack(anchor="w");widgets.append(fast_cb)
     live_btn=ttk.Button(frame,text="● Нейросетевой LIVE (эксперимент, с задержкой)",command=begin_live);live_btn.pack(fill="x",pady=4);widgets.append(live_btn)
     actions=ttk.Frame(frame);actions.pack(fill="x",pady=4)
     def request_cancel():
         cancelled.set();status.set("Отмена запрошена; завершается текущий блок записи или вызов ONNX")
-    stop=ttk.Button(actions,text="Отменить обработку",command=request_cancel,state="disabled");stop.pack(side="left")
+    stop=ttk.Button(footer,text="■ Остановить / отменить",command=request_cancel,state="disabled");stop.pack(side="right",padx=(8,0))
     def play_file(path):
         if not path:return
         try:
@@ -215,7 +221,8 @@ def main():
             import winsound
             winsound.PlaySound(None,0)
     ttk.Button(actions,text="Стоп звука",command=stop_audio).pack(side="left")
-    ttk.Label(frame,textvariable=status,wraplength=680).pack(anchor="w",pady=8)
+    status_label=ttk.Label(footer,textvariable=status,wraplength=480);status_label.pack(side="left",fill="x",expand=True)
+    footer.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-220)))
     def poll():
         nonlocal busy,last_output
         try:ok,data=results.get_nowait()
