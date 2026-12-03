@@ -84,10 +84,14 @@ def main():
             count=RATE*24//10//c.hop
             padded=np.pad(x[:count*c.hop+c.overlap],(c.context,0))
             assert len(padded)>=count*c.hop+c.overlap+c.context
-            windows=[]
+            windows=[];silent_windows=0
             for k in range(count):
                 v=padded[k*c.hop:k*c.hop+c.window]
-                z=vc.convert(v,ref,seed=42+k,strength=1.)[0]
+                # Mirror the production Stitcher silence guard exactly. Never
+                # suppress a converter failure on an active input window.
+                silent=float(np.sqrt(np.mean(v[c.context:]*v[c.context:])))<.003
+                silent_windows+=int(silent)
+                z=np.zeros(c.window,dtype=np.float32) if silent else vc.convert(v,ref,seed=42+k,strength=1.)[0]
                 windows.append(z[c.context:].copy())
             for method in ("fixed","aligned"):
                 start=time.perf_counter()
@@ -96,7 +100,7 @@ def main():
                 assert wet.shape==(count*c.hop,) and np.isfinite(wet).all() and np.max(np.abs(wet))<=.981
                 e=embed(wet)
                 rows.append({"pair":i,"profile":label,"method":method,"target_cosine":float(e@anchors[j]),
-                    "source_cosine":float(e@anchors[i]),"join_ms":elapsed*1000,"output_rms":float(np.sqrt(np.mean(wet*wet))),**stats})
+                    "source_cosine":float(e@anchors[i]),"join_ms":elapsed*1000,"silent_input_windows":silent_windows,"output_rms":float(np.sqrt(np.mean(wet*wet))),**stats})
     summary=[]
     for name in ("fast","rapid","short600"):
         a=[r for r in rows if r["profile"]==name and r["method"]=="fixed"]
