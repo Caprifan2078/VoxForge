@@ -65,3 +65,5 @@ Automatic LIVE thread calibration is session-local and benchmarks the selected r
 Neural LIVE volume remains adjustable during playback (0–50%). Zero silences queued output blocks as they play; they are not replayed after volume is restored. The microphone remains open until Stop. Device/OS output buffers may still contain prior audio.
 
 In the full portable Windows package, the header mode button opens the other bundled application only when idle and then closes this window. Standalone packages require the sibling application; no microphone starts automatically.
+
+Experimental manual 600 ms context: 300 ms hop, 60 ms overlap, 240 ms left context. Buffer lower bound 660 ms, excludes actual device and compute delay. Preflight still requires max compute <=240 ms; automatic selection remains unchanged. Prior independent English four-speaker diagnostic is not a Russian listening or hardware latency guarantee.
