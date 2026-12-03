@@ -1,7 +1,7 @@
-name: INT8 versus FP16 quality comparison
+name: Experimental phase alignment comparison
 on:
   push:
-    branches: [qa/precision-comparison-20261204]
+    branches: [qa/phase-join-quality-20261204]
     paths:
       - 'research/voice-quality/**'
       - '.github/workflows/voice-human-similarity.yml'
@@ -31,10 +31,10 @@ jobs:
           curl --fail --location --retry 2 --max-time 120 --proto '=https' --proto-redir '=https' --max-filesize 27000000 -o work/wespeaker.onnx https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/70503b6968275c19ba5bdcba8da82023ee73d9d8/wespeaker_en_voxceleb_resnet34.onnx
           test "$(stat -c %s work/wespeaker.onnx)" = 26534365
           printf '%s  %s\n' 5ef208a9da1453335308a6b6f4e6dfbd7e183a38b604de0a57664f45d257fe94 work/wespeaker.onnx | sha256sum -c -
-      - name: Compare quantization precision on four additional public speakers
-        run: python research/voice-quality/independent_similarity.py --data work/test.parquet --models model-cache --fp16 work/fp16 --verifier work/wespeaker.onnx --report reports/independent-human-qa.json
+      - name: Compare fixed and aligned joins using identical neural outputs
+        run: python research/voice-quality/independent_similarity.py --data work/test.parquet --models model-cache --verifier work/wespeaker.onnx --report reports/independent-human-qa.json
       - uses: actions/upload-artifact@v4
         with:
-          name: VoxForge-Precision-Comparison-Report
+          name: VoxForge-Phase-Join-Report
           path: reports/independent-human-qa.json
           if-no-files-found: error
