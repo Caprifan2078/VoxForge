@@ -129,23 +129,35 @@ def main(qa=None):
         path=voice_bank.bank_path()
         try:rows=voice_bank.load(path)
         except Exception as e:status.set("Банк голосов: "+str(e));return
-        dialog=tk.Toplevel(root);dialog.title("Мои голоса");dialog.transient(root);dialog.geometry("480x360");dialog.grab_set()
+        dialog=tk.Toplevel(root);dialog.title("Мои голоса");dialog.transient(root);dialog.geometry("620x460");dialog.grab_set()
         panel=ttk.Frame(dialog,padding=14);panel.pack(fill="both",expand=True)
         ttk.Label(panel,text="Мои голоса",font=("Segoe UI",16,"bold")).pack(anchor="w")
-        ttk.Label(panel,text="Локальные ссылки на WAV и настройки тембра. Разрешение подтверждается при каждом выборе.",wraplength=430).pack(anchor="w",pady=6)
+        ttk.Label(panel,text="Локальные ссылки на WAV и настройки тембра. Разрешение подтверждается при каждом выборе.",wraplength=560).pack(anchor="w",pady=6)
+        search=tk.StringVar()
+        search_row=ttk.Frame(panel);search_row.pack(fill="x",pady=(0,6))
+        ttk.Label(search_row,text="Поиск:").pack(side="left")
+        ttk.Entry(search_row,textvariable=search).pack(side="left",fill="x",expand=True,padx=6)
+        count=tk.StringVar();ttk.Label(search_row,textvariable=count).pack(side="right")
         choices=tk.Listbox(panel,background="#202b3b",foreground="#e5edf8",selectbackground="#16734e",exportselection=False)
         choices.pack(fill="both",expand=True)
+        visible=[];importing=False
         note=tk.StringVar()
         ttk.Label(panel,textvariable=note,wraplength=430).pack(anchor="w")
+        def filter_rows(*_):
+            nonlocal visible
+            visible=voice_bank.find(rows,search.get());choices.delete(0,"end")
+            for r in visible:choices.insert("end",r["name"]+" · "+str(r["strength"])+"%")
+            count.set(f"{len(visible)} / {len(rows)}")
         def refresh():
             nonlocal rows
-            rows=voice_bank.load(path);choices.delete(0,"end")
-            for r in rows:choices.insert("end",r["name"]+" · "+str(r["strength"])+"%")
+            rows=voice_bank.load(path);filter_rows()
+        search.trace_add("write",filter_rows)
         def current():
             index=choices.curselection()
             if not index:raise ValueError("Выберите профиль")
-            return rows[index[0]]
+            return visible[index[0]]
         def store():
+            if importing:return
             try:
                 ref=vals["reference"].get()
                 read_wav(ref)
@@ -155,18 +167,48 @@ def main(qa=None):
                 voice_bank.add(path,name,ref,round(strength.get()));refresh();note.set("Профиль сохранён. WAV не копировался.")
             except Exception as e:note.set(str(e))
         def activate():
+            if importing:return
             try:
                 p,value=voice_bank.select(current())
                 vals["reference"].set(str(p));consent.set(False);set_strength(value)
                 status.set("Профиль выбран. Подтвердите разрешение на образец.");dialog.destroy()
             except Exception as e:note.set(str(e))
         def delete():
+            if importing:return
             try:
                 r=current()
                 if messagebox.askyesno("Удалить профиль",r["name"]+"? Исходный WAV останется.",parent=dialog):
                     voice_bank.remove(path,r["name"]);refresh();note.set("Удалена только ссылка.")
             except Exception as e:note.set(str(e))
+        def batch_import():
+            nonlocal importing
+            if importing:return
+            files=filedialog.askopenfilenames(parent=dialog,title="Разрешённые голосовые образцы (до 12)",filetypes=[("WAV","*.wav")])
+            if not files:return
+            if len(files)>12:note.set("Выберите не более 12 WAV за раз.");return
+            if not messagebox.askyesno("Импорт","У вас есть разрешение на использование всех выбранных голосов? WAV останутся в исходных папках.",parent=dialog):return
+            importing=True;note.set("Проверяем WAV и дубликаты…")
+            q=queue.Queue();amount=round(strength.get())
+            def work():
+                try:q.put((True,voice_bank.add_many(path,list(files),amount)))
+                except Exception as e:q.put((False,str(e)))
+            def poll_import():
+                nonlocal importing
+                try:ok,result=q.get_nowait()
+                except queue.Empty:dialog.after(100,poll_import);return
+                importing=False
+                if ok:
+                    refresh();note.set(f"Добавлено: {len(result['added'])}; пропущено: {len(result['skipped'])}")
+                    if result["skipped"]:
+                        messagebox.showinfo("Пропущенные файлы","\n".join(r["file"]+": "+r["reason"] for r in result["skipped"]),parent=dialog)
+                else:note.set(str(result))
+            threading.Thread(target=work,daemon=False).start();dialog.after(100,poll_import)
+        def dismiss():
+            if importing:note.set("Идёт проверка файлов.");return
+            dialog.destroy()
+        dialog.protocol("WM_DELETE_WINDOW",dismiss)
         bar=ttk.Frame(panel);bar.pack(fill="x",pady=8)
+        ttk.Button(bar,text="+ Импорт WAV",command=batch_import).pack(side="left",padx=(0,4))
         ttk.Button(bar,text="+ Сохранить текущий",command=store).pack(side="left")
         ttk.Button(bar,text="Выбрать",command=activate).pack(side="left",padx=4)
         ttk.Button(bar,text="Удалить",command=delete).pack(side="right")

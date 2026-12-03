@@ -74,3 +74,45 @@ def remove(path,name):
     result=[r for r in rows if r["name"]!=name]
     if len(result)==len(rows):raise ValueError("Профиль не найден")
     save(path,result)
+
+def find(rows,query):
+    """Match all words case-insensitively against profile names."""
+    validate(rows)
+    terms=str(query).casefold().split()
+    return [r for r in rows if all(t in r["name"].casefold() for t in terms)]
+
+def add_many(path,references,strength=80):
+    """One bounded batch, one atomic save. Invalid/duplicate files are reported."""
+    from reference_quality import inspect_reference
+    if not isinstance(references,(list,tuple)) or not 1<=len(references)<=12:
+        raise ValueError("Выберите от 1 до 12 WAV за раз")
+    if type(strength)!=int or not 0<=strength<=100:raise ValueError("Неверная сила тембра")
+    rows=load(path)
+    names={r["name"].casefold() for r in rows}
+    hashes={r["sha256"] for r in rows}
+    added=[];skipped=[]
+    for item in references:
+        label=Path(item).name
+        try:
+            if len(rows)+len(added)>=LIMIT:raise ValueError("Банк заполнен (64 профиля)")
+            ref=Path(item).resolve(strict=True)
+            h=digest(ref)
+            if h in hashes:raise ValueError("Такой образец уже есть")
+            quality=inspect_reference(ref)
+            if any(k in quality["warnings"] for k in ("very_quiet","stereo_cancellation","mostly_quiet")):
+                raise ValueError("Слишком тихий или некорректный образец")
+            if digest(ref)!=h:raise ValueError("Файл изменился при проверке")
+            name=ref.stem.strip()[:60].strip()
+            row={"name":name,"path":str(ref),"sha256":h,"strength":strength}
+            validate([row])
+            if name.casefold() in names:raise ValueError("Профиль с таким именем уже есть")
+            added.append(row);names.add(name.casefold());hashes.add(h)
+        except (OSError,ValueError,EOFError) as e:
+            skipped.append({"file":label,"reason":str(e)})
+        except Exception as e:
+            # wave.Error on malformed WAV; propagate unexpected programming errors.
+            import wave
+            if not isinstance(e,wave.Error):raise
+            skipped.append({"file":label,"reason":"Некорректный WAV"})
+    if added:save(path,rows+added)
+    return {"added":added,"skipped":skipped}
