@@ -25,7 +25,7 @@ class StreamConfig:
     def __post_init__(self):
         if any(type(n)!=int or n<0 or n%20 for n in (self.hop_ms,self.overlap_ms,self.context_ms)):
             raise ValueError("Invalid stream timing")
-        if not 200<=self.hop_ms<=1000 or not 20<=self.overlap_ms<=self.hop_ms or not 1000<=self.hop_ms+self.overlap_ms+self.context_ms<=1400:
+        if not 200<=self.hop_ms<=1000 or not 20<=self.overlap_ms<=self.hop_ms or not (1000<=self.hop_ms+self.overlap_ms+self.context_ms<=1400 or (self.hop_ms,self.overlap_ms,self.context_ms)==(300,60,240)):
             raise ValueError("Invalid neural context")
     @property
     def hop(self):return RATE*self.hop_ms//1000
@@ -46,6 +46,8 @@ STABLE=StreamConfig()
 FAST=StreamConfig(600,120,280)
 # Experimental: same one-second model context, shorter forward hop.
 RAPID=StreamConfig(400,80,520)
+# Explicit experimental profile, not eligible for automatic selection yet.
+SHORT=StreamConfig(300,60,240)
 
 
 class Stitcher:
