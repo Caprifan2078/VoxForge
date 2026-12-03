@@ -44,6 +44,8 @@ class StreamConfig:
 
 STABLE=StreamConfig()
 FAST=StreamConfig(600,120,280)
+# Experimental: same one-second model context, shorter forward hop.
+RAPID=StreamConfig(400,80,520)
 
 
 class Stitcher:
@@ -180,10 +182,10 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     if progress:progress({"phase":"preflight","hops":0})
     model.reference_embedding(reference)
     if cancel():return {"hops":0,"max_compute_seconds":0.}
-    if config==FAST:
+    if config in (FAST,RAPID):
         probe=probe_profile(lambda x,i:model.convert(x,reference,seed=i,strength=strength,match_volume=match_volume)[0],reference,config,cancel)
         if not probe["eligible"]:
-            raise RuntimeError(f"Fast LIVE unavailable: preflight {probe['max_seconds']*1000:.0f} ms; safe budget {probe['limit_seconds']*1000:.0f} ms. Choose the standard profile.")
+            raise RuntimeError(f"CPU не успевает: {probe['max_seconds']*1000:.0f} мс; бюджет {probe['limit_seconds']*1000:.0f} мс. Выберите более стабильный режим. Микрофон не открыт.")
     if cancel():return {"hops":0,"max_compute_seconds":0.}
     buffers=AudioBuffers(channels,config)
     stitch=Stitcher(lambda x,i:model.convert(x,reference,seed=i,strength=strength,match_volume=match_volume)[0],config)
