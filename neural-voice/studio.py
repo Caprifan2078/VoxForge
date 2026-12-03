@@ -11,6 +11,7 @@ import subprocess
 from voice_converter import run, VoiceConverter, read_wav
 from install_models import install
 from voice_gallery import available, gallery_root
+import voice_bank
 from record_audio import microphone_wav
 from reference_quality import inspect_reference,trim_reference_edges
 from streaming import live_session, STABLE, FAST, RAPID, SHORT, OutputLevel
@@ -121,7 +122,55 @@ def main(qa=None):
     def preview_voice():
         index=voice_choice.current()
         if 0<=index<len(voices):play_file(voices[index][3])
+    def manage_bank():
+        if busy:return
+        path=voice_bank.bank_path()
+        try:rows=voice_bank.load(path)
+        except Exception as e:status.set("Банк голосов: "+str(e));return
+        dialog=tk.Toplevel(root);dialog.title("Мои голоса");dialog.transient(root);dialog.geometry("480x360");dialog.grab_set()
+        panel=ttk.Frame(dialog,padding=14);panel.pack(fill="both",expand=True)
+        ttk.Label(panel,text="Мои голоса",font=("Segoe UI",16,"bold")).pack(anchor="w")
+        ttk.Label(panel,text="Локальные ссылки на WAV и настройки тембра. Разрешение подтверждается при каждом выборе.",wraplength=430).pack(anchor="w",pady=6)
+        choices=tk.Listbox(panel,background="#202b3b",foreground="#e5edf8",selectbackground="#16734e",exportselection=False)
+        choices.pack(fill="both",expand=True)
+        note=tk.StringVar()
+        ttk.Label(panel,textvariable=note,wraplength=430).pack(anchor="w")
+        def refresh():
+            nonlocal rows
+            rows=voice_bank.load(path);choices.delete(0,"end")
+            for r in rows:choices.insert("end",r["name"]+" · "+str(r["strength"])+"%")
+        def current():
+            index=choices.curselection()
+            if not index:raise ValueError("Выберите профиль")
+            return rows[index[0]]
+        def store():
+            try:
+                ref=vals["reference"].get()
+                read_wav(ref)
+                if not consent.get():raise ValueError("Сначала подтвердите разрешение на текущий образец.")
+                name=simpledialog.askstring("Сохранить голос","Название профиля:",parent=dialog)
+                if name is None:return
+                voice_bank.add(path,name,ref,round(strength.get()));refresh();note.set("Профиль сохранён. WAV не копировался.")
+            except Exception as e:note.set(str(e))
+        def activate():
+            try:
+                p,value=voice_bank.select(current())
+                vals["reference"].set(str(p));consent.set(False);set_strength(value)
+                status.set("Профиль выбран. Подтвердите разрешение на образец.");dialog.destroy()
+            except Exception as e:note.set(str(e))
+        def delete():
+            try:
+                r=current()
+                if messagebox.askyesno("Удалить профиль",r["name"]+"? Исходный WAV останется.",parent=dialog):
+                    voice_bank.remove(path,r["name"]);refresh();note.set("Удалена только ссылка.")
+            except Exception as e:note.set(str(e))
+        bar=ttk.Frame(panel);bar.pack(fill="x",pady=8)
+        ttk.Button(bar,text="+ Сохранить текущий",command=store).pack(side="left")
+        ttk.Button(bar,text="Выбрать",command=activate).pack(side="left",padx=4)
+        ttk.Button(bar,text="Удалить",command=delete).pack(side="right")
+        refresh()
     use_btn=ttk.Button(row,text="Выбрать",command=use_voice);use_btn.pack(side="left");widgets.append(use_btn)
+    bank_btn=ttk.Button(row,text="Мои голоса",command=manage_bank);bank_btn.pack(side="left");widgets.append(bank_btn)
     preview_btn=ttk.Button(row,text="▶ Пример",command=preview_voice);preview_btn.pack(side="left");widgets.append(preview_btn)
     if voices:voice_choice.current(0)
     else:ttk.Label(gallery,text="Галерея не установлена. Можно выбрать собственный WAV.").pack(anchor="w")
