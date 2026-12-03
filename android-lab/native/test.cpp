@@ -1,4 +1,7 @@
 #include "processor.h"
+#include "capture_ring.h"
+#include <thread>
+#include <atomic>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -16,6 +19,31 @@ double power(const std::vector<double>& x,double hz){
     return re*re+im*im;
 }
 int main(){
+    CaptureRing<8> small;
+    int16_t seq[]={1,2,3,4,5,6,7,8,9}, dest[9]{};
+    require(small.push(seq,8)&&!small.push(seq,1),"overflow rejection");
+    require(small.pop(dest,3)==3&&dest[2]==3,"partial read");
+    require(small.push(seq+8,1)&&small.pop(dest,8)==6&&dest[0]==4&&dest[5]==9,"wrap and FIFO");
+    CaptureRing<4096> fifo;
+    constexpr int count=1000000;
+    std::atomic<bool> good{true};
+    std::thread producer([&]{
+        int16_t chunk[64];
+        for(int i=0;i<count;){
+            int n=std::min(64,count-i);
+            for(int j=0;j<n;j++)chunk[j]=static_cast<int16_t>((i+j)%30000);
+            if(fifo.push(chunk,n))i+=n;else std::this_thread::yield();
+        }
+    });
+    for(int i=0;i<count;){
+        int16_t chunk[113];
+        auto n=fifo.pop(chunk,113);
+        for(size_t j=0;j<n;j++)if(chunk[j]!=static_cast<int16_t>((i+j)%30000))good=false;
+        i+=n;if(!n)std::this_thread::yield();
+    }
+    producer.join();
+    require(good,"concurrent FIFO order");
+    std::cout<<"1000000 samples: concurrent capture ring OK\\n";
     std::array<int16_t,frame> in{},out{};
     Processor dry(Mode::Dry);
     for(int i=0;i<frame;i++)in[i]=static_cast<int16_t>(i*133-31920);

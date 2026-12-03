@@ -19,6 +19,8 @@ fetch_pin() {
 fetch_pin rnnoise https://github.com/xiph/rnnoise.git 6cbfd53eb348a8d394e0757b4025c6ded34eb2b6
 fetch_pin stretch https://github.com/Signalsmith-Audio/signalsmith-stretch.git 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da
 fetch_pin linear https://github.com/Signalsmith-Audio/linear.git 7bb1c8f36794d6980080ce817c91f8da8fe56a66
+fetch_pin oboe https://github.com/google/oboe.git a81bb9f87d4105b84b682685d3bfbb5beca371d1
+cp vendor/oboe/LICENSE app/src/main/assets/licenses/Oboe.txt
 cp vendor/rnnoise/COPYING app/src/main/assets/licenses/RNNoise.txt
 cp vendor/stretch/LICENSE.txt app/src/main/assets/licenses/Signalsmith-Stretch.txt
 cp vendor/linear/LICENSE.txt app/src/main/assets/licenses/Signalsmith-Linear.txt

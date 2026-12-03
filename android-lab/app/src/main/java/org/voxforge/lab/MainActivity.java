@@ -19,12 +19,16 @@ public final class MainActivity extends Activity {
     private static native int delay(long h);
     private static native boolean process(long h,short[] in,short[] out,float pitch,float formants,float noiseMix);
     private static native void destroy(long h);
+    private static native long openOboe();
+    private static native int readOboe(long h,short[] dst,int offset,int count);
+    private static native void closeOboe(long h);
     private volatile boolean running;
     private volatile float pitch=0, gain=0.25f, formants=0, noiseMix=1;
     private volatile AudioTrack activeOutput;
     private Thread worker;
     private boolean visible;
     private Spinner mode;
+    private CheckBox oboeInput;
     private Button start, stop;
     private TextView status, meter;
     private int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
@@ -51,6 +55,8 @@ public final class MainActivity extends Activity {
         mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"Оригинал (контроль)","RNNoise: очистка","Signalsmith: тон","Гибрид: очистка + тон","Signalsmith LIVE: быстрый","Гибрид LIVE: быстрый"}));
         mode.setSelection(5);root.addView(mode);
+        oboeInput=new CheckBox(this);oboeInput.setText("Oboe: экспериментальный захват микрофона");oboeInput.setTextColor(Color.WHITE);
+        root.addView(oboeInput);
         TextView pitchLabel=text("Высота: 0 полутонов",16,Color.WHITE);root.addView(pitchLabel);
         SeekBar p=new SeekBar(this);p.setMax(24);p.setProgress(12);root.addView(p);
         p.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
@@ -82,7 +88,7 @@ public final class MainActivity extends Activity {
         Button licenses=new Button(this);licenses.setText("Лицензии библиотек");root.addView(licenses);
         licenses.setOnClickListener(v->{
             StringBuilder b=new StringBuilder();
-            for(String name:new String[]{"RNNoise.txt","Signalsmith-Stretch.txt","Signalsmith-Linear.txt"}){
+            for(String name:new String[]{"RNNoise.txt","Signalsmith-Stretch.txt","Signalsmith-Linear.txt","Oboe.txt"}){
                 try(java.io.InputStream in=getAssets().open("licenses/"+name)){
                     java.io.ByteArrayOutputStream data=new java.io.ByteArrayOutputStream();
                     byte[] buf=new byte[4096];int count;while((count=in.read(buf))!=-1)data.write(buf,0,count);
@@ -120,9 +126,10 @@ public final class MainActivity extends Activity {
         AudioDeviceInfo d=headphones();
         if(d==null){status.setText("Подключи наушники.");return;}
         int selected=mode.getSelectedItemPosition();
+        boolean useOboe=oboeInput.isChecked();oboeInput.setEnabled(false);
         running=true;start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);
         status.setText("Запуск…");
-        worker=new Thread(()->loop(selected,d),"VoxLabAudio");worker.start();
+        worker=new Thread(()->loop(selected,d,useOboe),"VoxLabAudio");worker.start();
     }
     private void halt(){
         running=false;
@@ -133,8 +140,8 @@ public final class MainActivity extends Activity {
     private boolean safeRoute(AudioTrack t,AudioDeviceInfo target){
         AudioDeviceInfo d=t.getRoutedDevice();return d!=null&&d.getId()==target.getId();
     }
-    private void loop(int selected,AudioDeviceInfo target){
-        AudioRecord rec=null;AudioTrack out=null;long h=0;
+    private void loop(int selected,AudioDeviceInfo target,boolean useOboe){
+        AudioRecord rec=null;AudioTrack out=null;long h=0, capture=0;
         String end="Остановлено";
         try{
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
@@ -147,9 +154,11 @@ public final class MainActivity extends Activity {
             AudioFormat outf=new AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build();
             if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
                 throw new SecurityException("Разрешение микрофона отозвано");
-            rec=new AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION).setAudioFormat(inf).setBufferSizeInBytes(Math.max(minIn,FRAME*4)).build();
+            if(useOboe)capture=openOboe();
+            if(capture==0)rec=new AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION).setAudioFormat(inf).setBufferSizeInBytes(Math.max(minIn,FRAME*4)).build();
+            final String backend=capture!=0?"Oboe":useOboe?"AudioRecord (резерв)":"AudioRecord";
             out=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(outf).setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(Math.max(minOut,FRAME*4)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build();
-            if(rec.getState()!=AudioRecord.STATE_INITIALIZED||out.getState()!=AudioTrack.STATE_INITIALIZED||!out.setPreferredDevice(target))throw new IllegalStateException("Не удалось открыть выбранное аудиоустройство");
+            if((rec!=null&&rec.getState()!=AudioRecord.STATE_INITIALIZED)||out.getState()!=AudioTrack.STATE_INITIALIZED||!out.setPreferredDevice(target))throw new IllegalStateException("Не удалось открыть выбранное аудиоустройство");
             activeOutput=out;out.setVolume(0);
             final AudioTrack tracked=out;
             out.addOnRoutingChangedListener((router)->{
@@ -160,12 +169,12 @@ public final class MainActivity extends Activity {
             out.play();
             if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
                 throw new SecurityException("Разрешение микрофона отозвано");
-            rec.startRecording();
+            if(rec!=null)rec.startRecording();
             short[] in=new short[FRAME], wet=new short[FRAME], zeros=new short[FRAME];
             int pos=0,blocks=0,over=0,routeMiss=0;long sum=0;float lastGain=0;boolean hadRoute=false;
             long lastInput=System.nanoTime();
             while(running){
-                int n=rec.read(in,pos,FRAME-pos,AudioRecord.READ_NON_BLOCKING);
+                int n=capture!=0?readOboe(capture,in,pos,FRAME-pos):rec.read(in,pos,FRAME-pos,AudioRecord.READ_NON_BLOCKING);
                 if(n<0)throw new IllegalStateException("Ошибка микрофона: "+n);
                 if(n==0){
                     if(System.nanoTime()-lastInput>3_000_000_000L)throw new IllegalStateException("Нет данных микрофона");
@@ -196,7 +205,7 @@ public final class MainActivity extends Activity {
                 if(++blocks==50){
                     final String label=String.format(java.util.Locale.ROOT,"DSP %.2f мс / 10 мс • просрочено %d • алгоритм %.1f мс",sum/50e6,over,alg/48.0);
                     final boolean active=route;
-                    runOnUiThread(()->{if(running){status.setText(active?"LIVE: наушники":"Ожидание маршрута…");meter.setText(label);}});
+                    runOnUiThread(()->{if(running){status.setText(active?"LIVE: наушники":"Ожидание маршрута…");meter.setText(backend+" • "+label);}});
                     blocks=0;sum=0;over=0;
                 }
             }
@@ -206,8 +215,9 @@ public final class MainActivity extends Activity {
             if(out!=null){try{out.setVolume(0);out.pause();out.flush();}catch(RuntimeException ignored){}try{out.release();}catch(RuntimeException ignored){}}
             activeOutput=null;
             if(rec!=null){try{rec.stop();}catch(RuntimeException ignored){}try{rec.release();}catch(RuntimeException ignored){}}
+            if(capture!=0)closeOboe(capture);
             if(h!=0)destroy(h);
-            String msg=end;runOnUiThread(()->{worker=null;mode.setEnabled(true);start.setEnabled(true);stop.setEnabled(false);status.setText(msg);});
+            String msg=end;runOnUiThread(()->{worker=null;mode.setEnabled(true);oboeInput.setEnabled(true);start.setEnabled(true);stop.setEnabled(false);status.setText(msg);});
         }
     }
 }
