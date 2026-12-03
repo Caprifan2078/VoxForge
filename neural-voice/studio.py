@@ -22,7 +22,10 @@ def default_models():
     return Path(os.environ.get("LOCALAPPDATA",Path.home()/".local"/"share"))/"VoxForge"/"OpenVoice"
 
 def main(qa=None):
-    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("650x500" if qa is not None else "850x760");root.minsize(650,500)
+    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.minsize(650,500)
+    width=max(650,min(850,root.winfo_screenwidth()-80))
+    height=max(500,min(760,root.winfo_screenheight()-100))
+    root.geometry("650x500" if qa is not None else f"{width}x{height}")
     root.columnconfigure(0,weight=1);root.rowconfigure(0,weight=1)
     footer=ttk.Frame(root,padding=(12,8));footer.grid(row=1,column=0,sticky="ew")
     footer.columnconfigure(0,weight=1)
@@ -301,7 +304,9 @@ def main(qa=None):
     def qa_initial():
         try:check_footer()
         except Exception as e:qa_finish(e);return
-        qa_resize(850,760,qa_large)
+        # Stay comfortably inside a standard 1024x768 CI desktop.
+        # The prior 850x760 request was clamped by the window manager to 850x749.
+        qa_resize(800,620,qa_large)
     def qa_start():
         try:
             # Check both scroll ends and long status text, including during work.
