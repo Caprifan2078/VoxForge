@@ -4,7 +4,7 @@ import unittest
 import wave
 from pathlib import Path
 import numpy as np
-from voice_converter import read_wav,write_wav,spectrogram,run,RATE
+from voice_converter import read_wav,write_wav,spectrogram,run,RATE,VoiceConverter
 class AudioTests(unittest.TestCase):
     def make_wav(self,p,sr=48000,channels=1,n=None,silent=False):
         if n is None:n=sr*2
@@ -38,6 +38,9 @@ class AudioTests(unittest.TestCase):
                 self.assertEqual(result.dtype,np.float32)
                 self.assertEqual(result.shape,expected.shape)
                 np.testing.assert_allclose(result,expected,rtol=3e-4,atol=5e-5)
+    def test_invalid_thread_count(self):
+        for threads in (0,-1,9,1.5,True):
+            with self.assertRaisesRegex(ValueError,"CPU threads"):VoiceConverter("unused",threads=threads)
     def test_bad_audio(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"a.wav"

@@ -63,13 +63,15 @@ def spectrogram(x):
     return power
 
 class VoiceConverter:
-    def __init__(self,model_dir):
+    def __init__(self,model_dir,threads=None):
+        if threads is not None and (type(threads)!=int or not 1<=threads<=8):raise ValueError('CPU threads must be 1–8')
+        self.threads=min(4,os.cpu_count() or 1) if threads is None else threads
         root=Path(model_dir)
         self.hashes={k:verify_model(root/k,v) for k,v in MODELS.items()}
         self._reference_key=None
         self._reference_embedding=None
         options=ort.SessionOptions()
-        options.intra_op_num_threads=min(4,os.cpu_count() or 1)
+        options.intra_op_num_threads=self.threads
         options.inter_op_num_threads=1
         self.ref=ort.InferenceSession(str(root/"ref_encoder.onnx"),sess_options=options,providers=["CPUExecutionProvider"])
         self.vc=ort.InferenceSession(str(root/"converter.onnx"),sess_options=options,providers=["CPUExecutionProvider"])
@@ -94,10 +96,13 @@ class VoiceConverter:
             raise ValueError("Strength must be 0..1")
         start=time.perf_counter()
         s=spectrogram(source)
+        after_spec=time.perf_counter()
         src=self.embed(s);tgt,cache_hit=self.reference_embedding(reference)
+        after_embed=time.perf_counter()
         similarity=float(np.sum(src*tgt)/max(1e-9,np.linalg.norm(src)*np.linalg.norm(tgt)))
         stats={"seconds":len(source)/RATE,"source_reference_cosine":similarity,"model_sha256":self.hashes,
-               "strength":strength,"reference_cache_hit":cache_hit}
+               "strength":strength,"reference_cache_hit":cache_hit,"cpu_threads":self.threads,
+               "spectrogram_seconds":after_spec-start,"embedding_seconds":after_embed-after_spec}
         if strength==0:
             stats["inference_seconds"]=time.perf_counter()-start
             return np.asarray(source,dtype=np.float32).copy(),stats
@@ -106,7 +111,9 @@ class VoiceConverter:
         conditioned=np.asarray(src+(tgt-src)*strength,dtype=np.float32) if strength!=1 else tgt
         # Standard normal sampling input; the exported converter applies tau internally.
         noise=np.random.default_rng(seed).standard_normal((1,192,len(s)),dtype=np.float32)
+        before_decoder=time.perf_counter()
         wav=self.vc.run(None,{"spec":np.ascontiguousarray(s.T[None,:,:]),"noise":noise,"src_se":src,"tgt_se":conditioned})[0]
+        stats["decoder_seconds"]=time.perf_counter()-before_decoder
         if wav.shape!=(1,1,HOP*len(s)) or not np.isfinite(wav).all():raise ValueError("Invalid model output")
         wav=wav.reshape(-1)
         if np.sqrt(np.mean(wav*wav))<.001:raise ValueError("Silent converted voice")
