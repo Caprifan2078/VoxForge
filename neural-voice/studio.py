@@ -12,7 +12,7 @@ from install_models import install
 from voice_gallery import available, gallery_root
 from record_audio import microphone_wav
 from reference_quality import inspect_reference,trim_reference_edges
-from streaming import live_session, STABLE, FAST
+from streaming import live_session, STABLE, FAST, RAPID
 from cpu_calibration import calibrate
 from audio_devices import list_devices,choices,choose_device,confirm_device
 
@@ -188,8 +188,7 @@ def main(qa=None):
     def record_now(kind):
         nonlocal busy
         if busy:return
-        if kind=="reference" and not consent.get():
-            status.set("Подтвердите разрешение владельца голоса");return
+        if kind=="reference" and not messagebox.askyesno("Разрешение владельца","Это ваш голос или владелец прямо разрешил записать его для преобразования?"):return
         if not messagebox.askyesno("Микрофон","Записать звук с выбранного микрофона в локальный WAV? Запись начнётся после выбора файла."):
             return
         try:
@@ -277,7 +276,7 @@ def main(qa=None):
                 confirm_device(input_device,devices);confirm_device(output_device,devices)
             except RuntimeError:
                 route=None;route_status.set("Выход изменился — настройте заново");raise
-            profile=FAST if fast_live.get() else STABLE
+            profile=(STABLE,FAST,RAPID)[profile_choice.current()]
             amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads()
             if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
             path=Path(vals["models"].get()).resolve();reference_path=vals["reference"].get()
@@ -303,8 +302,10 @@ def main(qa=None):
     live_volume_label=tk.StringVar(value="Громкость LIVE: 25% (максимум 50%)")
     ttk.Label(quick,textvariable=live_volume_label).pack(anchor="w")
     live_scale=ttk.Scale(quick,from_=0,to=50,variable=live_volume,command=lambda v:live_volume_label.set(f"Громкость LIVE: {float(v):.0f}% (максимум 50%)"));live_scale.pack(fill="x");widgets.append(live_scale)
-    fast_live=tk.BooleanVar(value=True)
-    fast_cb=ttk.Checkbutton(quick,text="Быстрый режим (проверка CPU; задержка всё ещё возможна)",variable=fast_live);fast_cb.pack(anchor="w");widgets.append(fast_cb)
+    speed_row=ttk.Frame(quick);speed_row.pack(fill="x",pady=3)
+    ttk.Label(speed_row,text="Задержка:").pack(side="left")
+    profile_choice=ttk.Combobox(speed_row,state="readonly",values=["Стабильный · буфер 2,20 с","Быстрый · буфер 1,32 с","Эксперимент · буфер 0,88 с"])
+    profile_choice.current(1);profile_choice.pack(side="left",fill="x",expand=True,padx=(8,0));widgets.append(profile_choice)
     route_row=ttk.Frame(quick);route_row.pack(fill="x",pady=4)
     ttk.Label(route_row,textvariable=route_status,wraplength=390).pack(side="left",fill="x",expand=True)
     route_btn=ttk.Button(route_row,text="Аудиоустройства",command=select_live_route);route_btn.pack(side="right");widgets.append(route_btn)
@@ -423,7 +424,7 @@ def main(qa=None):
         else:
             busy=False;live_progress=None
             for w in widgets:w.configure(state="normal")
-            voice_choice.configure(state="readonly");cpu_choice.configure(state="readonly")
+            voice_choice.configure(state="readonly");cpu_choice.configure(state="readonly");profile_choice.configure(state="readonly")
             stop.configure(state="disabled")
             if ok and data is None:status.set("Модели проверены. Выберите исходник и образец.")
             elif ok and len(data)==2 and data[0]=="calibration":
