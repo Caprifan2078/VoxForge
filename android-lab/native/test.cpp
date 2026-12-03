@@ -81,6 +81,24 @@ int main(){
             require(difference>1000,"nontrivial noise mix fixture");
         }
     }
+    // Each special effect must actually alter PCM, remain bounded and retain energy.
+    for(int effect=1;effect<=3;effect++){
+        Processor plain(Mode::PitchFast),fx(Mode::PitchFast);
+        std::array<int16_t,frame> normal{},styled{};
+        double delta=0, energy=0;
+        for(int k=0;k<200;k++){
+            for(int i=0;i<frame;i++)in[i]=static_cast<int16_t>(9000*sin(2*pi*220*(k*frame+i)/rate)+3000*sin(2*pi*1700*(k*frame+i)/rate));
+            plain.process(in.data(),normal.data(),0,0,1);
+            fx.process(in.data(),styled.data(),0,0,1,effect);
+            if(k>100)for(int i=0;i<frame;i++){
+                require(std::abs(int(styled[i]))<=32114,"effect clipping");
+                delta+=double(styled[i]-normal[i])*(styled[i]-normal[i]);
+                energy+=double(styled[i])*styled[i];
+            }
+        }
+        require(energy>1&&delta>100000,"effect does not affect signal");
+    }
+    std::cout<<"3 special effects: 600 frames, bounded distinct audio passed\n";
     // Formant controls must change a harmonic-rich signal, not its target pitch.
     Processor f1(Mode::Pitch), f2(Mode::Pitch);
     std::array<int16_t,frame> a{},b{};

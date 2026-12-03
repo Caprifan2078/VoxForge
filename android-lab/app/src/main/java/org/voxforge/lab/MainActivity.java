@@ -56,7 +56,7 @@ public final class MainActivity extends Activity {
         });
         root.addView(text("VOXFORGE / LAB",30,0xff69e4d7));
         root.addView(text("Измени свой голос",23,Color.WHITE));
-        root.addView(text("1. Выбери голос   2. Послушай пример   3. Попробуй LIVE или студию",14,0xffb7c8d8));
+        root.addView(text("Выбери голос → послушай пример → попробуй LIVE или студию",14,0xffb7c8d8));
         status=text("Готов к запуску",16,Color.WHITE);root.addView(status);
         LinearLayout transport=new LinearLayout(this);
         transport.setOrientation(LinearLayout.HORIZONTAL);
@@ -162,7 +162,7 @@ public final class MainActivity extends Activity {
     }
     private void requestStart(){
         if(worker!=null)return;
-        if(headphones()==null){status.setText("Нужны проводные, USB или Bluetooth-наушники.");return;}
+        if(headphones()==null){status.setText("Нужны наушники для LIVE. Без них попробуй Студию или пример голоса.");return;}
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},PERMISSION);return;
         }

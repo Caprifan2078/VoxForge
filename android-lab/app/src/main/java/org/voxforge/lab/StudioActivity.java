@@ -44,7 +44,7 @@ public final class StudioActivity extends Activity {
         root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(20)+i.getSystemWindowInsetLeft(),dp(20)+i.getSystemWindowInsetTop(),dp(20)+i.getSystemWindowInsetRight(),dp(20)+i.getSystemWindowInsetBottom());return i;});
         scroll.addView(root);setContentView(scroll);
         root.addView(label("VOXFORGE / STUDIO",28));
-        root.addView(label("Запиши до 30 секунд, затем сравни оригинал и обработку. Наушники не обязательны: запись и воспроизведение не работают одновременно.",14));
+        root.addView(label("1. Запиши или открой WAV.  2. Выбери голос.  3. Нажми «Обработать» и послушай результат.",14));
         status=label("Нет записи",16);root.addView(status);
         record=button(root,"● Записать голос",this::askRecord);
         importWav=button(root,"Открыть WAV • до 30 с",this::requestImport);
@@ -55,7 +55,7 @@ public final class StudioActivity extends Activity {
         pitch=slider(root,"Высота", -12,12,0);formant=slider(root,"Тембр",-6,6,0);mix=slider(root,"Очистка, %",0,100,100);
         voice.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             public void onItemSelected(AdapterView<?> parent,android.view.View view,int n,long id){
-                VoiceCatalog.Voice v=VoiceCatalog.ALL[n];effect=v.effect;mode.setSelection(v.mode==5?3:v.mode);pitch.setProgress(v.pitch+12);formant.setProgress(v.formant+6);mix.setProgress(v.mix);
+                VoiceCatalog.Voice v=VoiceCatalog.ALL[n];effect=v.effect;mode.setSelection(v.mode);pitch.setProgress(v.pitch+12);formant.setProgress(v.formant+6);mix.setProgress(v.mix);
             }
             public void onNothingSelected(AdapterView<?> parent){}
         });
