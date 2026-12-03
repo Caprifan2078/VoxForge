@@ -18,6 +18,10 @@ jobs:
       - run: cmake -S android-lab/native -B build-lab -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build-lab --parallel 2
       - run: ctest --test-dir build-lab --output-on-failure -V
+      - name: Java route and gain regression
+        run: |
+          javac -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/{RouteGuard,GainRamp}.java android-lab/qa/RouteGuardTest.java
+          java -cp /tmp/voxlab-java org.voxforge.lab.RouteGuardTest
       - name: Reproducible Russian speech evaluation
         run: |
           sudo apt-get update -q
@@ -42,13 +46,23 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+          cache-read-only: false
       - run: bash android-lab/prepare_deps.sh
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
       - run: sdkmanager 'platforms;android-35' 'cmake;3.22.1' 'ndk;27.0.12077973' 'build-tools;35.0.0'
-      - run: gradle -p android-lab :app:assembleDebug :app:lintDebug --stacktrace
+      - name: Build and lint (retry only transient download failures)
+        shell: bash
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if gradle -p android-lab :app:assembleDebug :app:lintDebug --stacktrace 2>&1 | tee /tmp/vox-gradle.log; then exit 0; fi
+            if ! grep -Eq 'status code (429|50[0234])|Read timed out|Connection reset|Temporary failure' /tmp/vox-gradle.log; then exit 1; fi
+            if [[ "$attempt" == 3 ]]; then exit 1; fi
+            sleep "$((attempt * 15))"
+          done
       - name: Verify signed APK and native ABIs
         run: |
           apk=android-lab/app/build/outputs/apk/debug/app-debug.apk

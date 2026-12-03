@@ -1,0 +1,23 @@
+package org.voxforge.lab;
+import java.util.Arrays;
+public final class RouteGuardTest {
+    static void req(boolean b,String s){if(!b)throw new AssertionError(s);}
+    public static void main(String[] args) throws Exception {
+        RouteGuard g=new RouteGuard();
+        req(!g.observe(false)&&!g.isStopped(),"startup may wait");
+        req(g.observe(true),"confirm");
+        req(!g.observe(false)&&g.isStopped(),"loss latches");
+        for(int i=0;i<10000;i++)req(!g.observe(true),"no unsafe automatic restart");
+        g.reset();req(g.observe(true),"new session");
+        Thread t=new Thread(g::stop);t.start();t.join();
+        req(!g.observe(true),"manual stop is terminal");
+        GainRamp ramp=new GainRamp();short[] a=new short[480];Arrays.fill(a,(short)12000);
+        ramp.apply(a,1);req(a[0]==25&&a[479]==12000,"startup ramp");
+        for(int i=1;i<a.length;i++)req(a[i]>=a[i-1],"monotonic gain");
+        Arrays.fill(a,(short)12000);ramp.apply(a,0);
+        req(a[0]==11975&&a[479]==0,"fade down");
+        Arrays.fill(a,(short)12000);ramp.apply(a,Float.NaN);
+        for(short x:a)req(x==0,"invalid gain");
+        System.out.println("Route latch: 10000 blocked resumes; gain ramp checks passed");
+    }
+}

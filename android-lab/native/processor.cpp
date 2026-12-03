@@ -13,7 +13,7 @@ struct Processor::Impl {
     std::unique_ptr<DenoiseState, DenoiseDeleter> noise;
     signalsmith::stretch::SignalsmithStretch<float> stretch;
     std::array<float, frame> in{}, clean{}, shifted{}, previous{};
-    float lastPitch = 1000, lastFormants = 1000;
+    float lastPitch = 1000, lastFormants = 1000, lastMix = -1;
     explicit Impl(Mode m) : mode(m) {
         if (m < Mode::Dry || m > Mode::BothFast) throw std::invalid_argument("mode");
         if (usesNoise()) {
@@ -53,9 +53,12 @@ void Processor::process(const int16_t* input, int16_t* output, float semitones, 
         const float mix=std::isfinite(noiseMix)?std::clamp(noiseMix,0.f,1.f):1.f;
         for(int i=0;i<frame;i++){
             // RNNoise classic returns the previous 10 ms frame (overlap-add).
-            p->clean[i]=mix*p->clean[i]+(1.f-mix)*p->previous[i];
+            const float start=p->lastMix<0?mix:p->lastMix;
+            const float m=start+(mix-start)*float(i+1)/frame;
+            p->clean[i]=m*p->clean[i]+(1.f-m)*p->previous[i];
             p->previous[i]=p->in[i];
         }
+        p->lastMix=mix;
         src=p->clean.data();
     }
     for (int i=0;i<frame;i++) src[i]=std::isfinite(src[i]) ? std::clamp(src[i]/32768.f,-1.f,1.f) : 0.f;

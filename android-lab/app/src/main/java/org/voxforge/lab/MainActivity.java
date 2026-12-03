@@ -26,6 +26,7 @@ public final class MainActivity extends Activity {
     private volatile boolean running;
     private volatile float pitch=0, gain=0.25f, formants=0, noiseMix=1;
     private volatile AudioTrack activeOutput;
+    private final RouteGuard routeGuard=new RouteGuard();
     private Thread worker;
     private boolean visible;
     private Spinner mode;
@@ -85,6 +86,8 @@ public final class MainActivity extends Activity {
         start=new Button(this);start.setText("▶ LIVE — начать");root.addView(start);start.setOnClickListener(v->requestStart());
         stop=new Button(this);stop.setText("■ Остановить");stop.setEnabled(false);root.addView(stop);stop.setOnClickListener(v->halt());
         meter=text("DSP: —",14,0xffb7c8d8);root.addView(meter);
+        Button reset=new Button(this);reset.setText("Сброс настроек звука");root.addView(reset);
+        reset.setOnClickListener(v->{p.setProgress(12);f.setProgress(6);mix.setProgress(100);g.setProgress(25);});
         root.addView(text("48 кГц • кадры 10 мс • локально, без записи и Интернета. Не системный микрофон. Быстрые режимы экспериментальные. Смена движка требует остановки.",14,0xffb7c8d8));
         Button licenses=new Button(this);licenses.setText("Лицензии библиотек");root.addView(licenses);
         licenses.setOnClickListener(v->{
@@ -128,12 +131,12 @@ public final class MainActivity extends Activity {
         if(d==null){status.setText("Подключи наушники.");return;}
         int selected=mode.getSelectedItemPosition();
         boolean useOboe=oboeInput.isChecked();oboeInput.setEnabled(false);
-        running=true;start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);
+        routeGuard.reset();running=true;start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);
         status.setText("Запуск…");
         worker=new Thread(()->loop(selected,d,useOboe),"VoxLabAudio");worker.start();
     }
     private void halt(){
-        running=false;
+        routeGuard.stop();running=false;
         AudioTrack t=activeOutput;
         if(t!=null)try{t.setVolume(0);}catch(RuntimeException ignored){}
         if(worker!=null){stop.setEnabled(false);status.setText("Остановка…");}
@@ -163,7 +166,7 @@ public final class MainActivity extends Activity {
             activeOutput=out;out.setVolume(0);
             final AudioTrack tracked=out;
             out.addOnRoutingChangedListener((router)->{
-                if(!safeRoute(tracked,target)){
+                if(activeOutput==tracked&&!routeGuard.observe(safeRoute(tracked,target))){
                     try{tracked.setVolume(0);}catch(RuntimeException ignored){}
                 }
             },new android.os.Handler(getMainLooper()));
@@ -173,7 +176,8 @@ public final class MainActivity extends Activity {
             if(rec!=null)rec.startRecording();
             else if(!startOboe(capture))throw new IllegalStateException("Oboe: микрофон не запустился");
             short[] in=new short[FRAME], wet=new short[FRAME], zeros=new short[FRAME];
-            int pos=0,blocks=0,over=0,routeMiss=0;long sum=0;float lastGain=0;boolean hadRoute=false;
+            int pos=0,blocks=0,over=0,routeMiss=0;long sum=0;float lastGain=0;
+            GainRamp ramp=new GainRamp();
             long lastInput=System.nanoTime();
             while(running){
                 int n=capture!=0?readOboe(capture,in,pos,FRAME-pos):rec.read(in,pos,FRAME-pos,AudioRecord.READ_NON_BLOCKING);
@@ -187,14 +191,16 @@ public final class MainActivity extends Activity {
                 long a=System.nanoTime();
                 if(!process(h,in,wet,pitch,formants,noiseMix))throw new IllegalStateException("Ошибка DSP");
                 long dt=System.nanoTime()-a;sum+=dt;if(dt>10_000_000L)over++;
-                boolean route=safeRoute(out,target);
-                if(!route){if(hadRoute||++routeMiss>100)throw new IllegalStateException("Маршрут в наушники потерян");}
-                else {hadRoute=true;routeMiss=0;}
-                float desired=route&&running?gain:0;
+                boolean route=routeGuard.observe(safeRoute(out,target));
+                if(!route){if(routeGuard.isStopped()||++routeMiss>100)throw new IllegalStateException("Маршрут в наушники потерян");}
+                else routeMiss=0;
+                // Software gain ramps across the frame. Hardware stays muted unless the route is verified.
+                ramp.apply(wet,route&&running?gain:0);
+                float desired=route&&running?1:0;
                 if(desired!=lastGain){out.setVolume(desired);lastGain=desired;}
                 int offset=0;long lastWrite=System.nanoTime();
                 while(running&&offset<FRAME){
-                    boolean allowed=safeRoute(out,target)&&running;
+                    boolean allowed=routeGuard.observe(safeRoute(out,target))&&running;
                     if(!allowed&&lastGain!=0){out.setVolume(0);lastGain=0;}
                     int w=out.write(allowed?wet:zeros,offset,FRAME-offset,AudioTrack.WRITE_NON_BLOCKING);
                     if(w<0)throw new IllegalStateException("Ошибка выхода: "+w);
@@ -213,7 +219,7 @@ public final class MainActivity extends Activity {
             }
         }catch(SecurityException e){end="Нет разрешения на микрофон";}catch(Exception e){end="Ошибка: "+e.getMessage();}
         finally{
-            running=false;
+            routeGuard.stop();running=false;
             if(out!=null){try{out.setVolume(0);out.pause();out.flush();}catch(RuntimeException ignored){}try{out.release();}catch(RuntimeException ignored){}}
             activeOutput=null;
             if(rec!=null){try{rec.stop();}catch(RuntimeException ignored){}try{rec.release();}catch(RuntimeException ignored){}}
