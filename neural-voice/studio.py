@@ -24,7 +24,26 @@ def default_models():
     return Path(os.environ.get("LOCALAPPDATA",Path.home()/".local"/"share"))/"VoxForge"/"OpenVoice"
 
 def main(qa=None):
-    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.minsize(650,500)
+    root=tk.Tk();root.title("VoxForge • Голоса LIVE");root.minsize(650,500)
+    root.configure(background="#111827")
+    style=ttk.Style(root);style.theme_use("clam")
+    style.configure(".",background="#111827",foreground="#e5edf8",font=("Segoe UI",10))
+    style.configure("TLabel",background="#111827",foreground="#e5edf8")
+    style.configure("TButton",background="#26354a",foreground="#e5edf8",padding=7)
+    style.map("TButton",background=[("active","#344c68"),("disabled","#202b3b")],foreground=[("disabled","#8090a4")])
+    style.configure("Live.TButton",background="#16734e",foreground="#ffffff",font=("Segoe UI",12,"bold"),padding=9)
+    style.map("Live.TButton",background=[("active","#19875b"),("disabled","#26354a")])
+    style.configure("TCombobox",fieldbackground="#202b3b",background="#26354a",foreground="#e5edf8",arrowcolor="#e5edf8")
+    style.map("TCombobox",fieldbackground=[("readonly","#202b3b")],foreground=[("readonly","#e5edf8")],selectbackground=[("readonly","#202b3b")],selectforeground=[("readonly","#e5edf8")])
+    style.configure("TEntry",fieldbackground="#202b3b",foreground="#e5edf8",insertcolor="#e5edf8")
+    style.configure("TCheckbutton",background="#111827",foreground="#e5edf8")
+    style.map("TCheckbutton",background=[("active","#202b3b")],foreground=[("disabled","#8090a4")])
+    style.configure("TLabelframe",background="#111827",bordercolor="#34445a")
+    style.configure("TLabelframe.Label",background="#111827",foreground="#9fb4cb")
+    style.configure("TScale",background="#111827",troughcolor="#26354a")
+    root.option_add("*TCombobox*Listbox.background","#202b3b")
+    root.option_add("*TCombobox*Listbox.foreground","#e5edf8")
+    root.option_add("*TCombobox*Listbox.selectBackground","#16734e")
     width=max(650,min(850,root.winfo_screenwidth()-80))
     height=max(500,min(760,root.winfo_screenheight()-100))
     root.geometry("650x500" if qa is not None else f"{width}x{height}")
@@ -32,7 +51,7 @@ def main(qa=None):
     footer=ttk.Frame(root,padding=(12,8));footer.grid(row=1,column=0,sticky="ew")
     footer.columnconfigure(0,weight=1)
     body=ttk.Frame(root);body.grid(row=0,column=0,sticky="nsew")
-    canvas=tk.Canvas(body,highlightthickness=0)
+    canvas=tk.Canvas(body,highlightthickness=0,background="#111827")
     scrollbar=ttk.Scrollbar(body,orient="vertical",command=canvas.yview)
     canvas.configure(yscrollcommand=scrollbar.set)
     scrollbar.pack(side="right",fill="y");canvas.pack(side="left",fill="both",expand=True)
@@ -41,8 +60,10 @@ def main(qa=None):
     frame.bind("<Configure>",lambda _:canvas.configure(scrollregion=canvas.bbox("all")))
     canvas.bind("<Configure>",lambda e:canvas.itemconfigure(window,width=e.width))
     root.bind_all("<MouseWheel>",lambda e:canvas.yview_scroll(-int(e.delta/120),"units"))
-    ttk.Label(frame,text="NEURAL VOICE STUDIO",font=("Segoe UI",22,"bold")).pack(anchor="w")
-    ttk.Label(frame,text="OpenVoice V2 ONNX • локальное изменение тембра • эксперимент").pack(anchor="w")
+    ttk.Label(frame,text="VoxForge  /  Голоса",font=("Segoe UI",22,"bold")).pack(anchor="w")
+    ttk.Label(frame,text="Выберите голос, настройте выход, включите микрофон.").pack(anchor="w")
+    quick=ttk.LabelFrame(frame,text="01  •  Говорить в LIVE",padding=10);quick.pack(fill="x",pady=(10,8))
+    ttk.Label(frame,text="02  •  Записи и расширенные настройки",font=("Segoe UI",12,"bold")).pack(anchor="w",pady=(8,0))
     vals={};widgets=[]
     def field(key,label,kind):
         ttk.Label(frame,text=label).pack(anchor="w",pady=(12,0))
@@ -72,7 +93,8 @@ def main(qa=None):
     rec_ref=ttk.Button(frame,text="● Записать эталон",command=lambda:record_now("reference"));rec_ref.pack(anchor="w");widgets.append(rec_ref)
     check_ref=ttk.Button(frame,text="Проверить качество эталона",command=lambda:check_reference());check_ref.pack(anchor="w");widgets.append(check_ref)
     voices=available(gallery_root())
-    gallery=ttk.LabelFrame(frame,text="Галерея синтетических голосов • эксперимент",padding=7);gallery.pack(fill="x",pady=6)
+    gallery=ttk.Frame(quick);gallery.pack(fill="x",pady=(0,5))
+    ttk.Label(gallery,text="Готовые синтетические голоса").pack(anchor="w")
     row=ttk.Frame(gallery);row.pack(fill="x")
     voice_choice=ttk.Combobox(row,state="readonly",values=[v[1] for v in voices]);voice_choice.pack(side="left",fill="x",expand=True)
     widgets.append(voice_choice)
@@ -80,7 +102,8 @@ def main(qa=None):
         index=voice_choice.current()
         if 0<=index<len(voices):
             vals["reference"].set(str(voices[index][2]))
-            status.set("Выбран синтетический образец: "+voices[index][1])
+            consent.set(True)  # Explicit selection of the built-in synthetic catalog, not a custom recording.
+            status.set("Выбран голос: "+voices[index][1]+". Нажмите «Включить микрофон».")
     def preview_voice():
         index=voice_choice.current()
         if 0<=index<len(voices):play_file(voices[index][3])
@@ -105,11 +128,13 @@ def main(qa=None):
     volume_btn=ttk.Checkbutton(frame,text="Согласовать громкость результата с исходником (до 3 дБ)",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
     trim_ref=tk.BooleanVar(value=False)
     trim_cb=ttk.Checkbutton(frame,text="Убрать тишину по краям эталона (эксперимент)",variable=trim_ref);trim_cb.pack(anchor="w");widgets.append(trim_cb)
-    status=tk.StringVar(value="Выберите файлы")
+    status=tk.StringVar(value="Выберите готовый голос или свой образец")
     consent=tk.BooleanVar(value=False)
     # A permission confirmation applies to the selected reference, not every future file.
     vals["reference"].trace_add("write",lambda *_:consent.set(False))
     c=ttk.Checkbutton(frame,text="Я имею разрешение на использование голоса-образца",variable=consent);c.pack(anchor="w",pady=8);widgets.append(c)
+    voice_choice.bind("<<ComboboxSelected>>",lambda _:use_voice())
+    if voices:use_voice()
     results=queue.Queue();busy=False
     cached_key=None;cached_model=None;last_output=None
     def get_model(path,threads):
@@ -223,22 +248,38 @@ def main(qa=None):
                 results.put((True,(stats,args["output"])))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
+    route=None
+    route_status=tk.StringVar(value="Выход: не настроен")
+    def select_live_route():
+        nonlocal route
+        if busy:return False
+        try:
+            devices=current_devices()
+            source=choose_device(root,"1 / 2 · Ваш микрофон",choices(devices,"input"))
+            if source is None:return False
+            destination=choose_device(root,"2 / 2 · Выход (CABLE Input или наушники)",choices(devices,"output",source))
+            if destination is None:return False
+            if not messagebox.askyesno("Безопасный выход","Подтвердите: это наушники или виртуальный кабель, не динамики."):return False
+            route=(source,destination)
+            route_status.set("Выход: "+destination.name)
+            return True
+        except Exception as e:status.set(str(e));return False
     def begin_live():
-        nonlocal busy,live_progress
+        nonlocal busy,live_progress,route
         if busy:return
         if not consent.get() or not vals["reference"].get() or not vals["models"].get():
             status.set("Выберите эталон и подтвердите разрешение");return
-        if not messagebox.askyesno("Экспериментальный LIVE","Задержка несколько секунд. Используйте наушники или отдельный виртуальный кабель, не динамики. При перегрузке поток остановится. Запустить выбор устройств?"):return
+        if route is None and not select_live_route():return
         try:
             devices=current_devices()
-            input_device=choose_device(root,"LIVE: микрофон",choices(devices,"input"))
-            if input_device is None:return
-            output_device=choose_device(root,"LIVE: наушники или виртуальный кабель",choices(devices,"output",input_device))
-            if output_device is None:return
+            input_device,output_device=route
+            try:
+                confirm_device(input_device,devices);confirm_device(output_device,devices)
+            except RuntimeError:
+                route=None;route_status.set("Выход изменился — настройте заново");raise
             profile=FAST if fast_live.get() else STABLE
             amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads()
             if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
-            if not messagebox.askyesno("Безопасный выход","Подтвердите: выбран безопасный выход (наушники или виртуальный кабель), не динамики. Микрофон будет активен до остановки."):return
             path=Path(vals["models"].get()).resolve();reference_path=vals["reference"].get()
         except Exception as e:status.set(str(e));return
         busy=True;cancelled.clear();stop_audio()
@@ -260,11 +301,16 @@ def main(qa=None):
     convert_btn=ttk.Button(frame,text="Преобразовать голос",command=begin);convert_btn.pack(fill="x");widgets.append(convert_btn)
     live_volume=tk.DoubleVar(value=25)
     live_volume_label=tk.StringVar(value="Громкость LIVE: 25% (максимум 50%)")
-    ttk.Label(frame,textvariable=live_volume_label).pack(anchor="w")
-    live_scale=ttk.Scale(frame,from_=0,to=50,variable=live_volume,command=lambda v:live_volume_label.set(f"Громкость LIVE: {float(v):.0f}% (максимум 50%)"));live_scale.pack(fill="x");widgets.append(live_scale)
-    fast_live=tk.BooleanVar(value=False)
-    fast_cb=ttk.Checkbutton(frame,text="Ускоренный LIVE (600 мс, проверка CPU перед запуском)",variable=fast_live);fast_cb.pack(anchor="w");widgets.append(fast_cb)
-    live_btn=ttk.Button(frame,text="● Нейросетевой LIVE (эксперимент, с задержкой)",command=begin_live);live_btn.pack(fill="x",pady=4);widgets.append(live_btn)
+    ttk.Label(quick,textvariable=live_volume_label).pack(anchor="w")
+    live_scale=ttk.Scale(quick,from_=0,to=50,variable=live_volume,command=lambda v:live_volume_label.set(f"Громкость LIVE: {float(v):.0f}% (максимум 50%)"));live_scale.pack(fill="x");widgets.append(live_scale)
+    fast_live=tk.BooleanVar(value=True)
+    fast_cb=ttk.Checkbutton(quick,text="Быстрый режим (проверка CPU; задержка всё ещё возможна)",variable=fast_live);fast_cb.pack(anchor="w");widgets.append(fast_cb)
+    route_row=ttk.Frame(quick);route_row.pack(fill="x",pady=4)
+    ttk.Label(route_row,textvariable=route_status,wraplength=390).pack(side="left",fill="x",expand=True)
+    route_btn=ttk.Button(route_row,text="Аудиоустройства",command=select_live_route);route_btn.pack(side="right");widgets.append(route_btn)
+    live_btn=ttk.Button(quick,text="● Включить микрофон",style="Live.TButton",command=begin_live);live_btn.pack(fill="x",pady=4);widgets.append(live_btn)
+    ttk.Label(quick,text="Discord: выход VoxForge → CABLE Input; микрофон Discord → CABLE Output. Нужен отдельный установленный аудиокабель.",wraplength=530).pack(anchor="w")
+    ttk.Label(quick,text="Нейросетевой LIVE экспериментальный. Не обещает нулевую задержку.",wraplength=530).pack(anchor="w")
     actions=ttk.Frame(frame);actions.pack(fill="x",pady=4)
     def request_cancel():
         cancelled.set();status.set("Отмена запрошена; завершается текущий блок записи или вызов ONNX")
@@ -342,8 +388,14 @@ def main(qa=None):
             status.set("Проверка длинного сообщения: "+"Обработка аудио и проверка состояния. "*5)
             check_footer()
             if len(voices)!=8:raise AssertionError("Bundled gallery incomplete")
+            if root.cget("background")!="#111827" or canvas.cget("background")!="#111827":raise AssertionError("Dark theme not applied")
+            canvas.yview_moveto(0.);root.update_idletasks()
+            if not live_btn.winfo_ismapped() or live_btn.winfo_rooty()+live_btn.winfo_height()>footer.winfo_rooty():raise AssertionError("LIVE action not visible above footer at minimum size")
+            if not consent.get() or vals["reference"].get()!=str(voices[0][2]):raise AssertionError("Default catalog voice not ready")
             voice_choice.current(3);use_btn.invoke()
-            if vals["reference"].get()!=str(voices[3][2]):raise AssertionError("Gallery selection did not update reference")
+            if vals["reference"].get()!=str(voices[3][2]) or not consent.get():raise AssertionError("Gallery selection not ready for LIVE")
+            vals["reference"].set("custom-voice.wav")
+            if consent.get():raise AssertionError("Custom reference must require consent again")
             for button,value in zip(strength_buttons,(65,80,100)):
                 button.invoke()
                 if strength.get()!=value:raise AssertionError("Strength preset failed")
