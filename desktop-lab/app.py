@@ -128,7 +128,7 @@ class App:
         body.columnconfigure(0,weight=0,minsize=230);body.columnconfigure(1,weight=1);body.rowconfigure(0,weight=1)
         left=ttk.Frame(body,style="Panel.TFrame",padding=14);left.grid(row=0,column=0,sticky="nsew",padx=(0,12))
         ttk.Label(left,text="Голоса",style="Title.TLabel").pack(anchor="w")
-        ttk.Label(left,text="Быстрые эффекты · DSP",style="Muted.TLabel").pack(anchor="w",pady=(1,8))
+        ttk.Label(left,text="DSP · F1–F12 в окне",style="Muted.TLabel").pack(anchor="w",pady=(1,8))
         list_row=ttk.Frame(left,style="Panel.TFrame");list_row.pack(fill="both",expand=True)
         self.preset=tk.Listbox(list_row,background="#202e43",foreground="#e5edf8",selectbackground="#16734e",
             selectforeground="#ffffff",highlightthickness=0,borderwidth=0,activestyle="none",exportselection=False,font=("Segoe UI",11),height=8,width=22)
@@ -176,6 +176,7 @@ class App:
         self.clip_gain=tk.DoubleVar(value=25)
         ttk.Scale(board,from_=0,to=50,variable=self.clip_gain,length=85).pack(side="left",padx=(8,0))
         ttk.Label(frame,text="DSP · 48 кГц · без облака    |    Для Discord требуется виртуальный аудиокабель.",foreground="#9fb4cb").pack(anchor="w",pady=(8,0))
+        for slot in range(1,13):root.bind(f"<F{slot}>",lambda event,n=slot:self.quick_voice(n,event))
         if not qa:self.refresh();root.after(250,self.poll)
     def open_neural(self):
         if self.live is not None:
@@ -188,6 +189,16 @@ class App:
         except (OSError,ValueError) as e:
             self.status.set(str(e));return
         self.quit()
+    def quick_voice(self,slot,event=None):
+        # Window-local shortcuts only. Never intercept keys inside a modal dialog,
+        # never start the microphone, and never bypass the live mode guard.
+        if event is not None and event.widget.winfo_toplevel()!=self.root:return
+        if self.root.grab_current() is not None:return
+        index=slot+1
+        if type(slot)!=int or not 1<=slot<=12 or index>=len(PRESETS):return
+        self.preset.selection_clear(0,"end");self.preset.selection_set(index)
+        self.preset.see(index);self.change_voice()
+        return "break"
     def selected_index(self):
         selection=self.preset.curselection()
         if not selection:raise ValueError("Выберите голос")
@@ -213,7 +224,7 @@ class App:
         self.show_voice()
     def update_catalog(self,index):
         self.preset.delete(0,"end")
-        for p in self.presets:self.preset.insert("end","  "+p[0])
+        for i,p in enumerate(self.presets):self.preset.insert("end",("F"+str(i-1)+"  " if 2<=i<=13 else "  ")+p[0])
         self.preset.selection_set(index);self.preset.see(index);self.show_voice()
     def refresh(self):
         if self.live:return
@@ -364,8 +375,18 @@ def main():
                 if app.mic_state.get()!="Микрофон выключен" or app.live is not None:raise AssertionError("Mic not off")
             app.preset.selection_clear(0,"end");app.preset.selection_set(3);app.show_voice()
             if app.selected_index()!=3 or PRESETS[3][0] not in app.voice_name.get():raise AssertionError("Voice selection failed")
+            for slot in range(1,13):
+                app.quick_voice(slot)
+                if app.selected_index()!=slot+1 or app.live is not None:raise AssertionError("Shortcut changed wrong voice or started mic")
+            app.quick_voice(0)
+            if app.selected_index()!=13:raise AssertionError("Invalid shortcut changed selection")
+            app.quick_voice(2)
             from types import SimpleNamespace
             app.active_voice=3;app.live=SimpleNamespace(settings=app.settings())
+            app.quick_voice(4)
+            if app.active_voice!=5 or app.live.settings!=app.settings():raise AssertionError("Live shortcut failed")
+            app.quick_voice(2)
+            if app.active_voice!=3:raise AssertionError("Live shortcut restore failed")
             app.preset.selection_clear(0,"end");app.preset.selection_set(5);app.change_voice()
             if app.active_voice!=5 or app.live.settings!=app.settings():raise AssertionError("Live compatible voice switch failed")
             before=app.live.settings
