@@ -1,5 +1,5 @@
 import unittest
-from audio_devices import list_devices,choices,confirm_device
+from audio_devices import AudioDevice,list_devices,choices,confirm_device,discord_pairs,cable_endpoint
 class DeviceTests(unittest.TestCase):
     def setUp(self):
         self.hosts=[{"name":"WASAPI"},{"name":"MME"}]
@@ -17,6 +17,23 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual(confirm_device(self.devices[1],self.devices),1)
         for current in (self.devices[:1],list(reversed(self.devices)),list_devices([self.raw[0],{**self.raw[1],"name":"Other"},*self.raw[2:]],self.hosts)):
             with self.assertRaises(RuntimeError):confirm_device(self.devices[1],current)
+    def test_discord_pairs(self):
+        d=lambda i,n,h=0,inc=0,out=0:AudioDevice(i,n,h,'WASAPI' if h==0 else 'MME',inc,out)
+        mic=d(0,'USB Microphone',inc=1)
+        a=d(1,'CABLE Input (VB-Audio Virtual Cable)',out=2);b=d(2,'CABLE Output (VB-Audio Virtual Cable)',inc=2)
+        c=d(3,'CABLE-A Input (VB-Audio Cable A)',out=2);e=d(4,'CABLE-A Output (VB-Audio Cable A)',inc=2)
+        f=d(5,'CABLE-B Input',out=2);g=d(6,'CABLE-B Output',h=1,inc=2)
+        h=d(7,'CABLE Input (VB-Audio Virtual Cable)',h=1,out=2);i=d(8,'CABLE Output (VB-Audio Virtual Cable)',h=1,inc=2)
+        j=d(9,'Speakers Cable Input',out=2);k=d(10,'CABLE Input fake',inc=2)
+        devices=[mic,a,b,c,e,f,g,h,i,j,k]
+        self.assertEqual(discord_pairs(devices,mic),[(a,b),(c,e)])
+        self.assertEqual(discord_pairs(devices,b),[])
+        self.assertEqual(discord_pairs([mic,a],mic),[])
+        self.assertEqual(discord_pairs([mic,a,b,d(11,'CABLE Output',inc=2)],mic),[])
+        self.assertEqual(discord_pairs([mic,a,d(12,'CABLE Output',out=2)],mic),[])
+        self.assertEqual(cable_endpoint(' cable-c INPUT (VB-Audio)'),('CABLE-C','input'))
+        self.assertIsNone(cable_endpoint('CABLE Inputs'))
+        self.assertIsNone(cable_endpoint('Not CABLE Input'))
     def test_empty(self):
         self.assertEqual(choices([],"input"),[])
         with self.assertRaises(ValueError):choices([],"wrong")
