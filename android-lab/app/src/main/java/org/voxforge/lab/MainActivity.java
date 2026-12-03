@@ -49,8 +49,8 @@ public final class MainActivity extends Activity {
         status=text("Готов к запуску",16,Color.WHITE);root.addView(status);
         mode=new Spinner(this);
         mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,
-            new String[]{"Оригинал (контроль)","RNNoise: очистка","Signalsmith: тон","Гибрид: очистка + тон"}));
-        mode.setSelection(3);root.addView(mode);
+            new String[]{"Оригинал (контроль)","RNNoise: очистка","Signalsmith: тон","Гибрид: очистка + тон","Signalsmith LIVE: быстрый","Гибрид LIVE: быстрый"}));
+        mode.setSelection(5);root.addView(mode);
         TextView pitchLabel=text("Высота: 0 полутонов",16,Color.WHITE);root.addView(pitchLabel);
         SeekBar p=new SeekBar(this);p.setMax(24);p.setProgress(12);root.addView(p);
         p.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
@@ -66,13 +66,15 @@ public final class MainActivity extends Activity {
         start=new Button(this);start.setText("▶ LIVE — начать");root.addView(start);start.setOnClickListener(v->requestStart());
         stop=new Button(this);stop.setText("■ Остановить");stop.setEnabled(false);root.addView(stop);stop.setOnClickListener(v->halt());
         meter=text("DSP: —",14,0xffb7c8d8);root.addView(meter);
-        root.addView(text("48 кГц • кадры 10 мс • локально, без записи и Интернета. Не системный микрофон. Смена движка требует остановки.",14,0xffb7c8d8));
+        root.addView(text("48 кГц • кадры 10 мс • локально, без записи и Интернета. Не системный микрофон. Быстрые режимы экспериментальные. Смена движка требует остановки.",14,0xffb7c8d8));
         Button licenses=new Button(this);licenses.setText("Лицензии библиотек");root.addView(licenses);
         licenses.setOnClickListener(v->{
             StringBuilder b=new StringBuilder();
             for(String name:new String[]{"RNNoise.txt","Signalsmith-Stretch.txt","Signalsmith-Linear.txt"}){
                 try(java.io.InputStream in=getAssets().open("licenses/"+name)){
-                    b.append(name).append("\n").append(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8)).append("\n\n");
+                    java.io.ByteArrayOutputStream data=new java.io.ByteArrayOutputStream();
+                    byte[] buf=new byte[4096];int count;while((count=in.read(buf))!=-1)data.write(buf,0,count);
+                    b.append(name).append("\n").append(new String(data.toByteArray(),java.nio.charset.StandardCharsets.UTF_8)).append("\n\n");
                 }catch(Exception e){b.append(name).append(": недоступно\n");}
             }
             new android.app.AlertDialog.Builder(this).setTitle("Открытые лицензии").setMessage(b.toString()).setPositiveButton("Закрыть",null).show();

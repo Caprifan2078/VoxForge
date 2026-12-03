@@ -2,7 +2,7 @@
 
 A separate experimental application (package org.voxforge.lab), not the full VoxForge 0.29 desktop/mobile source. It uses actual RNNoise classic v0.1.1 and Signalsmith Stretch, pinned to exact commits, to test their integration with 48 kHz PCM16 audio. The only supported monitoring routes are wired/USB headsets. No Internet permission, no recording, no background capture, no celebrity voice models. Android AudioRecord/AudioTrack are used; Oboe is not implemented here.
 
-Modes: dry control, RNNoise, pitch with formant compensation, combined. Pitch changes live. Changing engines requires a restart. The app displays DSP time per 10 ms frame and estimated algorithm delay, not microphone-to-ear latency. Start with low volume. No guarantee of headset routing after hardware changes; the app explicitly silences and stops when the route is lost.
+Modes: dry control, RNNoise, pitch with formant compensation, combined, plus experimental 40 ms spectral-window fast pitch and combined modes. Pitch changes live. Changing engines requires a restart. The app displays DSP time per 10 ms frame and estimated algorithm delay, not microphone-to-ear latency. Start with low volume. No guarantee of headset routing after hardware changes; the app explicitly silences and stops when the route is lost.
 
 Build:
 - bash android-lab/prepare_deps.sh
@@ -10,4 +10,4 @@ Build:
 - cmake --build build-lab --parallel 2 && ctest --test-dir build-lab --output-on-failure
 - gradle -p android-lab :app:assembleDebug :app:lintDebug
 
-Third-party licenses copied into app assets by prepare_deps.sh. The host test checks bit-exact bypass, pitch frequency, bounded output, 9000 processed frames and invalid pitch. It is not a subjective speech-quality evaluation. The original source-archive build workflow is unchanged.
+Third-party licenses copied into app assets by prepare_deps.sh. The host test checks bit-exact bypass, pitch frequency, bounded output, 15000 processed frames and invalid pitch. It is not a subjective speech-quality evaluation. The original source-archive build workflow is unchanged.
