@@ -26,7 +26,7 @@ public final class StudioActivity extends Activity {
     private SeekBar pitch,formant,mix;
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private TextView label(String t,int size){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);v.setTextColor(Color.WHITE);return v;}
-    private Button button(LinearLayout root,String t,Runnable run){Button b=new Button(this);b.setAllCaps(false);b.setText(t);root.addView(b);b.setOnClickListener(v->run.run());return b;}
+    private Button button(LinearLayout root,String t,Runnable run){Button b=new Button(this);b.setText(t);UiStyle.action(b,t.startsWith("Обработать")||t.startsWith("● Записать"),t.startsWith("■"));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(3),0,dp(3));root.addView(b,lp);b.setOnClickListener(v->run.run());return b;}
     private SeekBar slider(LinearLayout root,String name,int min,int max,int value){
         TextView t=label(name+": "+value,16);root.addView(t);
         SeekBar s=new SeekBar(this);s.setMax(max-min);s.setProgress(value-min);s.setContentDescription(name);root.addView(s);

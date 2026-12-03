@@ -28,9 +28,9 @@ final class VoicePicker extends LinearLayout {
             LinearLayout row=new LinearLayout(c);rows[i/2]=row;row.setOrientation(HORIZONTAL);addView(row);
             for(int j=i;j<Math.min(i+2,buttons.length);j++){
                 final int k=j;VoiceCatalog.Voice v=VoiceCatalog.ALL[j];
-                Button b=new Button(c);buttons[j]=b;b.setAllCaps(false);b.setTextSize(15);
+                Button b=new Button(c);buttons[j]=b;b.setAllCaps(false);b.setTextSize(14);
                 b.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
-                b.setPadding(dp(12),dp(8),dp(8),dp(8));b.setMinHeight(dp(74));b.setMinimumHeight(dp(74));
+                b.setPadding(dp(12),dp(8),dp(8),dp(8));b.setMinHeight(dp(68));b.setMinimumHeight(dp(68));
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.setMargins(dp(3),dp(3),dp(3),dp(3));row.addView(b,lp);
                 b.setOnClickListener(w->select(k));
             }

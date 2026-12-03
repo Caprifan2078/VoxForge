@@ -37,3 +37,5 @@ Android instrumentation tests the actual packaged JNI library on the emulator (s
 0.8.1: Studio can import and automatically process the bundled sample without microphone access; result identity stays visible after editing controls. Advanced Studio settings collapsed. Android instrumentation opens all bundled WAV previews and checks durations; emulator adds favorite and sample workflow checks.
 
 0.9: experimental adaptive formant-base modes (existing fixed modes retained); bounded local Android MediaCodec compressed audio import in addition to strict PCM WAV. Supports decoded mono/stereo PCM16 at 44.1/48 kHz, max 30 s and 16 MiB source. MP3/AAC fixture decoding and frequency checks run on emulator. No RVC model yet.
+
+0.9 follow-up: compact transport and search, themed action buttons; synthetic harmonic-envelope A/B benchmark at 100/160/240/320 Hz and ±5 semitones. Fixed formants remain the default pending evaluation.

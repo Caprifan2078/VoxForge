@@ -55,25 +55,27 @@ public final class MainActivity extends Activity {
         shell.setFocusableInTouchMode(true);shell.requestFocus();
         root.addView(text("VOXFORGE / LAB",24,0xff69e4d7));
         root.addView(text("Выбери голос · послушай · попробуй",13,0xffb7c8d8));
-        status=text("Готов к запуску",16,Color.WHITE);root.addView(status);
-        LinearLayout transport=new LinearLayout(this);
-        transport.setOrientation(LinearLayout.HORIZONTAL);
-        start=new Button(this);start.setText("▶ LIVE — начать");
-        stop=new Button(this);stop.setText("■ Стоп");stop.setEnabled(false);
-        transport.addView(start,new LinearLayout.LayoutParams(0,dp(56),1));
-        transport.addView(stop,new LinearLayout.LayoutParams(0,dp(56),1));
+        status=text("Готов к запуску",14,Color.WHITE);root.addView(status);
+        LinearLayout transport=new LinearLayout(this);transport.setOrientation(LinearLayout.HORIZONTAL);
+        start=new Button(this);start.setText("▶ LIVE");UiStyle.action(start,true,false);
+        stop=new Button(this);stop.setText("■ Стоп");UiStyle.action(stop,false,true);stop.setEnabled(false);
+        studio=new Button(this);studio.setText("Студия");UiStyle.action(studio,false,false);
+        for(Button b:new Button[]{start,stop,studio}){
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(46),1);lp.setMargins(dp(2),dp(3),dp(2),dp(3));transport.addView(b,lp);
+        }
         root.addView(transport);
-        studio=new Button(this);studio.setText("Студия • запись и сравнение");root.addView(studio);
         studio.setOnClickListener(v->{if(worker==null){stopDemo();startActivity(new android.content.Intent(this,StudioActivity.class).putExtra("voice",voiceIndex));}});
         start.setOnClickListener(v->requestStart());stop.setOnClickListener(v->halt());
         meter=text("DSP: —",12,0xffb7c8d8);
         TextView selectedVoice=text("Выбран: Оригинал",18,0xff69e4d7);root.addView(selectedVoice);
         LinearLayout audition=new LinearLayout(this);root.addView(audition);
-        demo=new Button(this);demo.setAllCaps(false);demo.setId(R.id.preview_voice);demo.setText("▶ Послушать пример");audition.addView(demo,new LinearLayout.LayoutParams(0,dp(48),3));demo.setOnClickListener(v->playDemo());
+        demo=new Button(this);demo.setAllCaps(false);demo.setId(R.id.preview_voice);demo.setText("▶ Послушать пример");audition.addView(demo,new LinearLayout.LayoutParams(0,dp(48),3));demo.setOnClickListener(v->playDemo());UiStyle.action(demo,false,false);
         favorite=new Button(this);favorite.setAllCaps(false);favorite.setId(R.id.favorite_voice);favorite.setText("☆");audition.addView(favorite,new LinearLayout.LayoutParams(0,dp(48),1));
+        UiStyle.action(favorite,false,false);
         favorite.setOnClickListener(v->{picker.toggleFavorite(voiceIndex);updateFavorite();});
-        EditText search=new EditText(this);search.setId(R.id.voice_search);search.setSingleLine(true);search.setTextSize(15);search.setHint("Поиск голоса");root.addView(search);
-        CheckBox favorites=new CheckBox(this);favorites.setText("Только избранные");root.addView(favorites);
+        LinearLayout filters=new LinearLayout(this);filters.setGravity(android.view.Gravity.CENTER_VERTICAL);root.addView(filters);
+        EditText search=new EditText(this);search.setId(R.id.voice_search);search.setSingleLine(true);search.setTextSize(14);search.setHint("Поиск голоса");filters.addView(search,new LinearLayout.LayoutParams(0,dp(46),3));
+        CheckBox favorites=new CheckBox(this);favorites.setText("★");favorites.setContentDescription("Только избранные");filters.addView(favorites,new LinearLayout.LayoutParams(0,dp(46),1));
         ScrollView scroll=new ScrollView(this);shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout library=new LinearLayout(this);library.setOrientation(LinearLayout.VERTICAL);scroll.addView(library);
         library.addView(text("ГОТОВЫЕ ГОЛОСА • "+VoiceCatalog.ALL.length,15,0xffb7c8d8));
