@@ -22,6 +22,7 @@ jobs:
       - run: python neural-voice/test_audio.py
       - run: python neural-voice/test_level.py
       - run: python neural-voice/test_record.py
+      - run: python neural-voice/test_streaming.py
       - run: python -m py_compile neural-voice/studio.py neural-voice/install_models.py
       - uses: actions/cache@v4
         with:
@@ -41,6 +42,7 @@ jobs:
           grep -q "GALLERY PASS" neural-results/gallery-test.txt
           cp voice-gallery/gallery-report.json neural-results/
           python neural-voice/benchmark_blocks.py --models model-cache --source neural-results/source.wav --reference neural-results/reference.wav --report neural-results/block-benchmark.json
+          python neural-voice/test_real_streaming.py --models model-cache --source neural-results/source.wav --reference neural-results/reference.wav --output neural-results/streaming-preview.wav --report neural-results/streaming-report.json
       - uses: actions/upload-artifact@v4
         with:
           name: VoxForge-OpenVoice-Audio-QA

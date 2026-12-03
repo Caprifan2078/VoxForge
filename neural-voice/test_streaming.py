@@ -1,0 +1,42 @@
+import unittest
+import numpy as np
+from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP
+class StreamingTests(unittest.TestCase):
+    def test_identity(self):
+        x=np.sin(np.arange(HOP*4+OVERLAP)*.03).astype(np.float32)*.2
+        s=Stitcher(lambda v,i:v.copy())
+        z=np.concatenate([s.push(x[i*HOP:i*HOP+WINDOW]) for i in range(4)])
+        self.assertTrue(np.allclose(z,x[:4*HOP],atol=1e-7))
+        s.reset();self.assertEqual(s.count,0)
+    def test_crossfade(self):
+        s=Stitcher(lambda v,i:np.full(WINDOW,.3 if i==0 else -.3,dtype=np.float32))
+        a=s.push(np.ones(WINDOW,dtype=np.float32)*.1)
+        b=s.push(np.ones(WINDOW,dtype=np.float32)*.1)
+        self.assertAlmostEqual(float(b[0]),float(a[-1]),places=6)
+        self.assertAlmostEqual(float(b[OVERLAP-1]),-.3,places=6)
+        self.assertLess(float(np.max(np.abs(np.diff(b)))),.001)
+    def test_silence_and_invalid(self):
+        s=Stitcher(lambda v,i:np.ones(WINDOW,dtype=np.float32)*2)
+        self.assertFalse(np.any(s.push(np.zeros(WINDOW,dtype=np.float32))))
+        with self.assertRaises(ValueError):s.push(np.ones(WINDOW,dtype=np.float32))
+        with self.assertRaises(ValueError):s.push(np.zeros(10,dtype=np.float32))
+    def test_transport(self):
+        for channels in (1,2):
+            b=AudioBuffers(channels);inp=bytes([1,0])*BLOCK;out=bytearray(BLOCK*channels*2)
+            self.assertTrue(b.exchange(inp,out,BLOCK));self.assertFalse(any(out));b.input.get_nowait()
+            b.publish(np.full(HOP,.2,dtype=np.float32))
+            self.assertTrue(b.exchange(inp,out,BLOCK));self.assertFalse(any(out));b.input.get_nowait()
+            b.publish(np.full(HOP,.2,dtype=np.float32))
+            for _ in range(100):
+                self.assertTrue(b.exchange(inp,out,BLOCK));b.input.get_nowait()
+                self.assertTrue(any(out))
+                if channels==2:
+                    v=np.frombuffer(out,dtype="<i2");self.assertTrue(np.array_equal(v[::2],v[1::2]))
+            self.assertFalse(b.exchange(inp,out,BLOCK));self.assertFalse(any(out))
+            self.assertIn("underrun",b.error)
+    def test_capture_bound(self):
+        b=AudioBuffers(1);out=bytearray(BLOCK*2)
+        for _ in range(150):self.assertTrue(b.exchange(bytes(BLOCK*2),out,BLOCK))
+        self.assertFalse(b.exchange(bytes(BLOCK*2),out,BLOCK));self.assertFalse(any(out))
+        self.assertIn("backlog",b.error)
+if __name__=="__main__":unittest.main()

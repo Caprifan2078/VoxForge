@@ -7,10 +7,11 @@ import queue
 import json
 import os
 import sys
-from voice_converter import run, VoiceConverter
+from voice_converter import run, VoiceConverter, read_wav
 from install_models import install
 from voice_gallery import available, gallery_root
 from record_audio import microphone_wav
+from streaming import live_session
 
 def default_models():
     if getattr(sys,"frozen",False):
@@ -20,8 +21,16 @@ def default_models():
     return Path(os.environ.get("LOCALAPPDATA",Path.home()/".local"/"share"))/"VoxForge"/"OpenVoice"
 
 def main():
-    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("860x890");root.minsize(660,780)
-    frame=ttk.Frame(root,padding=20);frame.pack(fill="both",expand=True)
+    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("850x760");root.minsize(650,500)
+    canvas=tk.Canvas(root,highlightthickness=0)
+    scrollbar=ttk.Scrollbar(root,orient="vertical",command=canvas.yview)
+    canvas.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right",fill="y");canvas.pack(side="left",fill="both",expand=True)
+    frame=ttk.Frame(canvas,padding=20)
+    window=canvas.create_window((0,0),window=frame,anchor="nw")
+    frame.bind("<Configure>",lambda _:canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.bind("<Configure>",lambda e:canvas.itemconfigure(window,width=e.width))
+    root.bind_all("<MouseWheel>",lambda e:canvas.yview_scroll(-int(e.delta/120),"units"))
     ttk.Label(frame,text="NEURAL VOICE STUDIO",font=("Segoe UI",22,"bold")).pack(anchor="w")
     ttk.Label(frame,text="OpenVoice V2 ONNX • локальное изменение тембра • эксперимент").pack(anchor="w")
     vals={};widgets=[]
@@ -145,7 +154,44 @@ def main():
                 results.put((True,(stats,args["output"])))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
+    def begin_live():
+        nonlocal busy
+        if busy:return
+        if not consent.get() or not vals["reference"].get() or not vals["models"].get():
+            status.set("Выберите эталон и подтвердите разрешение");return
+        if not messagebox.askyesno("Экспериментальный LIVE","Задержка несколько секунд. Используйте наушники или отдельный виртуальный кабель, не динамики. При перегрузке поток остановится. Запустить выбор устройств?"):return
+        try:
+            import sounddevice as sd
+            devices=list(enumerate(sd.query_devices()))
+            inputs=[(i,d["name"]) for i,d in devices if d["max_input_channels"]>0]
+            outputs=[(i,d["name"]) for i,d in devices if d["max_output_channels"]>0]
+            if not inputs or not outputs:raise RuntimeError("Не найдены аудиоустройства")
+            input_id=simpledialog.askinteger("LIVE: микрофон","Номер входа:\n"+"\n".join(f"{i}: {n}" for i,n in inputs),parent=root)
+            if input_id is None:return
+            output_id=simpledialog.askinteger("LIVE: выход","Номер наушников или кабеля:\n"+"\n".join(f"{i}: {n}" for i,n in outputs),parent=root)
+            if output_id is None:return
+            if input_id not in {i for i,n in inputs} or output_id not in {i for i,n in outputs}:raise ValueError("Неверное устройство")
+            amount=round(strength.get())/100
+            if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
+            if not messagebox.askyesno("Безопасный выход","Подтвердите: выбран безопасный выход (наушники или виртуальный кабель), не динамики. Микрофон будет активен до остановки."):return
+            path=Path(vals["models"].get()).resolve();reference_path=vals["reference"].get()
+        except Exception as e:status.set(str(e));return
+        busy=True;cancelled.clear();stop_audio()
+        for w in widgets:w.configure(state="disabled")
+        listen.configure(state="disabled");stop.configure(state="normal")
+        status.set("LIVE: загрузка модели, затем обработка с буфером; выход 25%. Нажмите отмену для остановки.")
+        def work():
+            nonlocal cached_path,cached_model
+            try:
+                ref=read_wav(reference_path)
+                if cached_path!=path or cached_model is None:
+                    cached_model=VoiceConverter(path);cached_path=path
+                stats=live_session(cached_model,ref,input_id,output_id,cancelled.is_set,strength=amount)
+                results.put((True,("live",stats)))
+            except Exception as e:results.put((False,str(e)))
+        threading.Thread(target=work,daemon=False).start()
     b=ttk.Button(frame,text="Преобразовать голос",command=begin);b.pack(fill="x");widgets.append(b)
+    live_btn=ttk.Button(frame,text="● Нейросетевой LIVE (эксперимент, с задержкой)",command=begin_live);live_btn.pack(fill="x",pady=4);widgets.append(live_btn)
     actions=ttk.Frame(frame);actions.pack(fill="x",pady=4)
     def request_cancel():
         cancelled.set();status.set("Отмена запрошена; завершается текущий блок записи или вызов ONNX")
@@ -177,6 +223,8 @@ def main():
             voice_choice.configure(state="readonly")
             stop.configure(state="disabled")
             if ok and data is None:status.set("Модели проверены. Выберите исходник и образец.")
+            elif ok and len(data)==2 and data[0]=="live":
+                _,stats=data;status.set(f"LIVE остановлен: {stats['hops']} блоков, max обработка {stats['max_compute_seconds']:.2f} с")
             elif ok and len(data)==3 and data[0]=="record":
                 _,kind,path=data;vals[kind].set(path);status.set("Запись сохранена: "+Path(path).name)
             elif ok:
@@ -186,7 +234,8 @@ def main():
             listen.configure(state="normal" if last_output is not None else "disabled")
         root.after(100,poll)
     def close():
-        if busy:status.set("Дождитесь завершения текущего преобразования");return
+        if busy:
+            cancelled.set();status.set("Остановка запрошена; после завершения операции закройте окно");return
         stop_audio();root.destroy()
     root.protocol("WM_DELETE_WINDOW",close);poll();root.mainloop()
 if __name__=="__main__":
