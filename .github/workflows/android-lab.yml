@@ -150,6 +150,7 @@ jobs:
             python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/ui.xml'); assert any('VOXFORGE / LAB' in n.get('text','') for n in x.iter('node')); assert any('LIVE' in n.get('text','') and n.get('clickable')=='true' for n in x.iter('node'))"
             python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/ui.xml'); n=next(n for n in x.iter('node') if 'LIVE' in n.get('text','') and n.get('clickable')=='true'); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-click
             python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/ui.xml'); assert any(n.get('resource-id')=='org.voxforge.lab:id/preview_voice' and n.get('clickable')=='true' for n in x.iter('node')); assert any(n.get('resource-id')=='org.voxforge.lab:id/voice_search' for n in x.iter('node'))"
+            python3 android-lab/qa/gallery_ui.py
             adb shell input tap $(cat /tmp/voxlab-click)
             adb shell uiautomator dump /sdcard/voxlab-after.xml
             adb pull /sdcard/voxlab-after.xml emulator-qa/no-headphones.xml
@@ -160,6 +161,13 @@ jobs:
             adb pull /sdcard/voxlab-studio.xml emulator-qa/studio.xml
             adb exec-out screencap -p > emulator-qa/studio.png
             python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/studio.xml'); assert any('VOXFORGE / STUDIO' in n.get('text','') for n in x.iter('node'))"
+            python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/studio.xml'); n=next(n for n in x.iter('node') if 'Попробовать на примере' in n.get('text','')); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-sample
+            adb shell input tap $(cat /tmp/voxlab-sample)
+            sleep 3
+            adb shell uiautomator dump /sdcard/voxlab-sample.xml
+            adb pull /sdcard/voxlab-sample.xml emulator-qa/sample.xml
+            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/sample.xml'); assert any('Сохранённый результат:' in n.get('text','') for n in x.iter('node'))"
+            adb exec-out screencap -p > emulator-qa/sample.png
             adb shell am force-stop org.voxforge.lab
             adb shell am start -W -n org.voxforge.lab/.MainActivity
             adb shell pidof org.voxforge.lab

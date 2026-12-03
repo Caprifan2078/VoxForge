@@ -36,6 +36,13 @@ public final class DspInstrumentation extends Instrumentation {
                     if(mode==2||mode==4)req(re*re+im*im>10*(baseRe*baseRe+baseIm*baseIm),"target pitch");
                 }finally{MainActivity.destroy(h);}
             }
+            for(VoiceCatalog.Voice v:VoiceCatalog.ALL){
+                android.media.MediaMetadataRetriever mm=new android.media.MediaMetadataRetriever();
+                try(android.content.res.AssetFileDescriptor fd=getTargetContext().getAssets().openFd("voices/"+v.id+".wav")){
+                    mm.setDataSource(fd.getFileDescriptor(),fd.getStartOffset(),fd.getLength());
+                    req(Long.parseLong(mm.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION))>1000,"preview duration "+v.id);
+                }finally{mm.release();}
+            }
             dir=java.nio.file.Files.createTempDirectory(getTargetContext().getCacheDir().toPath(),"instrument-").toFile();
             File raw=new File(dir,"raw"),wav=new File(dir,"result.wav");
             int count=48123;
@@ -54,7 +61,7 @@ public final class DspInstrumentation extends Instrumentation {
                 req(d.readInt()==0x52494646,"RIFF signature");d.skipBytes(40);
                 for(int i=0;i<count;i++)req(StudioWav.readSample(d)==(short)(i%20000-10000),"PCM exact");
             }
-            result.putString("stream","\nVOXLAB_ANDROID_JNI_PASS: 1500 frames; six modes; aligned WAV export\n");
+            result.putString("stream","\nVOXLAB_ANDROID_JNI_PASS: 1500 frames; six modes; all previews decoded; aligned WAV export\n");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable e){
             result.putString("stream","\nVOXLAB_ANDROID_JNI_FAIL: "+e+"\n");

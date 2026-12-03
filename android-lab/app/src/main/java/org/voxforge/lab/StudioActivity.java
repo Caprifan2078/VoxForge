@@ -18,13 +18,15 @@ public final class StudioActivity extends Activity {
     private MediaPlayer player;
     private boolean visible;
     private TextView status;
-    private Button record,stop,render,playDry,playWet,export,erase,importWav;
+    private Button record,stop,render,playDry,playWet,export,erase,importWav,tryDemo;
+    private TextView resultInfo;
+    private String renderedVoice="";
     private Spinner mode, voice;
     private int effect;
     private SeekBar pitch,formant,mix;
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private TextView label(String t,int size){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);v.setTextColor(Color.WHITE);return v;}
-    private Button button(LinearLayout root,String t,Runnable run){Button b=new Button(this);b.setText(t);root.addView(b);b.setOnClickListener(v->run.run());return b;}
+    private Button button(LinearLayout root,String t,Runnable run){Button b=new Button(this);b.setAllCaps(false);b.setText(t);root.addView(b);b.setOnClickListener(v->run.run());return b;}
     private SeekBar slider(LinearLayout root,String name,int min,int max,int value){
         TextView t=label(name+": "+value,16);root.addView(t);
         SeekBar s=new SeekBar(this);s.setMax(max-min);s.setProgress(value-min);s.setContentDescription(name);root.addView(s);
@@ -48,11 +50,14 @@ public final class StudioActivity extends Activity {
         status=label("Нет записи",16);root.addView(status);
         record=button(root,"● Записать голос",this::askRecord);
         importWav=button(root,"Открыть WAV • до 30 с",this::requestImport);
+        tryDemo=button(root,"Попробовать на примере",()->importSource(()->getAssets().open("voices/original.wav"),true));
         stop=button(root,"■ Стоп",()->{recording=false;cancel=true;stopPlayback();});
         root.addView(label("Выбери готовый голос",18));
         voice=new Spinner(this);voice.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,VoiceCatalog.labels()));root.addView(voice);
-        mode=new Spinner(this);mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Оригинал","RNNoise","Signalsmith — студия","Гибрид — студия","Signalsmith — LIVE","Гибрид — LIVE"}));mode.setSelection(3);root.addView(mode);
-        pitch=slider(root,"Высота", -12,12,0);formant=slider(root,"Тембр",-6,6,0);mix=slider(root,"Очистка, %",0,100,100);
+        LinearLayout advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);advanced.setVisibility(android.view.View.GONE);
+        Button settings=button(root,"Ручные настройки",()->advanced.setVisibility(advanced.getVisibility()==android.view.View.VISIBLE?android.view.View.GONE:android.view.View.VISIBLE));
+        mode=new Spinner(this);mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Оригинал","RNNoise","Signalsmith — студия","Гибрид — студия","Signalsmith — LIVE","Гибрид — LIVE"}));mode.setSelection(3);advanced.addView(mode);
+        pitch=slider(advanced,"Высота", -12,12,0);formant=slider(advanced,"Тембр",-6,6,0);mix=slider(advanced,"Очистка, %",0,100,100);
         voice.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             public void onItemSelected(AdapterView<?> parent,android.view.View view,int n,long id){
                 VoiceCatalog.Voice v=VoiceCatalog.ALL[n];effect=v.effect;mode.setSelection(v.mode);pitch.setProgress(v.pitch+12);formant.setProgress(v.formant+6);mix.setProgress(v.mix);
@@ -61,10 +66,12 @@ public final class StudioActivity extends Activity {
         });
         voice.setSelection(VoiceCatalog.valid(getIntent().getIntExtra("voice",0)));
         render=button(root,"Обработать запись",this::render);
+        resultInfo=label("Результат ещё не создан",14);root.addView(resultInfo);
         playDry=button(root,"▶ Оригинал",()->play(original));
         playWet=button(root,"▶ Результат",()->play(processed));
         export=button(root,"Сохранить WAV",this::requestExport);
         erase=button(root,"Удалить запись",()->{if(worker==null){stopPlayback();clear();status.setText("Запись удалена");refresh();}});
+        root.addView(advanced);
         root.addView(label("Локальная обработка. Временная запись удаляется при закрытии студии; экспорт — только по твоей команде.",14));
         refresh();
     }
@@ -74,11 +81,12 @@ public final class StudioActivity extends Activity {
     private void refresh(){
         if(dead||record==null)return;
         boolean idle=worker==null&&player==null, has=samples>0&&original.isFile(),wet=processed.isFile();
-        record.setEnabled(idle);importWav.setEnabled(idle);stop.setEnabled(!idle);render.setEnabled(idle&&has);
+        record.setEnabled(idle);importWav.setEnabled(idle);tryDemo.setEnabled(idle);stop.setEnabled(!idle);render.setEnabled(idle&&has);
         playDry.setEnabled(idle&&has);playWet.setEnabled(idle&&wet);export.setEnabled(idle&&wet);erase.setEnabled(idle&&has);
         voice.setEnabled(idle);mode.setEnabled(idle);pitch.setEnabled(idle);formant.setEnabled(idle);mix.setEnabled(idle);
+        if(resultInfo!=null)resultInfo.setText(wet?"Сохранённый результат: "+renderedVoice:"Результат ещё не создан");
     }
-    private void clear(){samples=0;raw.delete();original.delete();processed.delete();}
+    private void clear(){samples=0;renderedVoice="";raw.delete();original.delete();processed.delete();}
     private void cleanup(){if(directory==null)return;clear();File[] files=directory.listFiles();if(files!=null)for(File file:files)file.delete();directory.delete();}
     private void askRecord(){
         if(worker!=null||player!=null||!visible)return;
@@ -132,6 +140,7 @@ public final class StudioActivity extends Activity {
         if(worker!=null||samples<=0||player!=null||!visible)return;
         final int m=mode.getSelectedItemPosition(),p=pitch.getProgress()-12,f=formant.getProgress()-6;
         final float strength=mix.getProgress()/100f;final int fx=effect;
+        final String chosen=VoiceCatalog.ALL[voice.getSelectedItemPosition()].name+" (тон "+p+", тембр "+f+")";
         final int count=samples;cancel=false;status.setText("Обработка…");
         worker=new Thread(()->{
             long h=0;File tmp=new File(directory,"render.tmp");String message;
@@ -146,7 +155,7 @@ public final class StudioActivity extends Activity {
                 message="Готово: сравни оригинал и результат";
             }catch(Exception e){tmp.delete();message="Обработка не завершена: "+e.getMessage();}
             finally{if(h!=0)MainActivity.destroy(h);}
-            finishWorker(message,()->{});
+            final boolean ok=message.startsWith("Готово:");finishWorker(message,()->{if(ok)renderedVoice=chosen;});
         },"VoxStudioRender");refresh();worker.start();
     }
     private void play(File file){
@@ -167,7 +176,9 @@ public final class StudioActivity extends Activity {
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("audio/*").addCategory(Intent.CATEGORY_OPENABLE);
         startActivityForResult(i,IMPORT);
     }
-    private void importAudio(android.net.Uri uri){
+    private interface Source {InputStream open()throws IOException;}
+    private void importAudio(android.net.Uri uri){importSource(()->getContentResolver().openInputStream(uri),false);}
+    private void importSource(Source source,boolean autoRender){
         if(worker!=null||player!=null)return;
         cancel=false;status.setText("Импорт WAV…");
         worker=new Thread(()->{
@@ -176,7 +187,7 @@ public final class StudioActivity extends Activity {
                 newRaw=File.createTempFile("import-",".pcm",directory);
                 newWav=File.createTempFile("import-",".wav",directory);
                 int n;
-                try(InputStream in=getContentResolver().openInputStream(uri)){
+                try(InputStream in=source.open()){
                     if(in==null)throw new IOException("Файл недоступен");
                     n=WavImport.convert(in,newRaw,()->cancel||dead);
                 }
@@ -185,6 +196,7 @@ public final class StudioActivity extends Activity {
                 final File a=newRaw,b=newWav;
                 finishWorker(String.format(java.util.Locale.ROOT,"Импортировано %.2f с",n/48000f),()->{
                     clear();raw=a;original=b;samples=n;
+                    if(autoRender&&visible)render();
                 });
                 return;
             }catch(Exception e){msg="Импорт не завершён: "+e.getMessage();}

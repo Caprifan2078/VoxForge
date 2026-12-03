@@ -33,3 +33,5 @@ Android instrumentation tests the actual packaged JNI library on the emulator (s
 0.7: named voice gallery, twelve actual synthesized DSP previews, selection passed to Studio, advanced sliders collapsed, three distinct post-effects (ring modulation, radio, sample/bit reduction). These are DSP styles, not cloned or learned speaker identities.
 
 0.8: pinned transport and selected-voice preview, scrollable gallery, search, persistent favorites, four additional DSP styles, 16 bundled previews. UI checks use stable resource IDs rather than case-sensitive button text.
+
+0.8.1: Studio can import and automatically process the bundled sample without microphone access; result identity stays visible after editing controls. Advanced Studio settings collapsed. Android instrumentation opens all bundled WAV previews and checks durations; emulator adds favorite and sample workflow checks.
