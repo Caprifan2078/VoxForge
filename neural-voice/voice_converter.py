@@ -50,7 +50,7 @@ def read_wav(path):
 
 def spectrogram(x):
     x=np.asarray(x,dtype=np.float32)
-    if x.ndim!=1 or not RATE<=len(x)<=RATE*MAX_SECONDS+1 or not np.isfinite(x).all():
+    if x.ndim!=1 or not RATE//2<=len(x)<=RATE*MAX_SECONDS+1 or not np.isfinite(x).all():
         raise ValueError("Invalid signal")
     padded=np.pad(x,(384,384),mode="reflect")
     frames=np.lib.stride_tricks.sliding_window_view(padded,FFT)[::HOP]
