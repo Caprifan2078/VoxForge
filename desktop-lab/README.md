@@ -16,3 +16,5 @@ Master output volume controls microphone and Soundboard together. At zero, clip 
 
 ## LIVE Studio layout experiment
 Visible voice library, separate physical microphone/output selectors with system default labels, explicit Discord cable pairing, mic activity and input peak meter, master volume percentage, and compact Soundboard. The microphone remains closed until explicit Start and safe output confirmation. The packaged self-test now opens the real window and checks controls at 820×610 and 940×650. Physical audio routing and end-to-end delay still require device tests.
+
+Audio route memory: the last successfully started microphone/output pair is stored locally by exact name, API and capabilities. If a device is missing or ambiguous, select it again. The safe-output confirmation always resets; microphone never starts automatically.
