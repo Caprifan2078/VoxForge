@@ -20,10 +20,12 @@ def generate(models,source,output):
     refs=[];converted=[];metrics=[]
     for key,label,voice,pitch,speed in VOICES:
         path=output/(key+"-reference.wav")
-        subprocess.run(["espeak-ng","-v",voice,"-p",str(pitch),"-s",str(speed),"-w",str(path),
+        subprocess.run(["espeak-ng","-v",voice,"-p",str(pitch),"-s",str(speed),"-a","75","-w",str(path),
                         "Это синтетический образец голоса. Проверим разные интонации и тембр речи."],check=True)
         reference=read_wav(path)
         # Normalize container format for reliable playback and cross-platform input.
+        peak=float(np.max(np.abs(reference)))
+        if peak>.95:reference=reference*(.95/peak)
         write_wav(path,reference)
         reference=read_wav(path)
         ref_se=model.embed(spectrogram(reference))
