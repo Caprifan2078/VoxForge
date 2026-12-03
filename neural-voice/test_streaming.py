@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,RAPID,STABLE,StreamConfig,probe_profile,CaptureAssembler,auto_profile,OutputLevel
+from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,RAPID,SHORT,STABLE,StreamConfig,probe_profile,CaptureAssembler,auto_profile,OutputLevel
 class StreamingTests(unittest.TestCase):
     def test_identity(self):
         x=np.sin(np.arange(HOP*4+OVERLAP)*.03).astype(np.float32)*.2
@@ -35,7 +35,7 @@ class StreamingTests(unittest.TestCase):
             self.assertFalse(b.exchange(inp,out,BLOCK));self.assertFalse(any(out))
             self.assertIn("underrun",b.error)
     def test_context_profiles(self):
-        for c in (STABLE,FAST,RAPID):
+        for c in (STABLE,FAST,RAPID,SHORT):
             x=np.sin(np.arange(c.hop*10+c.overlap)*.03).astype(np.float32)*.2
             padded=np.pad(x,(c.context,0))
             s=Stitcher(lambda v,i:v.copy(),c)
@@ -65,6 +65,14 @@ class StreamingTests(unittest.TestCase):
             values=iter([v for i in range(4) for v in (float(i),float(i)+elapsed)])
             result=probe_profile(lambda x,i:x,np.full(RAPID.window,.1,dtype=np.float32),RAPID,clock=lambda:next(values))
             self.assertEqual(result["eligible"],eligible)
+    def test_short_profile(self):
+        self.assertEqual(SHORT.window,13230)
+        self.assertEqual(SHORT.device_window,28800)
+        self.assertEqual((2*SHORT.hop+SHORT.overlap)/RATE,.66)
+        for elapsed,eligible in ((.1,True),(.239,True),(.241,False),(.3,False)):
+            values=iter([v for i in range(4) for v in (float(i),float(i)+elapsed)])
+            result=probe_profile(lambda x,i:x,np.full(SHORT.window,.1,dtype=np.float32),SHORT,clock=lambda:next(values))
+            self.assertEqual(result["eligible"],eligible)
     def test_auto_profile(self):
         for elapsed,stable,expected in ((.1,.9,RAPID),(.32,.9,RAPID),(.4,.9,FAST),(.48,.9,FAST),(.6,.7,STABLE)):
             calls=[]
@@ -91,7 +99,7 @@ class StreamingTests(unittest.TestCase):
         stitch=Stitcher(forbidden,FAST)
         self.assertFalse(np.any(stitch.push(w)))
     def test_assembler_alignment(self):
-        for c in (STABLE,FAST,RAPID):
+        for c in (STABLE,FAST,RAPID,SHORT):
             a=CaptureAssembler(c)
             count=0
             for i in range(6000):
@@ -106,7 +114,7 @@ class StreamingTests(unittest.TestCase):
     def test_virtual_clock_jitter(self):
         # 60 s per profile/channel, deterministic 20 ms callback clock.
         # This is simulated scheduling, not a physical audio latency test.
-        for c in (STABLE,FAST,RAPID):
+        for c in (STABLE,FAST,RAPID,SHORT):
             for channels in (1,2):
                 b=AudioBuffers(channels,c);a=CaptureAssembler(c)
                 s=Stitcher(lambda x,i:x,c);pending=None;ready=0;submitted=0
@@ -122,7 +130,7 @@ class StreamingTests(unittest.TestCase):
                             if x is not None:
                                 pending=s.push(x);submitted+=1
                                 # Deterministic compute jitter up to 440 ms.
-                                ready=tick+5+(submitted*7)%(11 if c==RAPID else 18)
+                                ready=tick+5+(submitted*7)%(5 if c==SHORT else 11 if c==RAPID else 18)
                                 break
                 self.assertGreater(b.played_blocks,2700)
                 self.assertIsNone(b.error)
