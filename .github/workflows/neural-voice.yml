@@ -71,7 +71,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item model-cache dist/VoxForge-Neural/models -Recurse
           Copy-Item neural-voice/README.md dist/VoxForge-Neural/
-          $p = Start-Process -FilePath dist/VoxForge-Neural/VoxForge-Neural.exe -ArgumentList @("--self-test","--models","dist/VoxForge-Neural/models","--source","neural-results/source.wav","--reference","neural-results/reference.wav","--output","neural-results/windows-converted.wav","--report","neural-results/windows-test.json") -PassThru
+          $p = Start-Process -FilePath dist/VoxForge-Neural/VoxForge-Neural.exe -ArgumentList @("--self-test","--models","dist/VoxForge-Neural/models","--source","neural-results/source.wav","--reference","neural-results/reference.wav","--output","neural-results/windows-converted.wav",--report","neural-results/windows-test.json","--strength","0.5") -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "Neural packaged self-test timed out" }
           if ($p.ExitCode -ne 0) { throw "Packaged inference failed" }
           $r = Get-Content neural-results/windows-test.json -Raw | ConvertFrom-Json

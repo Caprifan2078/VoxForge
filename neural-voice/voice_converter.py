@@ -57,6 +57,8 @@ class VoiceConverter:
     def __init__(self,model_dir):
         root=Path(model_dir)
         self.hashes={k:verify_model(root/k,v) for k,v in MODELS.items()}
+        self._reference_key=None
+        self._reference_embedding=None
         options=ort.SessionOptions()
         options.intra_op_num_threads=min(4,os.cpu_count() or 1)
         options.inter_op_num_threads=1
@@ -68,13 +70,34 @@ class VoiceConverter:
         se=self.ref.run(None,{"spec":spec[None,:,:]})[0]
         if se.size!=256 or not np.isfinite(se).all():raise ValueError("Invalid embedding")
         return np.asarray(se,dtype=np.float32).reshape(1,256,1)
-    def convert(self,source,reference,seed=0):
-        s=spectrogram(source);r=spectrogram(reference)
+    def reference_embedding(self,reference):
+        ref=np.asarray(reference,dtype=np.float32)
+        # Cache only the embedding and exact audio digest in RAM. No voice
+        # samples or embeddings are persisted or sent to external services.
+        key=hashlib.sha256(ref.tobytes()).digest()
+        if key==self._reference_key and self._reference_embedding is not None:
+            return self._reference_embedding,True
+        tgt=self.embed(spectrogram(ref))
+        self._reference_key=key;self._reference_embedding=tgt
+        return tgt,False
+    def convert(self,source,reference,seed=0,strength=1.0):
+        if not isinstance(strength,(int,float)) or not np.isfinite(strength) or not 0<=strength<=1:
+            raise ValueError("Strength must be 0..1")
         start=time.perf_counter()
-        src=self.embed(s);tgt=self.embed(r)
+        s=spectrogram(source)
+        src=self.embed(s);tgt,cache_hit=self.reference_embedding(reference)
+        similarity=float(np.sum(src*tgt)/max(1e-9,np.linalg.norm(src)*np.linalg.norm(tgt)))
+        stats={"seconds":len(source)/RATE,"source_reference_cosine":similarity,"model_sha256":self.hashes,
+               "strength":strength,"reference_cache_hit":cache_hit}
+        if strength==0:
+            stats["inference_seconds"]=time.perf_counter()-start
+            return np.asarray(source,dtype=np.float32).copy(),stats
+        # Interpolate conditioning in embedding space, not two misaligned
+        # waveforms. The midpoint is experimental, not a calibrated identity score.
+        conditioned=np.asarray(src+(tgt-src)*strength,dtype=np.float32) if strength!=1 else tgt
         # Standard normal sampling input; the exported converter applies tau internally.
         noise=np.random.default_rng(seed).standard_normal((1,192,len(s)),dtype=np.float32)
-        wav=self.vc.run(None,{"spec":np.ascontiguousarray(s.T[None,:,:]),"noise":noise,"src_se":src,"tgt_se":tgt})[0]
+        wav=self.vc.run(None,{"spec":np.ascontiguousarray(s.T[None,:,:]),"noise":noise,"src_se":src,"tgt_se":conditioned})[0]
         if wav.shape!=(1,1,HOP*len(s)) or not np.isfinite(wav).all():raise ValueError("Invalid model output")
         wav=wav.reshape(-1)
         if np.sqrt(np.mean(wav*wav))<.001:raise ValueError("Silent converted voice")
@@ -83,7 +106,8 @@ class VoiceConverter:
         # Avoid hard clipping without boosting quiet recordings.
         peak=float(np.max(np.abs(wav)))
         wav=wav*min(1.,.98/max(peak,1e-9))
-        return wav,{"seconds":len(wav)/RATE,"inference_seconds":time.perf_counter()-start,"source_reference_cosine":float(np.sum(src*tgt)/max(1e-9,np.linalg.norm(src)*np.linalg.norm(tgt))),"model_sha256":self.hashes}
+        stats["inference_seconds"]=time.perf_counter()-start
+        return wav,stats
 
 def write_wav(path,x):
     x=np.asarray(x,dtype=np.float32)
@@ -100,7 +124,7 @@ def write_wav(path,x):
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
 
-def run(source,reference,output,model_dir,seed=0,model=None,cancel=None):
+def run(source,reference,output,model_dir,seed=0,model=None,cancel=None,strength=1.0):
     out=Path(output).resolve()
     if out in (Path(source).resolve(),Path(reference).resolve()):raise ValueError("Output must not overwrite original or reference")
     if cancel is not None and cancel():raise InterruptedError("Cancelled")
@@ -108,7 +132,7 @@ def run(source,reference,output,model_dir,seed=0,model=None,cancel=None):
     if cancel is not None and cancel():raise InterruptedError("Cancelled")
     if model is None:model=VoiceConverter(model_dir)
     if cancel is not None and cancel():raise InterruptedError("Cancelled")
-    result,stats=model.convert(x,ref,seed)
+    result,stats=model.convert(x,ref,seed,strength)
     if cancel is not None and cancel():raise InterruptedError("Cancelled")
     write_wav(out,result)
     return stats
@@ -118,5 +142,6 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description="VoxForge local OpenVoice V2 Studio")
     parser.add_argument("source");parser.add_argument("reference");parser.add_argument("output")
     parser.add_argument("--models",required=True);parser.add_argument("--seed",type=int,default=0)
+    parser.add_argument("--strength",type=float,default=1.0)
     args=parser.parse_args()
-    print(json.dumps(run(args.source,args.reference,args.output,args.models,args.seed),indent=2))
+    print(json.dumps(run(args.source,args.reference,args.output,args.models,args.seed,strength=args.strength),indent=2))

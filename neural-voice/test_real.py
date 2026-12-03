@@ -10,10 +10,12 @@ s=spectrogram(x)
 assert s.dtype==np.float32 and s.shape[1]==513 and s.shape[0]==len(x)//256
 v=VoiceConverter(models)
 a,stats=v.convert(x,y,0)
-b,_=v.convert(x,y,0)
+b,repeat=v.convert(x,y,0)
+assert not stats["reference_cache_hit"] and repeat["reference_cache_hit"],"reference cache failure"
 assert a.shape==x.shape and np.isfinite(a).all() and np.max(np.abs(a))<=.981
 assert np.max(np.abs(a-b))<1e-4,"seeded inference not reproducible"
-c,_=v.convert(x,x,0)
+c,changed=v.convert(x,x,0)
+assert not changed["reference_cache_hit"],"stale reference embedding"
 assert float(np.sqrt(np.mean((a-c)**2)))>.001,"Reference voice has no effect"
 assert float(np.sqrt(np.mean((a-x)**2)))>.001,"Output identical to input"
 write_wav(out,a)
@@ -38,3 +40,19 @@ metrics={"input_rms_dbfs":dbfs(x),"output_rms_dbfs":dbfs(a),
          "note":"Same-model embedding diagnostic, not independent speaker similarity or intelligibility."}
 out.with_name("metrics.json").write_text(json.dumps(metrics,indent=2))
 print("OPENVOICE DIAGNOSTICS",json.dumps(metrics))
+
+# Sweep actual conditioning strengths and export listening samples.
+results=[]
+for amount in (0.,.25,.5,.75,1.):
+    z,meta=v.convert(x,y,0,strength=amount)
+    assert z.shape==x.shape and np.isfinite(z).all()
+    if amount==0:assert np.array_equal(z,x),"zero strength must bypass conversion"
+    else:assert np.max(np.abs(z))<=.981
+    write_wav(out.with_name(f"strength-{round(amount*100):03}.wav"),z)
+    results.append({"strength":amount,"target_cosine":cos(v.embed(spectrogram(z)),target),"inference_seconds":meta["inference_seconds"],"cache_hit":meta["reference_cache_hit"]})
+for invalid in (-.1,1.1,float("nan"),float("inf")):
+    try:v.convert(x,y,0,strength=invalid)
+    except ValueError:pass
+    else:raise AssertionError("Invalid strength accepted")
+out.with_name("strength-sweep.json").write_text(json.dumps(results,indent=2))
+print("OPENVOICE STRENGTH SWEEP",json.dumps(results))
