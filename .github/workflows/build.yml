@@ -1,0 +1,79 @@
+name: VoxForge test builds
+on:
+  push:
+    paths:
+      - VoxForge-source.zip
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and extract source
+        run: |
+          echo '624f1fb4c19030ceeac31d7f3968b6e8d9e4974c69de4ea4acce2751314a2197  VoxForge-source.zip' | sha256sum -c -
+          python -m zipfile -e VoxForge-source.zip src
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-35' 'cmake;3.22.1' 'ndk;27.0.12077973'
+      - name: Build debug APK
+        run: gradle -p src/android :app:assembleDebug :app:lintDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Android-debug
+          path: src/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify and extract source
+        shell: pwsh
+        run: |
+          if ((Get-FileHash VoxForge-source.zip -Algorithm SHA256).Hash.ToLower() -ne '624f1fb4c19030ceeac31d7f3968b6e8d9e4974c69de4ea4acce2751314a2197') { throw 'Source hash mismatch' }
+          python -m zipfile -e VoxForge-source.zip src
+      - run: pip install -r src/requirements.txt pyinstaller
+      - run: cmake -S src/native -B src/native/build -A x64
+      - run: cmake --build src/native/build --config Release
+      - name: Core tests
+        working-directory: src
+        run: python -m unittest test_voxforge test_upgrade test_native test_studio test_quality29
+      - name: Package Windows
+        working-directory: src
+        run: pyinstaller --noconfirm --onedir --windowed --name VoxForge --collect-all sounddevice --add-data "demos/01_original.wav;demos" --add-binary "native/build/Release/voxnative.dll;." app.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Windows
+          path: src/dist/VoxForge
+          if-no-files-found: error
+  linux-qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify and extract source
+        run: |
+          echo '624f1fb4c19030ceeac31d7f3968b6e8d9e4974c69de4ea4acce2751314a2197  VoxForge-source.zip' | sha256sum -c -
+          python -m zipfile -e VoxForge-source.zip src
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libsoundtouch1 librubberband2 libportaudio2
+      - run: pip install -r src/requirements.txt
+      - run: cmake -S src/native -B src/native/build -DCMAKE_BUILD_TYPE=Release && cmake --build src/native/build
+      - name: Full regression
+        working-directory: src
+        run: python -m unittest discover -v
