@@ -17,8 +17,8 @@ class ModePaths(unittest.TestCase):
                 a=root/"VoxForge-LIVE";b=root/"VoxForge-Neural";a.mkdir();b.mkdir()
                 live=a/"VoxForge-LIVE.exe";neural=b/"VoxForge-Neural.exe"
                 live.touch();neural.touch()
-                self.assertEqual(fn(live,"Neural"),neural)
-                self.assertEqual(fn(neural,"LIVE"),live)
+                self.assertEqual(fn(live,"Neural").resolve(),neural.resolve())
+                self.assertEqual(fn(neural,"LIVE").resolve(),live.resolve())
                 with self.assertRaises(ValueError):fn(live,"../bad")
                 neural.unlink()
                 with self.assertRaises(FileNotFoundError):fn(live,"Neural")
