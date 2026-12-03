@@ -14,7 +14,7 @@ from record_audio import microphone_wav
 from reference_quality import inspect_reference,trim_reference_edges
 from streaming import live_session, STABLE, FAST, RAPID
 from cpu_calibration import calibrate
-from audio_devices import list_devices,choices,choose_device,confirm_device
+from audio_devices import list_devices,choices,choose_device,confirm_device,discord_pairs,cable_endpoint
 
 def default_models():
     if getattr(sys,"frozen",False):
@@ -247,24 +247,34 @@ def main(qa=None):
                 results.put((True,(stats,args["output"])))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
-    route=None
+    route=None;discord_input=None
     route_status=tk.StringVar(value="Выход: не настроен")
-    def select_live_route():
-        nonlocal route
+    def select_live_route(discord=False):
+        nonlocal route,discord_input
         if busy:return False
         try:
             devices=current_devices()
-            source=choose_device(root,"1 / 2 · Ваш микрофон",choices(devices,"input"))
+            sources=choices(devices,"input")
+            if discord:sources=[d for d in sources if not cable_endpoint(d.name)]
+            source=choose_device(root,"1 / 2 · Ваш микрофон",sources)
             if source is None:return False
-            destination=choose_device(root,"2 / 2 · Выход (CABLE Input или наушники)",choices(devices,"output",source))
+            pairs=discord_pairs(devices,source) if discord else []
+            if discord and not pairs:
+                messagebox.showwarning("Discord","Не найдена полная пара CABLE Input / CABLE Output в том же аудио API. Установите VB-CABLE с vb-audio.com/Cable/, перезагрузите ПК или выберите микрофон из другого аудио API. Запуск отменён.")
+                return False
+            candidates=[p[0] for p in pairs] if discord else choices(devices,"output",source)
+            destination=choose_device(root,"2 / 2 · Выход (виртуальный кабель)" if discord else "2 / 2 · Выход (CABLE Input или наушники)",candidates)
             if destination is None:return False
+            peer=next((p[1] for p in pairs if p[0]==destination),None)
             if not messagebox.askyesno("Безопасный выход","Подтвердите: это наушники или виртуальный кабель, не динамики."):return False
-            route=(source,destination)
-            route_status.set("Выход: "+destination.name)
+            route=(source,destination);discord_input=peer
+            route_status.set("Микрофон Discord: "+peer.name if peer else "Выход: "+destination.name)
+            if peer:
+                messagebox.showinfo("Настройка Discord","Настройки → Голос и видео → Устройство ввода: "+peer.name+"\nУстройство вывода: ваши наушники.\nЗатем нажмите «Включить микрофон» в VoxForge.")
             return True
         except Exception as e:status.set(str(e));return False
     def begin_live():
-        nonlocal busy,live_progress,route
+        nonlocal busy,live_progress,route,discord_input
         if busy:return
         if not consent.get() or not vals["reference"].get() or not vals["models"].get():
             status.set("Выберите эталон и подтвердите разрешение");return
@@ -274,8 +284,9 @@ def main(qa=None):
             input_device,output_device=route
             try:
                 confirm_device(input_device,devices);confirm_device(output_device,devices)
+                if discord_input is not None:confirm_device(discord_input,devices)
             except RuntimeError:
-                route=None;route_status.set("Выход изменился — настройте заново");raise
+                route=None;discord_input=None;route_status.set("Выход изменился — настройте заново");raise
             profile=(STABLE,FAST,RAPID)[profile_choice.current()]
             amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads()
             if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
@@ -308,7 +319,8 @@ def main(qa=None):
     profile_choice.current(1);profile_choice.pack(side="left",fill="x",expand=True,padx=(8,0));widgets.append(profile_choice)
     route_row=ttk.Frame(quick);route_row.pack(fill="x",pady=4)
     ttk.Label(route_row,textvariable=route_status,wraplength=390).pack(side="left",fill="x",expand=True)
-    route_btn=ttk.Button(route_row,text="Аудиоустройства",command=select_live_route);route_btn.pack(side="right");widgets.append(route_btn)
+    route_btn=ttk.Button(route_row,text="Аудио",command=select_live_route);route_btn.pack(side="right");widgets.append(route_btn)
+    discord_btn=ttk.Button(route_row,text="Discord",command=lambda:select_live_route(True));discord_btn.pack(side="right",padx=4);widgets.append(discord_btn)
     live_btn=ttk.Button(quick,text="● Включить микрофон",style="Live.TButton",command=begin_live);live_btn.pack(fill="x",pady=4);widgets.append(live_btn)
     ttk.Label(quick,text="Discord: выход VoxForge → CABLE Input; микрофон Discord → CABLE Output. Нужен отдельный установленный аудиокабель.",wraplength=530).pack(anchor="w")
     ttk.Label(quick,text="Нейросетевой LIVE экспериментальный. Не обещает нулевую задержку.",wraplength=530).pack(anchor="w")
