@@ -18,7 +18,8 @@ jobs:
       - run: VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
       - run: cmake -S android-lab/native -B build-desktop -DCMAKE_BUILD_TYPE=Release && cmake --build build-desktop --target voxdesktop --parallel 2
       - run: python3 desktop-lab/test_native.py build-desktop/voxdesktop.so
-      - run: python3 -m py_compile desktop-lab/app.py desktop-lab/native.py
+      - run: python3 desktop-lab/test_features.py
+      - run: python3 -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -40,12 +41,13 @@ jobs:
         with:
           python-version: '3.12'
       - run: python desktop-lab/test_native.py build-desktop/voxdesktop.dll
-      - run: python -m py_compile desktop-lab/app.py desktop-lab/native.py
+      - run: python desktop-lab/test_features.py
+      - run: python -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py
       - name: Package source-based desktop test kit
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force desktop-kit | Out-Null
-          Copy-Item desktop-lab/app.py,desktop-lab/native.py,desktop-lab/README.md,desktop-lab/requirements.txt,desktop-lab/start.cmd desktop-kit/
+          Copy-Item desktop-lab/app.py,desktop-lab/native.py,desktop-lab/features.py,desktop-lab/README.md,desktop-lab/requirements.txt,desktop-lab/start.cmd desktop-kit/
           Copy-Item build-desktop/voxdesktop.dll,build-desktop/libwinpthread-1.dll desktop-kit/
           Copy-Item android-lab/app/src/main/assets/licenses desktop-kit/licenses -Recurse
           Compress-Archive -Path desktop-kit/* -DestinationPath VoxForge-Desktop-Test.zip
