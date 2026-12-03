@@ -27,6 +27,7 @@ public final class MainActivity extends Activity {
     private volatile float pitch=0, gain=0.25f, formants=0, noiseMix=1;
     private volatile AudioTrack activeOutput;
     private final RouteGuard routeGuard=new RouteGuard();
+    private final Object outputGate=new Object();
     private Thread worker;
     private boolean visible;
     private Spinner mode;
@@ -53,6 +54,15 @@ public final class MainActivity extends Activity {
         root.addView(text("LIVE • технологический стенд",17,Color.WHITE));
         root.addView(text("RNNoise + Signalsmith Stretch. Не полная версия VoxForge. Подключи проводные, USB или Bluetooth-наушники. Bluetooth может заметно увеличить задержку. Начни с тихой громкости.",15,0xffb7c8d8));
         status=text("Готов к запуску",16,Color.WHITE);root.addView(status);
+        LinearLayout transport=new LinearLayout(this);
+        transport.setOrientation(LinearLayout.HORIZONTAL);
+        start=new Button(this);start.setText("▶ LIVE — начать");
+        stop=new Button(this);stop.setText("■ Стоп");stop.setEnabled(false);
+        transport.addView(start,new LinearLayout.LayoutParams(0,dp(56),1));
+        transport.addView(stop,new LinearLayout.LayoutParams(0,dp(56),1));
+        root.addView(transport);
+        start.setOnClickListener(v->requestStart());stop.setOnClickListener(v->halt());
+        meter=text("DSP: —",14,0xffb7c8d8);root.addView(meter);
         mode=new Spinner(this);
         mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"Оригинал (контроль)","RNNoise: очистка","Signalsmith: тон","Гибрид: очистка + тон","Signalsmith LIVE: быстрый","Гибрид LIVE: быстрый"}));
@@ -83,9 +93,15 @@ public final class MainActivity extends Activity {
             public void onProgressChanged(SeekBar s,int n,boolean user){gain=n/100f;volume.setText("Громкость: "+n+"%");}
             public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
         });
-        start=new Button(this);start.setText("▶ LIVE — начать");root.addView(start);start.setOnClickListener(v->requestStart());
-        stop=new Button(this);stop.setText("■ Остановить");stop.setEnabled(false);root.addView(stop);stop.setOnClickListener(v->halt());
-        meter=text("DSP: —",14,0xffb7c8d8);root.addView(meter);
+        mode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> parent,View view,int n,long id){
+                boolean pitchEnabled=n>=2, noiseEnabled=n==1||n==3||n==5;
+                p.setEnabled(pitchEnabled);f.setEnabled(pitchEnabled);mix.setEnabled(noiseEnabled);
+            }
+            public void onNothingSelected(AdapterView<?> parent){}
+        });
+        p.setContentDescription("Высота голоса");f.setContentDescription("Форманты");
+        mix.setContentDescription("Интенсивность шумоподавления");g.setContentDescription("Громкость мониторинга");
         Button reset=new Button(this);reset.setText("Сброс настроек звука");root.addView(reset);
         reset.setOnClickListener(v->{p.setProgress(12);f.setProgress(6);mix.setProgress(100);g.setProgress(25);});
         root.addView(text("48 кГц • кадры 10 мс • локально, без записи и Интернета. Не системный микрофон. Быстрые режимы экспериментальные. Смена движка требует остановки.",14,0xffb7c8d8));
@@ -137,8 +153,10 @@ public final class MainActivity extends Activity {
     }
     private void halt(){
         routeGuard.stop();running=false;
-        AudioTrack t=activeOutput;
-        if(t!=null)try{t.setVolume(0);}catch(RuntimeException ignored){}
+        synchronized(outputGate){
+            AudioTrack t=activeOutput;
+            if(t!=null)try{t.setVolume(0);}catch(RuntimeException ignored){}
+        }
         if(worker!=null){stop.setEnabled(false);status.setText("Остановка…");}
     }
     private boolean safeRoute(AudioTrack t,AudioDeviceInfo target){
@@ -166,8 +184,10 @@ public final class MainActivity extends Activity {
             activeOutput=out;out.setVolume(0);
             final AudioTrack tracked=out;
             out.addOnRoutingChangedListener((router)->{
-                if(activeOutput==tracked&&!routeGuard.observe(safeRoute(tracked,target))){
-                    try{tracked.setVolume(0);}catch(RuntimeException ignored){}
+                synchronized(outputGate){
+                    if(activeOutput==tracked&&!routeGuard.observe(safeRoute(tracked,target))){
+                        try{tracked.setVolume(0);}catch(RuntimeException ignored){}
+                    }
                 }
             },new android.os.Handler(getMainLooper()));
             out.play();
@@ -196,12 +216,16 @@ public final class MainActivity extends Activity {
                 else routeMiss=0;
                 // Software gain ramps across the frame. Hardware stays muted unless the route is verified.
                 ramp.apply(wet,route&&running?gain:0);
-                float desired=route&&running?1:0;
-                if(desired!=lastGain){out.setVolume(desired);lastGain=desired;}
+                synchronized(outputGate){
+                    float desired=routeGuard.observe(safeRoute(out,target))&&running?1:0;
+                    if(desired!=lastGain){out.setVolume(desired);lastGain=desired;}
+                }
                 int offset=0;long lastWrite=System.nanoTime();
                 while(running&&offset<FRAME){
                     boolean allowed=routeGuard.observe(safeRoute(out,target))&&running;
-                    if(!allowed&&lastGain!=0){out.setVolume(0);lastGain=0;}
+                    if(!allowed&&lastGain!=0){
+                        synchronized(outputGate){out.setVolume(0);lastGain=0;}
+                    }
                     int w=out.write(allowed?wet:zeros,offset,FRAME-offset,AudioTrack.WRITE_NON_BLOCKING);
                     if(w<0)throw new IllegalStateException("Ошибка выхода: "+w);
                     if(w==0){
@@ -220,8 +244,11 @@ public final class MainActivity extends Activity {
         }catch(SecurityException e){end="Нет разрешения на микрофон";}catch(Exception e){end="Ошибка: "+e.getMessage();}
         finally{
             routeGuard.stop();running=false;
-            if(out!=null){try{out.setVolume(0);out.pause();out.flush();}catch(RuntimeException ignored){}try{out.release();}catch(RuntimeException ignored){}}
-            activeOutput=null;
+            synchronized(outputGate){
+                activeOutput=null;
+                if(out!=null){try{out.setVolume(0);}catch(RuntimeException ignored){}}
+            }
+            if(out!=null){try{out.pause();out.flush();}catch(RuntimeException ignored){}try{out.release();}catch(RuntimeException ignored){}}
             if(rec!=null){try{rec.stop();}catch(RuntimeException ignored){}try{rec.release();}catch(RuntimeException ignored){}}
             if(capture!=0)closeOboe(capture);
             if(h!=0)destroy(h);

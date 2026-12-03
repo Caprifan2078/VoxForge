@@ -19,3 +19,5 @@ Third-party licenses copied into app assets by prepare_deps.sh. The host test ch
 QA: synthetic Russian speech plus fixed noise and hum is rendered by the actual C++ processor; artifacts include aligned WAV comparisons and scale-invariant SDR for noise-only modes. Android emulator smoke checks activity launch/relaunch and captures UI; it does not measure live microphone behavior.
 
 0.4: route-loss latch prevents accidental re-enable after unplug; per-frame gain and noise-mix interpolation; reset controls; retry only transient Maven/transport failures. Physical route-switch testing remains required.
+
+0.4 follow-up: transport controls moved above the sliders, inactive parameters disabled, accessibility labels added. Native test checks the actual sample-by-sample wet/dry ramp. Hardware volume updates are serialized against route loss and manual stop. Emulator test also checks the no-headphone start path; no claim of physical audio routing.

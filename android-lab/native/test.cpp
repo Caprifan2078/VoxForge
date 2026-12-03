@@ -58,6 +58,29 @@ int main(){
         for(int i=0;i<frame;i++)require(std::abs(int(out[i])-int(previous[i]))<=1,"zero noise mix alignment");
         previous=in;
     }
+    // Three identical RNNoise states: verify a 0→100% blend is continuous and aligned.
+    Processor wetRef(Mode::Clean),dryRef(Mode::Clean),ramped(Mode::Clean);
+    std::array<int16_t,frame> wetBlock{},dryBlock{},rampBlock{};
+    uint32_t mixRng=777;
+    for(int k=0;k<120;k++){
+        for(int i=0;i<frame;i++){
+            mixRng=mixRng*1664525u+1013904223u;
+            in[i]=static_cast<int16_t>(int(mixRng>>16)%12000-6000);
+        }
+        wetRef.process(in.data(),wetBlock.data(),0,0,1);
+        dryRef.process(in.data(),dryBlock.data(),0,0,0);
+        ramped.process(in.data(),rampBlock.data(),0,0,k<100?0:1);
+        if(k==100){
+            double difference=0;
+            for(int i=0;i<frame;i++){
+                double m=double(i+1)/frame;
+                double expected=wetBlock[i]*m+dryBlock[i]*(1-m);
+                require(std::abs(rampBlock[i]-expected)<=2.1,"noise mix ramp regression");
+                difference+=std::abs(int(wetBlock[i])-int(dryBlock[i]));
+            }
+            require(difference>1000,"nontrivial noise mix fixture");
+        }
+    }
     // Formant controls must change a harmonic-rich signal, not its target pitch.
     Processor f1(Mode::Pitch), f2(Mode::Pitch);
     std::array<int16_t,frame> a{},b{};
