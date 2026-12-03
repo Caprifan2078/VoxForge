@@ -75,3 +75,5 @@ Experimental expanded gallery: 14 original synthetic presets with generated prev
 Compare cloning: use the same local source and authorized reference to render 65%, 80% and 100% strength; listen and apply the preferred setting. No automatic likeness guarantee. Temporary previews are removed on dialog dismissal or render failure; no audio upload. The microphone stays closed.
 
 My voices now supports name search and a batch of up to 12 authorized local WAV references (64 profiles total). Invalid, too-quiet and duplicate-content samples are skipped, with individual reasons. Original WAVs are not copied; permission is never persisted. The bank does not accept external neural model executables.
+
+During neural LIVE, the dedicated timbre control adjusts strength from 1–100% without reopening the audio devices; transitions are limited to 15 percentage points per voiced inference. Queued audio keeps its prior conversion, so audible changes are not immediate. Preflight uses full-strength computation. The sustained short-context diagnostic reports timing misses over 60 seconds of repeated synthetic speech, not physical microphone latency.
