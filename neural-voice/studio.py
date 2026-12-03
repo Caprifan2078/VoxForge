@@ -287,7 +287,7 @@ def main(qa=None):
                 if discord_input is not None:confirm_device(discord_input,devices)
             except RuntimeError:
                 route=None;discord_input=None;route_status.set("Выход изменился — настройте заново");raise
-            profile=(STABLE,FAST,RAPID)[profile_choice.current()]
+            profile=(None,STABLE,FAST,RAPID)[profile_choice.current()]
             amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads()
             if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
             path=Path(vals["models"].get()).resolve();reference_path=vals["reference"].get()
@@ -315,8 +315,8 @@ def main(qa=None):
     live_scale=ttk.Scale(quick,from_=0,to=50,variable=live_volume,command=lambda v:live_volume_label.set(f"Громкость LIVE: {float(v):.0f}% (максимум 50%)"));live_scale.pack(fill="x");widgets.append(live_scale)
     speed_row=ttk.Frame(quick);speed_row.pack(fill="x",pady=3)
     ttk.Label(speed_row,text="Задержка:").pack(side="left")
-    profile_choice=ttk.Combobox(speed_row,state="readonly",values=["Стабильный · буфер 2,20 с","Быстрый · буфер 1,32 с","Эксперимент · буфер 0,88 с"])
-    profile_choice.current(1);profile_choice.pack(side="left",fill="x",expand=True,padx=(8,0));widgets.append(profile_choice)
+    profile_choice=ttk.Combobox(speed_row,state="readonly",values=["Авто · по скорости ПК","Стабильный · буфер 2,20 с","Быстрый · буфер 1,32 с","Эксперимент · буфер 0,88 с"])
+    profile_choice.current(0);profile_choice.pack(side="left",fill="x",expand=True,padx=(8,0));widgets.append(profile_choice)
     route_row=ttk.Frame(quick);route_row.pack(fill="x",pady=4)
     ttk.Label(route_row,textvariable=route_status,wraplength=390).pack(side="left",fill="x",expand=True)
     route_btn=ttk.Button(route_row,text="Аудио",command=select_live_route);route_btn.pack(side="right");widgets.append(route_btn)
@@ -429,7 +429,7 @@ def main(qa=None):
                 p=live_progress
                 if p['phase']=='calibration':status.set(f"Калибровка CPU: {p['threads']} потока, микрофон выключен")
                 elif p['phase']=='preflight':status.set('LIVE: подготовка модели / проверка процессора')
-                elif not p.get('hops'):status.set('LIVE: накопление первых аудиоблоков')
+                elif not p.get('hops'):status.set(f"LIVE: профиль {p.get('profile_ms','?')} мс, накопление первых аудиоблоков")
                 else:
                     phase='LIVE активен' if p['phase']=='playing' else 'LIVE: буферизация'
                     status.set(f"{phase} • блоки {p['hops']} • CPU {p['compute_ms']:.0f}/{p['budget_ms']} мс • очередь {p['queued_input_ms']} мс")
