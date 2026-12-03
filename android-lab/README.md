@@ -1,6 +1,6 @@
 # VoxForge Android technology lab
 
-A separate experimental application (package org.voxforge.lab), not the full VoxForge 0.29 desktop/mobile source. It uses actual RNNoise classic v0.1.1 and Signalsmith Stretch, pinned to exact commits, to test their integration with 48 kHz PCM16 audio. The only supported monitoring routes are wired/USB headsets. No Internet permission, no recording, no background capture, no celebrity voice models. Android AudioRecord/AudioTrack are used; Oboe is not implemented here.
+A separate experimental application (package org.voxforge.lab), not the full VoxForge 0.29 desktop/mobile source. It uses actual RNNoise classic v0.1.1 and Signalsmith Stretch, pinned to exact commits, to test their integration with 48 kHz PCM16 audio. Monitoring routes include wired/USB headsets and experimental Bluetooth A2DP/BLE headsets; physical routing and latency remain unverified. Bluetooth adds transport latency. No Internet permission, no recording, no background capture, no celebrity voice models. Android AudioRecord/AudioTrack are used; Oboe is not implemented here.
 
 Modes: dry control, RNNoise, pitch with formant compensation, combined, plus experimental 40 ms spectral-window fast pitch and combined modes. Pitch changes live. Changing engines requires a restart. The app displays DSP time per 10 ms frame and estimated algorithm delay, not microphone-to-ear latency. Start with low volume. No guarantee of headset routing after hardware changes; the app explicitly silences and stops when the route is lost.
 
@@ -11,3 +11,5 @@ Build:
 - gradle -p android-lab :app:assembleDebug :app:lintDebug
 
 Third-party licenses copied into app assets by prepare_deps.sh. The host test checks bit-exact bypass, pitch frequency, bounded output, 15000 processed frames and invalid pitch. It is not a subjective speech-quality evaluation. The original source-archive build workflow is unchanged.
+
+0.2: independent formant control and an aligned dry/wet RNNoise mix. No new voice presets. The host test includes zero-mix alignment and an audible-signal difference for formant parameters.

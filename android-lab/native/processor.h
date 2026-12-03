@@ -13,7 +13,7 @@ public:
     Processor(const Processor&) = delete;
     Processor& operator=(const Processor&) = delete;
     int delaySamples() const;
-    void process(const int16_t* input, int16_t* output, float semitones);
+    void process(const int16_t* input, int16_t* output, float semitones, float formants=0.f, float noiseMix=1.f);
 private:
     struct Impl;
     std::unique_ptr<Impl> p;

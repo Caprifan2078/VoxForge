@@ -17,10 +17,10 @@ public final class MainActivity extends Activity {
     static { System.loadLibrary("voxlab"); }
     private static native long create(int mode);
     private static native int delay(long h);
-    private static native boolean process(long h,short[] in,short[] out,float pitch);
+    private static native boolean process(long h,short[] in,short[] out,float pitch,float formants,float noiseMix);
     private static native void destroy(long h);
     private volatile boolean running;
-    private volatile float pitch=0, gain=0.25f;
+    private volatile float pitch=0, gain=0.25f, formants=0, noiseMix=1;
     private volatile AudioTrack activeOutput;
     private Thread worker;
     private boolean visible;
@@ -45,7 +45,7 @@ public final class MainActivity extends Activity {
         });
         root.addView(text("VOXFORGE / LAB",30,0xff69e4d7));
         root.addView(text("LIVE • технологический стенд",17,Color.WHITE));
-        root.addView(text("RNNoise + Signalsmith Stretch. Не полная версия VoxForge. Подключи проводные или USB-наушники. Начни с тихой громкости.",15,0xffb7c8d8));
+        root.addView(text("RNNoise + Signalsmith Stretch. Не полная версия VoxForge. Подключи проводные, USB или Bluetooth-наушники. Bluetooth может заметно увеличить задержку. Начни с тихой громкости.",15,0xffb7c8d8));
         status=text("Готов к запуску",16,Color.WHITE);root.addView(status);
         mode=new Spinner(this);
         mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,
@@ -55,6 +55,18 @@ public final class MainActivity extends Activity {
         SeekBar p=new SeekBar(this);p.setMax(24);p.setProgress(12);root.addView(p);
         p.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar s,int n,boolean user){pitch=n-12;pitchLabel.setText("Высота: "+(n-12)+" полутонов");}
+            public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
+        });
+        TextView timbre=text("Тембр: 0 полутонов",16,Color.WHITE);root.addView(timbre);
+        SeekBar f=new SeekBar(this);f.setMax(12);f.setProgress(6);root.addView(f);
+        f.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar s,int n,boolean user){formants=n-6;timbre.setText("Тембр: "+(n-6)+" полутонов");}
+            public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
+        });
+        TextView strength=text("Очистка: 100%",16,Color.WHITE);root.addView(strength);
+        SeekBar mix=new SeekBar(this);mix.setMax(100);mix.setProgress(100);root.addView(mix);
+        mix.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar s,int n,boolean user){noiseMix=n/100f;strength.setText("Очистка: "+n+"%");}
             public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
         });
         TextView volume=text("Громкость: 25%",16,Color.WHITE);root.addView(volume);
@@ -86,13 +98,13 @@ public final class MainActivity extends Activity {
         AudioManager m=(AudioManager)getSystemService(Context.AUDIO_SERVICE);
         for(AudioDeviceInfo d:m.getDevices(AudioManager.GET_DEVICES_OUTPUTS)){
             int t=d.getType();
-            if(t==AudioDeviceInfo.TYPE_WIRED_HEADPHONES||t==AudioDeviceInfo.TYPE_WIRED_HEADSET||t==AudioDeviceInfo.TYPE_USB_HEADSET)return d;
+            if(t==AudioDeviceInfo.TYPE_WIRED_HEADPHONES||t==AudioDeviceInfo.TYPE_WIRED_HEADSET||t==AudioDeviceInfo.TYPE_USB_HEADSET||t==AudioDeviceInfo.TYPE_BLUETOOTH_A2DP||t==AudioDeviceInfo.TYPE_BLE_HEADSET)return d;
         }
         return null;
     }
     private void requestStart(){
         if(worker!=null)return;
-        if(headphones()==null){status.setText("Нужны проводные или USB-наушники.");return;}
+        if(headphones()==null){status.setText("Нужны проводные, USB или Bluetooth-наушники.");return;}
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},PERMISSION);return;
         }
@@ -138,7 +150,14 @@ public final class MainActivity extends Activity {
             rec=new AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION).setAudioFormat(inf).setBufferSizeInBytes(Math.max(minIn,FRAME*4)).build();
             out=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(outf).setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(Math.max(minOut,FRAME*4)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build();
             if(rec.getState()!=AudioRecord.STATE_INITIALIZED||out.getState()!=AudioTrack.STATE_INITIALIZED||!out.setPreferredDevice(target))throw new IllegalStateException("Не удалось открыть выбранное аудиоустройство");
-            activeOutput=out;out.setVolume(0);out.play();
+            activeOutput=out;out.setVolume(0);
+            final AudioTrack tracked=out;
+            out.addOnRoutingChangedListener((router)->{
+                if(!safeRoute(tracked,target)){
+                    try{tracked.setVolume(0);}catch(RuntimeException ignored){}
+                }
+            },new android.os.Handler(getMainLooper()));
+            out.play();
             if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
                 throw new SecurityException("Разрешение микрофона отозвано");
             rec.startRecording();
@@ -155,7 +174,7 @@ public final class MainActivity extends Activity {
                 lastInput=System.nanoTime();
                 pos+=n;if(pos<FRAME)continue;pos=0;
                 long a=System.nanoTime();
-                if(!process(h,in,wet,pitch))throw new IllegalStateException("Ошибка DSP");
+                if(!process(h,in,wet,pitch,formants,noiseMix))throw new IllegalStateException("Ошибка DSP");
                 long dt=System.nanoTime()-a;sum+=dt;if(dt>10_000_000L)over++;
                 boolean route=safeRoute(out,target);
                 if(!route){if(hadRoute||++routeMiss>100)throw new IllegalStateException("Маршрут в наушники потерян");}

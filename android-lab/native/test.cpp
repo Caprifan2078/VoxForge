@@ -21,6 +21,30 @@ int main(){
     for(int i=0;i<frame;i++)in[i]=static_cast<int16_t>(i*133-31920);
     dry.process(in.data(),out.data(),0);
     require(in==out,"dry path not bit exact");
+    // Zero wet mix must keep the original waveform, aligned by one frame.
+    Processor blend(Mode::Clean);
+    std::array<int16_t,frame> previous{};
+    for(int b=0;b<50;b++){
+        for(int i=0;i<frame;i++)in[i]=static_cast<int16_t>(12000*sin(2*pi*193*(b*frame+i)/rate));
+        blend.process(in.data(),out.data(),0,0,0);
+        for(int i=0;i<frame;i++)require(std::abs(int(out[i])-int(previous[i]))<=1,"zero noise mix alignment");
+        previous=in;
+    }
+    // Formant controls must change a harmonic-rich signal, not its target pitch.
+    Processor f1(Mode::Pitch), f2(Mode::Pitch);
+    std::array<int16_t,frame> a{},b{};
+    double delta=0, energy=0;
+    for(int k=0;k<200;k++){
+        for(int i=0;i<frame;i++){
+            double t=2*pi*160*(k*frame+i)/rate,v=0;
+            for(int h=1;h<=12;h++)v+=sin(h*t)*(h==7?2500:500);
+            in[i]=static_cast<int16_t>(v);
+        }
+        f1.process(in.data(),a.data(),3,-5,1);
+        f2.process(in.data(),b.data(),3,5,1);
+        if(k>100)for(int i=0;i<frame;i++){delta+=double(a[i]-b[i])*(a[i]-b[i]);energy+=double(a[i])*a[i];}
+    }
+    require(energy>1&&delta>energy*.001,"formant parameter must affect audio");
     int normalDelay=Processor(Mode::Pitch).delaySamples();
     require(Processor(Mode::PitchFast).delaySamples()<normalDelay,"fast mode must reduce delay");
     for(auto mode:{Mode::Clean,Mode::Pitch,Mode::Both,Mode::PitchFast,Mode::BothFast}){
@@ -46,7 +70,7 @@ int main(){
             double target=220*std::pow(2.,7./12.);
             require(power(samples,target)>power(samples,220)*10,"pitch target not dominant");
         }
-        p.process(in.data(),out.data(),std::numeric_limits<float>::quiet_NaN());
+        p.process(in.data(),out.data(),std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity(),std::numeric_limits<float>::quiet_NaN());
         std::sort(ms.begin(),ms.end());
         std::cout<<"mode "<<int(mode)<<" algorithm samples "<<p.delaySamples()<<" p95 ms "<<ms[ms.size()*95/100]<<" max ms "<<ms.back()<<"\n";
     }

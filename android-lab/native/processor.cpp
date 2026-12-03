@@ -12,8 +12,8 @@ struct Processor::Impl {
     struct DenoiseDeleter { void operator()(DenoiseState* p) const { if(p) rnnoise_destroy(p); } };
     std::unique_ptr<DenoiseState, DenoiseDeleter> noise;
     signalsmith::stretch::SignalsmithStretch<float> stretch;
-    std::array<float, frame> in{}, clean{}, shifted{};
-    float lastPitch = 1000;
+    std::array<float, frame> in{}, clean{}, shifted{}, previous{};
+    float lastPitch = 1000, lastFormants = 1000;
     explicit Impl(Mode m) : mode(m) {
         if (m < Mode::Dry || m > Mode::BothFast) throw std::invalid_argument("mode");
         if (usesNoise()) {
@@ -41,7 +41,7 @@ int Processor::delaySamples() const {
     return (p->usesNoise() ? frame : 0) +
         (p->usesPitch() ? p->stretch.inputLatency() + p->stretch.outputLatency() : 0);
 }
-void Processor::process(const int16_t* input, int16_t* output, float semitones) {
+void Processor::process(const int16_t* input, int16_t* output, float semitones, float formants, float noiseMix) {
     if (p->mode == Mode::Dry) {
         std::copy_n(input, frame, output);
         return;
@@ -50,6 +50,12 @@ void Processor::process(const int16_t* input, int16_t* output, float semitones) 
     float* src=p->in.data();
     if (p->usesNoise()) {
         rnnoise_process_frame(p->noise.get(),p->clean.data(),src);
+        const float mix=std::isfinite(noiseMix)?std::clamp(noiseMix,0.f,1.f):1.f;
+        for(int i=0;i<frame;i++){
+            // RNNoise classic returns the previous 10 ms frame (overlap-add).
+            p->clean[i]=mix*p->clean[i]+(1.f-mix)*p->previous[i];
+            p->previous[i]=p->in[i];
+        }
         src=p->clean.data();
     }
     for (int i=0;i<frame;i++) src[i]=std::isfinite(src[i]) ? std::clamp(src[i]/32768.f,-1.f,1.f) : 0.f;
@@ -58,6 +64,11 @@ void Processor::process(const int16_t* input, int16_t* output, float semitones) 
         if (p->lastPitch!=target) {
             p->stretch.setTransposeSemitones(target);
             p->lastPitch=target;
+        }
+        const float f=std::isfinite(formants)?std::clamp(formants,-6.f,6.f):0.f;
+        if(p->lastFormants!=f){
+            p->stretch.setFormantSemitones(f,true);
+            p->lastFormants=f;
         }
         float* ins[]={src};
         float* outs[]={p->shifted.data()};
