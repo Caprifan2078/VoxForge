@@ -73,6 +73,17 @@ class StreamingTests(unittest.TestCase):
             values=iter([v for i in range(4) for v in (float(i),float(i)+elapsed)])
             result=probe_profile(lambda x,i:x,np.full(SHORT.window,.1,dtype=np.float32),SHORT,clock=lambda:next(values))
             self.assertEqual(result["eligible"],eligible)
+    def test_extended_short_preflight_late_miss(self):
+        times=[.1]+[.18]*11+[.25]
+        values=iter([v for i,elapsed in enumerate(times) for v in (float(i),float(i)+elapsed)])
+        calls=[]
+        result=probe_profile(lambda x,i:(calls.append(i),x)[1],np.full(SHORT.window,.1,dtype=np.float32),SHORT,clock=lambda:next(values),rounds=12)
+        self.assertEqual(calls,list(range(13)))
+        self.assertEqual(result["measured_calls"],12)
+        self.assertFalse(result["eligible"])
+        self.assertAlmostEqual(result["max_seconds"],.25)
+        for bad in (0,2,13,True):
+            with self.assertRaises(ValueError):probe_profile(lambda x,i:x,np.full(SHORT.window,.1,dtype=np.float32),SHORT,rounds=bad)
     def test_auto_profile(self):
         for elapsed,stable,expected in ((.1,.9,RAPID),(.32,.9,RAPID),(.4,.9,FAST),(.48,.9,FAST),(.6,.7,STABLE)):
             calls=[]

@@ -170,9 +170,10 @@ class AudioBuffers:
         try:self.output.put_nowait(pcm.tobytes())
         except queue.Full:raise RuntimeError("Output backlog; stopped")
 
-def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_counter):
+def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_counter,rounds=3):
     """Warmup plus 3 timed calls on the selected reference, before mic opens.
     This is a conservative screening test, not a hardware latency guarantee."""
+    if type(rounds)!=int or not 3<=rounds<=12:raise ValueError("Invalid preflight rounds")
     x=np.asarray(reference,dtype=np.float32)
     if x.ndim!=1 or not len(x) or not np.isfinite(x).all():
         raise ValueError("Invalid reference for LIVE preflight")
@@ -187,7 +188,7 @@ def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_c
     if float(np.sqrt(np.mean(sample*sample)))<.003:
         raise ValueError("Reference is too quiet; choose a clear voice sample")
     times=[]
-    for i in range(4):
+    for i in range(rounds+1):
         if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
         start=clock();z=np.asarray(convert(sample,i),dtype=np.float32);elapsed=clock()-start
         if z.shape!=(config.window,) or not np.isfinite(z).all() or elapsed<0 or not math.isfinite(elapsed):
@@ -195,7 +196,7 @@ def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_c
         if i:times.append(elapsed)
     # Reserve 20% for OS scheduling, resampling, callbacks and variation.
     limit=config.hop_ms*.8/1000
-    return {"max_seconds":max(times),"limit_seconds":limit,"eligible":max(times)<=limit}
+    return {"max_seconds":max(times),"limit_seconds":limit,"eligible":max(times)<=limit,"measured_calls":len(times)}
 
 def auto_profile(probe,cancel=lambda:False):
     """Probe the shared one-second context once, then the stable context if needed."""
@@ -231,7 +232,7 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     model.reference_embedding(reference)
     if cancel():return {"hops":0,"max_compute_seconds":0.}
     def measure(profile):
-        return probe_profile(lambda x,i:model.convert(x,reference,seed=i,strength=1. if strength_control is not None else strength,match_volume=match_volume)[0],reference,profile,cancel)
+        return probe_profile(lambda x,i:model.convert(x,reference,seed=i,strength=1. if strength_control is not None else strength,match_volume=match_volume)[0],reference,profile,cancel,rounds=12 if profile==SHORT else 3)
     if config is None:
         config=auto_profile(measure,cancel)
     else:
