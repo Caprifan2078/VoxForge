@@ -33,7 +33,7 @@ public final class MainActivity extends Activity {
     private boolean visible;
     private Spinner mode;
     private CheckBox oboeInput;
-    private Button start, stop, studio, demo;
+    private Button start, stop, studio, demo, favorite;
     private VoicePicker picker;
     private MediaPlayer preview;
     private int voiceIndex=0, effect=0;
@@ -44,19 +44,17 @@ public final class MainActivity extends Activity {
     }
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
-        ScrollView scroll=new ScrollView(this);
-        LinearLayout root=new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20),dp(20),dp(20),dp(20));
-        root.setBackgroundColor(0xff101923);
-        scroll.addView(root);setContentView(scroll);
-        root.setOnApplyWindowInsetsListener((v,i)->{
-            v.setPadding(dp(20)+i.getSystemWindowInsetLeft(),dp(20)+i.getSystemWindowInsetTop(),
-                dp(20)+i.getSystemWindowInsetRight(),dp(20)+i.getSystemWindowInsetBottom());return i;
+        LinearLayout shell=new LinearLayout(this);shell.setOrientation(LinearLayout.VERTICAL);shell.setBackgroundColor(0xff101923);
+        shell.setPadding(dp(12),dp(8),dp(12),dp(8));setContentView(shell);
+        shell.setOnApplyWindowInsetsListener((v,i)->{
+            v.setPadding(dp(12)+i.getSystemWindowInsetLeft(),dp(8)+i.getSystemWindowInsetTop(),
+                dp(12)+i.getSystemWindowInsetRight(),dp(8)+i.getSystemWindowInsetBottom());return i;
         });
-        root.addView(text("VOXFORGE / LAB",30,0xff69e4d7));
-        root.addView(text("Измени свой голос",23,Color.WHITE));
-        root.addView(text("Выбери голос → послушай пример → попробуй LIVE или студию",14,0xffb7c8d8));
+        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
+        shell.addView(root);
+        shell.setFocusableInTouchMode(true);shell.requestFocus();
+        root.addView(text("VOXFORGE / LAB",24,0xff69e4d7));
+        root.addView(text("Выбери голос · послушай · попробуй",13,0xffb7c8d8));
         status=text("Готов к запуску",16,Color.WHITE);root.addView(status);
         LinearLayout transport=new LinearLayout(this);
         transport.setOrientation(LinearLayout.HORIZONTAL);
@@ -68,14 +66,21 @@ public final class MainActivity extends Activity {
         studio=new Button(this);studio.setText("Студия • запись и сравнение");root.addView(studio);
         studio.setOnClickListener(v->{if(worker==null){stopDemo();startActivity(new android.content.Intent(this,StudioActivity.class).putExtra("voice",voiceIndex));}});
         start.setOnClickListener(v->requestStart());stop.setOnClickListener(v->halt());
-        meter=text("DSP: —",14,0xffb7c8d8);root.addView(meter);
-        TextView selectedVoice=text("Выбран: Оригинал",19,0xff69e4d7);root.addView(selectedVoice);
-        demo=new Button(this);demo.setText("▶ Послушать пример голоса");root.addView(demo);demo.setOnClickListener(v->playDemo());
-        root.addView(text("ГОТОВЫЕ ГОЛОСА • 12",15,0xffb7c8d8));
-        root.addView(text("Стили и эффекты, не копии реальных людей. LIVE требует наушники.",13,0xffb7c8d8));
-        LinearLayout catalog=new LinearLayout(this);catalog.setOrientation(LinearLayout.VERTICAL);root.addView(catalog);
-        Button advancedToggle=new Button(this);advancedToggle.setText("⚙ Ручные настройки");root.addView(advancedToggle);
-        LinearLayout advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);advanced.setVisibility(View.GONE);root.addView(advanced);
+        meter=text("DSP: —",12,0xffb7c8d8);
+        TextView selectedVoice=text("Выбран: Оригинал",18,0xff69e4d7);root.addView(selectedVoice);
+        LinearLayout audition=new LinearLayout(this);root.addView(audition);
+        demo=new Button(this);demo.setAllCaps(false);demo.setId(R.id.preview_voice);demo.setText("▶ Послушать пример");audition.addView(demo,new LinearLayout.LayoutParams(0,dp(48),3));demo.setOnClickListener(v->playDemo());
+        favorite=new Button(this);favorite.setAllCaps(false);favorite.setId(R.id.favorite_voice);favorite.setText("☆");audition.addView(favorite,new LinearLayout.LayoutParams(0,dp(48),1));
+        favorite.setOnClickListener(v->{picker.toggleFavorite(voiceIndex);updateFavorite();});
+        EditText search=new EditText(this);search.setId(R.id.voice_search);search.setSingleLine(true);search.setTextSize(15);search.setHint("Поиск голоса");root.addView(search);
+        CheckBox favorites=new CheckBox(this);favorites.setText("Только избранные");root.addView(favorites);
+        ScrollView scroll=new ScrollView(this);shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout library=new LinearLayout(this);library.setOrientation(LinearLayout.VERTICAL);scroll.addView(library);
+        library.addView(text("ГОТОВЫЕ ГОЛОСА • "+VoiceCatalog.ALL.length,15,0xffb7c8d8));
+        library.addView(text("Стили и эффекты. LIVE требует наушники.",13,0xffb7c8d8));
+        LinearLayout catalog=new LinearLayout(this);catalog.setOrientation(LinearLayout.VERTICAL);library.addView(catalog);
+        Button advancedToggle=new Button(this);advancedToggle.setText("⚙ Ручные настройки");library.addView(advancedToggle);
+        LinearLayout advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);advanced.setVisibility(View.GONE);library.addView(advanced);advanced.addView(meter);
         advancedToggle.setOnClickListener(v->advanced.setVisibility(advanced.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
         mode=new Spinner(this);
         mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,
@@ -123,10 +128,16 @@ public final class MainActivity extends Activity {
             if(worker!=null)return;
             stopDemo();voiceIndex=index;VoiceCatalog.Voice v=VoiceCatalog.ALL[index];effect=v.effect;
             mode.setSelection(v.mode);p.setProgress(v.pitch+12);f.setProgress(v.formant+6);mix.setProgress(v.mix);
-            selectedVoice.setText("Выбран: "+v.name);
+            selectedVoice.setText("Выбран: "+v.name);updateFavorite();
             getPreferences(MODE_PRIVATE).edit().putInt("voice",index).apply();
         });catalog.addView(picker);picker.select(getPreferences(MODE_PRIVATE).getInt("voice",0));
-        Button licenses=new Button(this);licenses.setText("Лицензии библиотек");root.addView(licenses);
+        search.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){picker.filter(s.toString(),favorites.isChecked());}
+            public void afterTextChanged(android.text.Editable e){}
+        });
+        favorites.setOnCheckedChangeListener((b,on)->picker.filter(search.getText().toString(),on));
+        Button licenses=new Button(this);licenses.setText("Лицензии библиотек");library.addView(licenses);
         licenses.setOnClickListener(v->{
             StringBuilder b=new StringBuilder();
             for(String name:new String[]{"RNNoise.txt","Signalsmith-Stretch.txt","Signalsmith-Linear.txt","Oboe.txt"}){
@@ -139,9 +150,10 @@ public final class MainActivity extends Activity {
             new android.app.AlertDialog.Builder(this).setTitle("Открытые лицензии").setMessage(b.toString()).setPositiveButton("Закрыть",null).show();
         });
     }
+    private void updateFavorite(){if(picker==null)return;boolean saved=picker.favorite(voiceIndex);favorite.setText(saved?"★":"☆");favorite.setContentDescription(saved?"Убрать из избранного":"Добавить в избранное");}
     @Override protected void onStart(){super.onStart();visible=true;}
     @Override protected void onStop(){visible=false;stopDemo();halt();super.onStop();}
-    private void stopDemo(){MediaPlayer m=preview;preview=null;if(m!=null)m.release();if(demo!=null)demo.setText("▶ Послушать пример голоса");}
+    private void stopDemo(){MediaPlayer m=preview;preview=null;if(m!=null)m.release();if(demo!=null)demo.setText("▶ Послушать пример");}
     private void playDemo(){
         if(worker!=null||!visible)return;
         if(preview!=null){stopDemo();return;}
@@ -179,7 +191,7 @@ public final class MainActivity extends Activity {
         if(d==null){status.setText("Подключи наушники.");return;}
         int selected=mode.getSelectedItemPosition();
         boolean useOboe=oboeInput.isChecked();oboeInput.setEnabled(false);
-        stopDemo();picker.setEnabled(false);demo.setEnabled(false);routeGuard.reset();running=true;studio.setEnabled(false);start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);
+        stopDemo();picker.setEnabled(false);demo.setEnabled(false);favorite.setEnabled(false);routeGuard.reset();running=true;studio.setEnabled(false);start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);
         status.setText("Запуск…");
         worker=new Thread(()->loop(selected,d,useOboe),"VoxLabAudio");worker.start();
     }
@@ -284,7 +296,7 @@ public final class MainActivity extends Activity {
             if(rec!=null){try{rec.stop();}catch(RuntimeException ignored){}try{rec.release();}catch(RuntimeException ignored){}}
             if(capture!=0)closeOboe(capture);
             if(h!=0)destroy(h);
-            String msg=end;runOnUiThread(()->{worker=null;picker.setEnabled(true);demo.setEnabled(true);studio.setEnabled(true);mode.setEnabled(true);oboeInput.setEnabled(true);start.setEnabled(true);stop.setEnabled(false);status.setText(msg);});
+            String msg=end;runOnUiThread(()->{worker=null;picker.setEnabled(true);demo.setEnabled(true);favorite.setEnabled(true);studio.setEnabled(true);mode.setEnabled(true);oboeInput.setEnabled(true);start.setEnabled(true);stop.setEnabled(false);status.setText(msg);});
         }
     }
 }

@@ -14,7 +14,7 @@ struct Processor::Impl {
     signalsmith::stretch::SignalsmithStretch<float> stretch;
     std::array<float, frame> in{}, clean{}, shifted{}, previous{};
     float lastPitch = 1000, lastFormants = 1000, lastMix = -1;
-    float hp=0, prevFx=0, lp=0, held=0; unsigned phase=0, ticks=0;
+    float hp=0, prevFx=0, lp=0, held=0; unsigned phase=0, ticks=0; float envelope=0;
     explicit Impl(Mode m) : mode(m) {
         if (m < Mode::Dry || m > Mode::BothFast) throw std::invalid_argument("mode");
         if (usesNoise()) {
@@ -91,6 +91,19 @@ void Processor::process(const int16_t* input, int16_t* output, float semitones, 
         }else if(effect==3){
             if(p->ticks++%6==0)p->held=std::round(x*63.f)/63.f;
             x=p->held;
+        }else if(effect==4){
+            x*=.55f+.45f*std::sin(6.28318530718f*float(p->phase)/1600.f);
+            p->phase=(p->phase+1)%1600;
+        }else if(effect==5){
+            p->hp=.97f*(p->hp+x-p->prevFx);p->prevFx=x;
+            p->lp+=.21f*(p->hp-p->lp);x=.8f*std::tanh(5.f*p->lp);
+        }else if(effect==6){
+            x*=.75f+.25f*std::sin(6.28318530718f*float(p->phase)/8000.f);
+            p->phase=(p->phase+1)%8000;
+        }else if(effect==7){
+            p->lp+=.04f*(x-p->lp);x=.8f*x+.35f*p->lp;
+            p->envelope+=.005f*(std::abs(x)-p->envelope);
+            x*=1.f/(1.f+1.6f*p->envelope);
         }
         output[i]=static_cast<int16_t>(std::lrint(std::clamp(x,-.98f,.98f)*32767.f));
     }

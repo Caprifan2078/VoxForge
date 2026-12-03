@@ -89,7 +89,7 @@ jobs:
           unzip -l "$apk" | grep 'lib/.*/libvoxlab.so'
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$apk"
           python3 android-lab/qa/check_elf_alignment.py "$apk"
-          python3 -c "import zipfile; z=zipfile.ZipFile('android-lab/app/build/outputs/apk/debug/app-debug.apk'); a=[i for i in z.infolist() if i.filename.startswith('assets/voices/') and i.filename.endswith('.wav')]; assert len(a)==12 and all(i.compress_type==0 for i in a), a; print('12 uncompressed demo WAVs verified')"
+          python3 -c "import zipfile; z=zipfile.ZipFile('android-lab/app/build/outputs/apk/debug/app-debug.apk'); a=[i for i in z.infolist() if i.filename.startswith('assets/voices/') and i.filename.endswith('.wav')]; assert len(a)==16 and all(i.compress_type==0 for i in a), a; print('16 uncompressed demo WAVs verified')"
           for abi in arm64-v8a armeabi-v7a x86_64; do unzip -p "$apk" "lib/$abi/libvoxlab.so" > /dev/null; done
           sha256sum "$apk" | tee android-lab/app/build/outputs/apk/debug/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
@@ -149,7 +149,7 @@ jobs:
             adb exec-out screencap -p > emulator-qa/screen.png
             python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/ui.xml'); assert any('VOXFORGE / LAB' in n.get('text','') for n in x.iter('node')); assert any('LIVE' in n.get('text','') and n.get('clickable')=='true' for n in x.iter('node'))"
             python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/ui.xml'); n=next(n for n in x.iter('node') if 'LIVE' in n.get('text','') and n.get('clickable')=='true'); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-click
-            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/ui.xml'); assert any('Послушать пример' in n.get('text','') for n in x.iter('node')); assert any('Оригинал' in n.get('text','') for n in x.iter('node'))"
+            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/ui.xml'); assert any(n.get('resource-id')=='org.voxforge.lab:id/preview_voice' and n.get('clickable')=='true' for n in x.iter('node')); assert any(n.get('resource-id')=='org.voxforge.lab:id/voice_search' for n in x.iter('node'))"
             adb shell input tap $(cat /tmp/voxlab-click)
             adb shell uiautomator dump /sdcard/voxlab-after.xml
             adb pull /sdcard/voxlab-after.xml emulator-qa/no-headphones.xml

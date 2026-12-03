@@ -18,7 +18,11 @@ final class VoiceCatalog {
         new Voice("goblin","Гоблин","Резкий высокий тембр",5,6,-3,50,0),
         new Voice("robot","Робот","Металлическая модуляция",5,-2,-1,60,1),
         new Voice("radio","Рация","Узкополосный радиозвук",5,0,0,50,2),
-        new Voice("digital","8-бит","Цифровые искажения",5,3,1,50,3)
+        new Voice("digital","8-бит","Цифровые искажения",5,3,1,50,3),
+        new Voice("alien","Пришелец","Пульсирующий инопланетный голос",5,5,-4,45,4),
+        new Voice("megaphone","Мегафон","Громкий, перегруженный звук",5,0,0,60,5),
+        new Voice("spectre","Призрак","Дрожащий низкий тембр",5,-3,-4,35,6),
+        new Voice("warm","Тёплый голос","Мягкий насыщенный тембр",5,-2,-1,65,7)
     };
     static int valid(int i){return i>=0&&i<ALL.length?i:0;}
     static String[] labels(){String[] a=new String[ALL.length];for(int i=0;i<a.length;i++)a[i]=ALL[i].name;return a;}

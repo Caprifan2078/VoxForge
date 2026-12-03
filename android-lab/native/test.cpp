@@ -82,7 +82,7 @@ int main(){
         }
     }
     // Each special effect must actually alter PCM, remain bounded and retain energy.
-    for(int effect=1;effect<=3;effect++){
+    for(int effect=1;effect<=7;effect++){
         Processor plain(Mode::PitchFast),fx(Mode::PitchFast);
         std::array<int16_t,frame> normal{},styled{};
         double delta=0, energy=0;
@@ -98,7 +98,7 @@ int main(){
         }
         require(energy>1&&delta>100000,"effect does not affect signal");
     }
-    std::cout<<"3 special effects: 600 frames, bounded distinct audio passed\n";
+    std::cout<<"7 special effects: 1400 frames, bounded distinct audio passed\n";
     // Formant controls must change a harmonic-rich signal, not its target pitch.
     Processor f1(Mode::Pitch), f2(Mode::Pitch);
     std::array<int16_t,frame> a{},b{};
