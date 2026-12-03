@@ -13,6 +13,7 @@ import numpy as np
 from scipy.signal import resample_poly
 import onnxruntime as ort
 from math import gcd
+from level import match_level
 
 RATE=22050
 HOP=256
@@ -80,7 +81,7 @@ class VoiceConverter:
         tgt=self.embed(spectrogram(ref))
         self._reference_key=key;self._reference_embedding=tgt
         return tgt,False
-    def convert(self,source,reference,seed=0,strength=1.0):
+    def convert(self,source,reference,seed=0,strength=1.0,match_volume=False):
         if not isinstance(strength,(int,float)) or not np.isfinite(strength) or not 0<=strength<=1:
             raise ValueError("Strength must be 0..1")
         start=time.perf_counter()
@@ -106,6 +107,8 @@ class VoiceConverter:
         # Avoid hard clipping without boosting quiet recordings.
         peak=float(np.max(np.abs(wav)))
         wav=wav*min(1.,.98/max(peak,1e-9))
+        if match_volume:
+            wav,stats["level_gain_db"]=match_level(source,wav)
         stats["inference_seconds"]=time.perf_counter()-start
         return wav,stats
 
@@ -124,7 +127,7 @@ def write_wav(path,x):
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
 
-def run(source,reference,output,model_dir,seed=0,model=None,cancel=None,strength=1.0):
+def run(source,reference,output,model_dir,seed=0,model=None,cancel=None,strength=1.0,match_volume=False):
     out=Path(output).resolve()
     if out in (Path(source).resolve(),Path(reference).resolve()):raise ValueError("Output must not overwrite original or reference")
     if cancel is not None and cancel():raise InterruptedError("Cancelled")
@@ -132,7 +135,7 @@ def run(source,reference,output,model_dir,seed=0,model=None,cancel=None,strength
     if cancel is not None and cancel():raise InterruptedError("Cancelled")
     if model is None:model=VoiceConverter(model_dir)
     if cancel is not None and cancel():raise InterruptedError("Cancelled")
-    result,stats=model.convert(x,ref,seed,strength)
+    result,stats=model.convert(x,ref,seed,strength,match_volume)
     if cancel is not None and cancel():raise InterruptedError("Cancelled")
     write_wav(out,result)
     return stats
@@ -143,5 +146,6 @@ if __name__=="__main__":
     parser.add_argument("source");parser.add_argument("reference");parser.add_argument("output")
     parser.add_argument("--models",required=True);parser.add_argument("--seed",type=int,default=0)
     parser.add_argument("--strength",type=float,default=1.0)
+    parser.add_argument("--match-volume",action="store_true")
     args=parser.parse_args()
-    print(json.dumps(run(args.source,args.reference,args.output,args.models,args.seed,strength=args.strength),indent=2))
+    print(json.dumps(run(args.source,args.reference,args.output,args.models,args.seed,strength=args.strength,match_volume=args.match_volume),indent=2))

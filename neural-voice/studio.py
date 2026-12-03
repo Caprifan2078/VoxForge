@@ -19,7 +19,7 @@ def default_models():
     return Path(os.environ.get("LOCALAPPDATA",Path.home()/".local"/"share"))/"VoxForge"/"OpenVoice"
 
 def main():
-    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("820x780");root.minsize(660,700)
+    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("820x820");root.minsize(660,720)
     frame=ttk.Frame(root,padding=20);frame.pack(fill="both",expand=True)
     ttk.Label(frame,text="NEURAL VOICE STUDIO",font=("Segoe UI",22,"bold")).pack(anchor="w")
     ttk.Label(frame,text="OpenVoice V2 ONNX • локальное изменение тембра • эксперимент").pack(anchor="w")
@@ -63,6 +63,8 @@ def main():
     ttk.Label(frame,textvariable=strength_label).pack(anchor="w",pady=(8,0))
     scale=ttk.Scale(frame,from_=0,to=100,variable=strength,command=lambda value:strength_label.set(f"Сила изменения тембра: {float(value):.0f}%"))
     scale.pack(fill="x");widgets.append(scale)
+    match_volume=tk.BooleanVar(value=True)
+    volume_btn=ttk.Checkbutton(frame,text="Согласовать громкость результата с исходником (до 3 дБ)",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
     status=tk.StringVar(value="Выберите файлы")
     consent=tk.BooleanVar(value=False)
     c=ttk.Checkbutton(frame,text="Я имею разрешение на использование голоса-образца",variable=consent);c.pack(anchor="w",pady=8);widgets.append(c)
@@ -92,7 +94,7 @@ def main():
         if busy:return
         if not consent.get() or not all(v.get() for v in vals.values()):status.set("Укажите все файлы и подтвердите разрешение");return
         args={k:v.get() for k,v in vals.items()}
-        amount=round(strength.get())/100
+        amount=round(strength.get())/100;level_match=match_volume.get()
         if Path(args["output"]).exists() and not messagebox.askyesno("Сохранить","Заменить существующий выходной файл?"):return
         busy=True;cancelled.clear()
         for w in widgets:w.configure(state="disabled")
@@ -105,7 +107,7 @@ def main():
                 if cached_path!=path or cached_model is None:
                     new_model=VoiceConverter(path)
                     cached_model=new_model;cached_path=path
-                stats=run(args["source"],args["reference"],args["output"],path,model=cached_model,cancel=cancelled.is_set,strength=amount)
+                stats=run(args["source"],args["reference"],args["output"],path,model=cached_model,cancel=cancelled.is_set,strength=amount,match_volume=level_match)
                 results.put((True,(stats,args["output"])))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()

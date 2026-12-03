@@ -29,7 +29,7 @@ def generate(models,source,output):
         write_wav(path,reference)
         reference=read_wav(path)
         ref_se=model.embed(spectrogram(reference))
-        z,stats=model.convert(x,reference,seed=0)
+        z,stats=model.convert(x,reference,seed=0,match_volume=True)
         if z.shape!=x.shape or not np.isfinite(z).all() or np.max(np.abs(z))>.981:
             raise AssertionError("Invalid voice output "+key)
         if np.sqrt(np.mean((z-x)**2))<.001:raise AssertionError("Unchanged audio "+key)

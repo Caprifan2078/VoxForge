@@ -20,6 +20,7 @@ jobs:
       - run: python -m pip install --disable-pip-version-check -r neural-voice/requirements.txt
       - run: python neural-voice/test_license.py
       - run: python neural-voice/test_audio.py
+      - run: python neural-voice/test_level.py
       - run: python -m py_compile neural-voice/studio.py neural-voice/install_models.py
       - uses: actions/cache@v4
         with:
