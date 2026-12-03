@@ -22,3 +22,5 @@ Audio route memory: the last successfully started microphone/output pair is stor
 In the full portable Windows package, the header mode button opens the other bundled application only when idle and then closes this window. Standalone packages require the sibling application; no microphone starts automatically.
 
 F1–F12 select the first twelve built-in processed voices while the LIVE Studio window has focus. Keys are shown in the catalog. No global hotkeys and no automatic microphone start; modal dialogs and incompatible active modes are guarded.
+
+20 LIVE presets: added original cave-dweller, ancient sage, space helmet and wizard effects. These are DSP character styles, not cloned actor voices. F1–F12 retain their previous mapping.
