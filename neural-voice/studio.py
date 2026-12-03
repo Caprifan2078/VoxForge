@@ -11,7 +11,7 @@ from voice_converter import run, VoiceConverter, read_wav
 from install_models import install
 from voice_gallery import available, gallery_root
 from record_audio import microphone_wav
-from streaming import live_session
+from streaming import live_session, STABLE, FAST
 
 def default_models():
     if getattr(sys,"frozen",False):
@@ -171,6 +171,7 @@ def main():
             output_id=simpledialog.askinteger("LIVE: выход","Номер наушников или кабеля:\n"+"\n".join(f"{i}: {n}" for i,n in outputs),parent=root)
             if output_id is None:return
             if input_id not in {i for i,n in inputs} or output_id not in {i for i,n in outputs}:raise ValueError("Неверное устройство")
+            profile=FAST if fast_live.get() else STABLE
             amount=round(strength.get())/100
             if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
             if not messagebox.askyesno("Безопасный выход","Подтвердите: выбран безопасный выход (наушники или виртуальный кабель), не динамики. Микрофон будет активен до остановки."):return
@@ -186,11 +187,13 @@ def main():
                 ref=read_wav(reference_path)
                 if cached_path!=path or cached_model is None:
                     cached_model=VoiceConverter(path);cached_path=path
-                stats=live_session(cached_model,ref,input_id,output_id,cancelled.is_set,strength=amount)
+                stats=live_session(cached_model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile)
                 results.put((True,("live",stats)))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
     b=ttk.Button(frame,text="Преобразовать голос",command=begin);b.pack(fill="x");widgets.append(b)
+    fast_live=tk.BooleanVar(value=False)
+    fast_cb=ttk.Checkbutton(frame,text="Ускоренный LIVE (600 мс шаг, эксперимент)",variable=fast_live);fast_cb.pack(anchor="w");widgets.append(fast_cb)
     live_btn=ttk.Button(frame,text="● Нейросетевой LIVE (эксперимент, с задержкой)",command=begin_live);live_btn.pack(fill="x",pady=4);widgets.append(live_btn)
     actions=ttk.Frame(frame);actions.pack(fill="x",pady=4)
     def request_cancel():

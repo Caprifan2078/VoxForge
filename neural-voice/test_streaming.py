@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP
+from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,STABLE,StreamConfig
 class StreamingTests(unittest.TestCase):
     def test_identity(self):
         x=np.sin(np.arange(HOP*4+OVERLAP)*.03).astype(np.float32)*.2
@@ -34,6 +34,23 @@ class StreamingTests(unittest.TestCase):
                     v=np.frombuffer(out,dtype="<i2");self.assertTrue(np.array_equal(v[::2],v[1::2]))
             self.assertFalse(b.exchange(inp,out,BLOCK));self.assertFalse(any(out))
             self.assertIn("underrun",b.error)
+    def test_context_profiles(self):
+        for c in (STABLE,FAST):
+            x=np.sin(np.arange(c.hop*10+c.overlap)*.03).astype(np.float32)*.2
+            padded=np.pad(x,(c.context,0))
+            s=Stitcher(lambda v,i:v.copy(),c)
+            wet=np.concatenate([s.push(padded[i*c.hop:i*c.hop+c.window]) for i in range(10)])
+            self.assertTrue(np.allclose(wet,x[:len(wet)],atol=1e-7))
+            for channels in (1,2):
+                b=AudioBuffers(channels,c)
+                for _ in range(2):b.publish(np.ones(c.hop,dtype=np.float32)*.1)
+                out=bytearray(BLOCK*channels*2)
+                for _ in range(2*c.device_hop//BLOCK):
+                    self.assertTrue(b.exchange(bytes(BLOCK*2),out,BLOCK));b.input.get_nowait()
+                    self.assertTrue(any(out))
+                self.assertFalse(b.exchange(bytes(BLOCK*2),out,BLOCK))
+        for args in ((500,100,0),(600,140,261),(600,700,0)):
+            with self.assertRaises(ValueError):StreamConfig(*args)
     def test_capture_bound(self):
         b=AudioBuffers(1);out=bytearray(BLOCK*2)
         for _ in range(150):self.assertTrue(b.exchange(bytes(BLOCK*2),out,BLOCK))
