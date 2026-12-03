@@ -18,7 +18,7 @@ RATE=22050
 HOP=256
 FFT=1024
 MAX_SECONDS=20
-MODELS={"ref_encoder.onnx":"2e8b8b34c880","converter.onnx":"17c254cb33ca"}
+MODELS={"ref_encoder.onnx":"2e8b8b34c880b6f5759b31e7a8ee4ac0a5eeeca2362ec5d1270c10793703ad02","converter.onnx":"17c254cb33ca437f192d80e3bdc9cfdde39620aeb995a472345352e393955b64"}
 
 def verify_model(path,prefix):
     path=Path(path)
@@ -27,7 +27,7 @@ def verify_model(path,prefix):
     with path.open("rb") as f:
         for chunk in iter(lambda:f.read(1024*1024),b""):digest.update(chunk)
     value=digest.hexdigest()
-    if not value.startswith(prefix):raise ValueError("Model checksum mismatch: "+path.name)
+    if value!=prefix:raise ValueError("Model checksum mismatch: "+path.name)
     return value
 
 def read_wav(path):
