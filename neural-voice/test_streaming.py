@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,RAPID,STABLE,StreamConfig,probe_profile,CaptureAssembler
+from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,RAPID,STABLE,StreamConfig,probe_profile,CaptureAssembler,auto_profile
 class StreamingTests(unittest.TestCase):
     def test_identity(self):
         x=np.sin(np.arange(HOP*4+OVERLAP)*.03).astype(np.float32)*.2
@@ -65,6 +65,16 @@ class StreamingTests(unittest.TestCase):
             values=iter([v for i in range(4) for v in (float(i),float(i)+elapsed)])
             result=probe_profile(lambda x,i:x,np.full(RAPID.window,.1,dtype=np.float32),RAPID,clock=lambda:next(values))
             self.assertEqual(result["eligible"],eligible)
+    def test_auto_profile(self):
+        for elapsed,stable,expected in ((.1,.9,RAPID),(.32,.9,RAPID),(.4,.9,FAST),(.48,.9,FAST),(.6,.7,STABLE)):
+            calls=[]
+            def measure(c):
+                calls.append(c);return {"max_seconds":elapsed if c==RAPID else stable}
+            self.assertEqual(auto_profile(measure),expected)
+            self.assertEqual(calls,[RAPID,STABLE] if expected==STABLE else [RAPID])
+        with self.assertRaises(RuntimeError):auto_profile(lambda _:{"max_seconds":.9})
+        with self.assertRaises(ValueError):auto_profile(lambda _:{"max_seconds":float("nan")})
+        with self.assertRaises(InterruptedError):auto_profile(lambda _:{"max_seconds":.1},lambda:True)
     def test_preflight_leading_silence(self):
         ref=np.concatenate((np.zeros(2*RATE,dtype=np.float32),np.full(FAST.window,.2,dtype=np.float32),np.zeros(RATE,dtype=np.float32)))
         calls=[]
