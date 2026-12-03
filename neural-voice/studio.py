@@ -56,6 +56,13 @@ def main(qa=None):
     field("models","Папка двух моделей ONNX","dir")
     vals["models"].set(str(default_models()))
     install_btn=ttk.Button(frame,text="Установить / проверить модели (≈34 МБ)",command=lambda:install_now());install_btn.pack(anchor="w",pady=4);widgets.append(install_btn)
+    cpu_row=ttk.Frame(frame);cpu_row.pack(fill="x",pady=4)
+    ttk.Label(cpu_row,text="Потоки CPU:").pack(side="left")
+    default_threads=min(4,os.cpu_count() or 1)
+    cpu_choice=ttk.Combobox(cpu_row,state="readonly",width=24,values=["По умолчанию"]+[str(n) for n in range(1,min(8,os.cpu_count() or 1)+1)])
+    cpu_choice.current(0);cpu_choice.pack(side="left",padx=6);widgets.append(cpu_choice)
+    def selected_threads():
+        return default_threads if cpu_choice.current()==0 else int(cpu_choice.get())
     field("source","Исходная речь (PCM16 WAV, 1–20 с)","open")
     rec_source=ttk.Button(frame,text="● Записать свой голос",command=lambda:record_now("source"));rec_source.pack(anchor="w");widgets.append(rec_source)
     field("reference","Образец собственного голоса или голоса с разрешением владельца","open")
@@ -101,7 +108,15 @@ def main(qa=None):
     vals["reference"].trace_add("write",lambda *_:consent.set(False))
     c=ttk.Checkbutton(frame,text="Я имею разрешение на использование голоса-образца",variable=consent);c.pack(anchor="w",pady=8);widgets.append(c)
     results=queue.Queue();busy=False
-    cached_path=None;cached_model=None;last_output=None
+    cached_key=None;cached_model=None;last_output=None
+    def get_model(path,threads):
+        nonlocal cached_key,cached_model
+        key=(Path(path).resolve(),threads)
+        if cached_key!=key or cached_model is None:
+            # Release the previous sessions before allocating a new thread pool.
+            cached_model=None;cached_key=None
+            cached_model=VoiceConverter(key[0],threads=threads);cached_key=key
+        return cached_model
     cancelled=threading.Event()
     live_progress=None
     def publish_progress(value):
@@ -162,10 +177,10 @@ def main(qa=None):
         listen.configure(state="disabled")
         status.set("Проверка моделей и лицензии…")
         def work():
-            nonlocal cached_path,cached_model
+            nonlocal cached_key,cached_model
             try:
                 install(Path(folder))
-                cached_path=None;cached_model=None
+                cached_key=None;cached_model=None
                 results.put((True,None))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
@@ -174,20 +189,17 @@ def main(qa=None):
         if busy:return
         if not consent.get() or not all(v.get() for v in vals.values()):status.set("Укажите все файлы и подтвердите разрешение");return
         args={k:v.get() for k,v in vals.items()}
-        amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get()
+        amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads()
         if Path(args["output"]).exists() and not messagebox.askyesno("Сохранить","Заменить существующий выходной файл?"):return
         busy=True;cancelled.clear();stop_audio()
         for w in widgets:w.configure(state="disabled")
         stop.configure(state="normal");listen.configure(state="disabled")
         status.set("Модель преобразует голос на CPU…")
         def work():
-            nonlocal cached_path,cached_model
             try:
                 path=Path(args["models"]).resolve()
-                if cached_path!=path or cached_model is None:
-                    new_model=VoiceConverter(path)
-                    cached_model=new_model;cached_path=path
-                stats=run(args["source"],args["reference"],args["output"],path,model=cached_model,cancel=cancelled.is_set,strength=amount,match_volume=level_match,trim_reference=trim)
+                model=get_model(path,threads)
+                stats=run(args["source"],args["reference"],args["output"],path,model=model,cancel=cancelled.is_set,strength=amount,match_volume=level_match,trim_reference=trim)
                 results.put((True,(stats,args["output"])))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
@@ -209,7 +221,7 @@ def main(qa=None):
             if output_id is None:return
             if input_id not in {i for i,n in inputs} or output_id not in {i for i,n in outputs}:raise ValueError("Неверное устройство")
             profile=FAST if fast_live.get() else STABLE
-            amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get()
+            amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads()
             if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
             if not messagebox.askyesno("Безопасный выход","Подтвердите: выбран безопасный выход (наушники или виртуальный кабель), не динамики. Микрофон будет активен до остановки."):return
             path=Path(vals["models"].get()).resolve();reference_path=vals["reference"].get()
@@ -220,13 +232,11 @@ def main(qa=None):
         live_progress=None
         status.set(f"LIVE: загрузка модели; быстрый режим проверяет CPU. Выход {live_gain*100:.0f}%.")
         def work():
-            nonlocal cached_path,cached_model
             try:
                 ref=read_wav(reference_path)
                 if trim:ref,_=trim_reference_edges(ref)
-                if cached_path!=path or cached_model is None:
-                    cached_model=VoiceConverter(path);cached_path=path
-                stats=live_session(cached_model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match,progress=publish_progress)
+                model=get_model(path,threads)
+                stats=live_session(model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match,progress=publish_progress)
                 results.put((True,("live",stats)))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
@@ -260,7 +270,7 @@ def main(qa=None):
     ttk.Button(actions,text="Стоп звука",command=stop_audio).pack(side="left")
     status_label=ttk.Label(footer,textvariable=status,wraplength=480);status_label.grid(row=0,column=0,sticky="ew")
     footer.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-220)))
-    qa_code=1;qa_layout=[]
+    qa_code=1;qa_layout=[];qa_threads=None
     def check_footer():
         # All dimensions use Tk client coordinates, not decorated screen origins.
         # Windows can report a different root origin for a decorated toplevel.
@@ -281,7 +291,7 @@ def main(qa=None):
         if qa is None:return
         report={"status":"FAIL" if error else "PASS","error":str(error) if error else None,
                 "gallery_count":len(voices),"window_size":[root.winfo_width(),root.winfo_height()],
-                "strength":strength.get(),"output":str(last_output) if last_output else None,"layout":qa_layout}
+                "strength":strength.get(),"output":str(last_output) if last_output else None,"layout":qa_layout,"cpu_threads":qa_threads}
         Path(qa.report).write_text(json.dumps(report,ensure_ascii=False),encoding="utf-8")
         qa_code=1 if error else 0
         root.destroy()
@@ -323,12 +333,14 @@ def main(qa=None):
             strength_buttons[0].invoke()
             for k in ("models","source","reference","output"):vals[k].set(str(getattr(qa,k)))
             if Path(qa.output).exists():raise AssertionError("QA needs a fresh output")
+            cpu_choice.current(1)
+            if selected_threads()!=1:raise AssertionError("CPU choice did not change")
             consent.set(True);convert_btn.invoke()
             if not busy or str(stop.cget("state"))!="normal":raise AssertionError("Conversion did not start")
             check_footer()
         except Exception as e:qa_finish(e)
     def poll():
-        nonlocal busy,last_output,live_progress
+        nonlocal busy,last_output,live_progress,qa_threads
         try:ok,data=results.get_nowait()
         except queue.Empty:
             if busy and live_progress and not cancelled.is_set():
@@ -341,7 +353,7 @@ def main(qa=None):
         else:
             busy=False;live_progress=None
             for w in widgets:w.configure(state="normal")
-            voice_choice.configure(state="readonly")
+            voice_choice.configure(state="readonly");cpu_choice.configure(state="readonly")
             stop.configure(state="disabled")
             if ok and data is None:status.set("Модели проверены. Выберите исходник и образец.")
             elif ok and len(data)==2 and data[0]=="quality":
@@ -355,7 +367,7 @@ def main(qa=None):
                 _,kind,path=data;vals[kind].set(path);status.set("Запись сохранена: "+Path(path).name)
             elif ok:
                 stats,path=data;last_output=Path(path).resolve()
-                msg=f"Готово: {stats['seconds']:.2f} с аудио; вычисления {stats['inference_seconds']:.2f} с"
+                msg=f"Готово: {stats['seconds']:.2f} с аудио; вычисления {stats['inference_seconds']:.2f} с; CPU {stats['cpu_threads']} пот."
                 if "reference_trim" in stats:msg+=f"; убрано тишины {stats['reference_trim']['removed_seconds']:.2f} с"
                 status.set(msg)
             else:status.set("Ошибка: "+str(data))
@@ -366,6 +378,8 @@ def main(qa=None):
                     if last_output is None or not last_output.is_file():raise AssertionError("No converted WAV")
                     if read_wav(last_output).shape!=read_wav(qa.source).shape:raise AssertionError("Output duration mismatch")
                     if str(listen.cget("state"))!="normal" or str(stop.cget("state"))!="disabled":raise AssertionError("Post-render controls wrong")
+                    qa_threads=stats["cpu_threads"]
+                    if qa_threads!=1 or str(cpu_choice.cget("state"))!="readonly":raise AssertionError("CPU setting not applied")
                     check_footer();qa_finish()
                 except Exception as e:qa_finish(e)
                 return
