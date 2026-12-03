@@ -21,6 +21,7 @@ jobs:
       - run: python neural-voice/test_license.py
       - run: python neural-voice/test_audio.py
       - run: python neural-voice/test_level.py
+      - run: python neural-voice/test_record.py
       - run: python -m py_compile neural-voice/studio.py neural-voice/install_models.py
       - uses: actions/cache@v4
         with:
@@ -39,6 +40,7 @@ jobs:
           python neural-voice/generate_gallery.py --models model-cache --source neural-results/source.wav --output voice-gallery | tee neural-results/gallery-test.txt
           grep -q "GALLERY PASS" neural-results/gallery-test.txt
           cp voice-gallery/gallery-report.json neural-results/
+          python neural-voice/benchmark_blocks.py --models model-cache --source neural-results/source.wav --reference neural-results/reference.wav --report neural-results/block-benchmark.json
       - uses: actions/upload-artifact@v4
         with:
           name: VoxForge-OpenVoice-Audio-QA
@@ -80,7 +82,7 @@ jobs:
       - name: Build and verify actual packaged neural conversion
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onedir --windowed --name VoxForge-Neural --collect-all onnxruntime neural-voice/studio.py
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name VoxForge-Neural --collect-all onnxruntime --collect-all sounddevice --collect-all _sounddevice_data neural-voice/studio.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item model-cache dist/VoxForge-Neural/models -Recurse
           Copy-Item voice-gallery dist/VoxForge-Neural/voice-gallery -Recurse

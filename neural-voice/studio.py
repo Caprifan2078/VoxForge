@@ -1,6 +1,6 @@
 """Small local GUI for the experimental OpenVoice voice converter."""
 import tkinter as tk
-from tkinter import ttk,filedialog,messagebox
+from tkinter import ttk,filedialog,messagebox,simpledialog
 from pathlib import Path
 import threading
 import queue
@@ -10,6 +10,7 @@ import sys
 from voice_converter import run, VoiceConverter
 from install_models import install
 from voice_gallery import available, gallery_root
+from record_audio import microphone_wav
 
 def default_models():
     if getattr(sys,"frozen",False):
@@ -19,7 +20,7 @@ def default_models():
     return Path(os.environ.get("LOCALAPPDATA",Path.home()/".local"/"share"))/"VoxForge"/"OpenVoice"
 
 def main():
-    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("820x820");root.minsize(660,720)
+    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("860x890");root.minsize(660,780)
     frame=ttk.Frame(root,padding=20);frame.pack(fill="both",expand=True)
     ttk.Label(frame,text="NEURAL VOICE STUDIO",font=("Segoe UI",22,"bold")).pack(anchor="w")
     ttk.Label(frame,text="OpenVoice V2 ONNX • локальное изменение тембра • эксперимент").pack(anchor="w")
@@ -39,7 +40,9 @@ def main():
     vals["models"].set(str(default_models()))
     install_btn=ttk.Button(frame,text="Установить / проверить модели (≈34 МБ)",command=lambda:install_now());install_btn.pack(anchor="w",pady=4);widgets.append(install_btn)
     field("source","Исходная речь (PCM16 WAV, 1–20 с)","open")
+    rec_source=ttk.Button(frame,text="● Записать свой голос",command=lambda:record_now("source"));rec_source.pack(anchor="w");widgets.append(rec_source)
     field("reference","Образец собственного голоса или голоса с разрешением владельца","open")
+    rec_ref=ttk.Button(frame,text="● Записать эталон",command=lambda:record_now("reference"));rec_ref.pack(anchor="w");widgets.append(rec_ref)
     voices=available(gallery_root())
     gallery=ttk.LabelFrame(frame,text="Галерея синтетических голосов • эксперимент",padding=7);gallery.pack(fill="x",pady=6)
     row=ttk.Frame(gallery);row.pack(fill="x")
@@ -71,6 +74,37 @@ def main():
     results=queue.Queue();busy=False
     cached_path=None;cached_model=None;last_output=None
     cancelled=threading.Event()
+    def record_now(kind):
+        nonlocal busy
+        if busy:return
+        if kind=="reference" and not consent.get():
+            status.set("Подтвердите разрешение владельца голоса");return
+        if not messagebox.askyesno("Микрофон","Записать звук с выбранного микрофона в локальный WAV? Запись начнётся после выбора файла."):
+            return
+        try:
+            import sounddevice as sd
+            devices=[(i,d["name"]) for i,d in enumerate(sd.query_devices()) if d["max_input_channels"]>0]
+            if not devices:raise RuntimeError("Микрофоны не найдены")
+            listing="\n".join(f"{i}: {n}" for i,n in devices)
+            device=simpledialog.askinteger("Микрофон","Введите номер устройства:\n"+listing,parent=root)
+            if device is None:return
+            if device not in {i for i,n in devices}:raise ValueError("Неверное устройство")
+            seconds=simpledialog.askinteger("Длительность","Секунд записи (1–20)",initialvalue=8,minvalue=1,maxvalue=20,parent=root)
+            if seconds is None:return
+            dest=filedialog.asksaveasfilename(defaultextension=".wav",filetypes=[("WAV","*.wav")])
+            if not dest:return
+            if Path(dest).exists():raise ValueError("Выберите новое имя, существующая запись не заменяется")
+        except Exception as e:status.set(str(e));return
+        busy=True;cancelled.clear();stop_audio()
+        for w in widgets:w.configure(state="disabled")
+        listen.configure(state="disabled");stop.configure(state="normal")
+        status.set(f"● Запись {seconds} с…")
+        def work():
+            try:
+                microphone_wav(dest,seconds,device,cancelled.is_set)
+                results.put((True,("record",kind,dest)))
+            except Exception as e:results.put((False,str(e)))
+        threading.Thread(target=work,daemon=False).start()
     def install_now():
         nonlocal busy
         if busy:return
@@ -114,7 +148,7 @@ def main():
     b=ttk.Button(frame,text="Преобразовать голос",command=begin);b.pack(fill="x");widgets.append(b)
     actions=ttk.Frame(frame);actions.pack(fill="x",pady=4)
     def request_cancel():
-        cancelled.set();status.set("Отмена запрошена; текущий вызов ONNX должен завершиться")
+        cancelled.set();status.set("Отмена запрошена; завершается текущий блок записи или вызов ONNX")
     stop=ttk.Button(actions,text="Отменить обработку",command=request_cancel,state="disabled");stop.pack(side="left")
     def play_file(path):
         if not path:return
@@ -143,6 +177,8 @@ def main():
             voice_choice.configure(state="readonly")
             stop.configure(state="disabled")
             if ok and data is None:status.set("Модели проверены. Выберите исходник и образец.")
+            elif ok and len(data)==3 and data[0]=="record":
+                _,kind,path=data;vals[kind].set(path);status.set("Запись сохранена: "+Path(path).name)
             elif ok:
                 stats,path=data;last_output=Path(path).resolve()
                 status.set(f"Готово: {stats['seconds']:.2f} с аудио; вычисления {stats['inference_seconds']:.2f} с")
