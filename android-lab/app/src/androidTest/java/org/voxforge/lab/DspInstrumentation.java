@@ -77,6 +77,29 @@ public final class DspInstrumentation extends Instrumentation {
                 req(d.readInt()==0x52494646,"RIFF signature");d.skipBytes(40);
                 for(int i=0;i<count;i++)req(StudioWav.readSample(d)==(short)(i%20000-10000),"PCM exact");
             }
+            byte[] model;
+            try(InputStream source=getTargetContext().getAssets().open("models/silero_vad.onnx")){model=NeuralSpeech.readModel(source);}
+            int nSpeech;
+            try(InputStream source=getTargetContext().getAssets().open("voices/original.wav")){nSpeech=WavImport.convert(source,raw,()->false);}
+            short[] padded=new short[nSpeech+96000];
+            try(DataInputStream d=new DataInputStream(new BufferedInputStream(new FileInputStream(raw)))){
+                for(int i=0;i<nSpeech;i++)padded[48000+i]=StudioWav.readSample(d);
+            }
+            try(NeuralSpeech engine=new NeuralSpeech(model)){
+                long started=System.nanoTime();float[] probabilities=engine.analyze(padded,()->false);
+                float max=0,quiet=0;
+                for(int i=0;i<probabilities.length;i++){max=Math.max(max,probabilities[i]);if(i<15)quiet=Math.max(quiet,probabilities[i]);}
+                req(max>.5f&&quiet<.35f,"neural speech/silence discrimination: "+max+"/"+quiet);
+                float[] repeated=engine.analyze(padded,()->false);
+                req(Arrays.equals(probabilities,repeated),"neural state reset");
+                result.putString("neural","Silero real inference: speech "+max+", silence "+quiet+", two passes ms "+(System.nanoTime()-started)/1000000);
+                try{engine.analyze(padded,()->true);throw new AssertionError("neural cancellation");}catch(InterruptedIOException expected){}
+                Arrays.fill(padded,0,48000,(short)1000);
+                NeuralSpeech.suppressPauses(padded,probabilities,()->false);
+                req(Math.abs(padded[10000])<=130,"pause attenuation");
+            }
+            NeuralSpeech.render(model,raw,wav,nSpeech,()->false);
+            req(wav.length()==44L+nSpeech*2,"neural render duration");
             result.putString("stream","\nVOXLAB_ANDROID_JNI_PASS: 2700 frames; ten modes; all previews decoded; aligned WAV export\n");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable e){

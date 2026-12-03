@@ -142,7 +142,7 @@ public final class MainActivity extends Activity {
         Button licenses=new Button(this);licenses.setText("Лицензии библиотек");library.addView(licenses);
         licenses.setOnClickListener(v->{
             StringBuilder b=new StringBuilder();
-            for(String name:new String[]{"RNNoise.txt","Signalsmith-Stretch.txt","Signalsmith-Linear.txt","Oboe.txt"}){
+            for(String name:new String[]{"RNNoise.txt","Signalsmith-Stretch.txt","Signalsmith-Linear.txt","Oboe.txt","Silero-VAD.txt","ONNX-Runtime.txt"}){
                 try(java.io.InputStream in=getAssets().open("licenses/"+name)){
                     java.io.ByteArrayOutputStream data=new java.io.ByteArrayOutputStream();
                     byte[] buf=new byte[4096];int count;while((count=in.read(buf))!=-1)data.write(buf,0,count);

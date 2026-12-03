@@ -24,3 +24,13 @@ cp vendor/oboe/LICENSE app/src/main/assets/licenses/Oboe.txt
 cp vendor/rnnoise/COPYING app/src/main/assets/licenses/RNNoise.txt
 cp vendor/stretch/LICENSE.txt app/src/main/assets/licenses/Signalsmith-Stretch.txt
 cp vendor/linear/LICENSE.txt app/src/main/assets/licenses/Signalsmith-Linear.txt
+
+# Silero VAD is bundled, not downloaded by the installed app. Refuse mismatched weights.
+mkdir -p app/src/main/assets/models
+model=app/src/main/assets/models/silero_vad.onnx
+curl --fail --location --retry 3 --max-time 120 -o "$model.tmp" https://raw.githubusercontent.com/snakers4/silero-vad/v6.2/src/silero_vad/data/silero_vad.onnx
+echo "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3  $model.tmp" | sha256sum -c -
+mv "$model.tmp" "$model"
+curl --fail --location --retry 3 --max-time 60 -o app/src/main/assets/licenses/Silero-VAD.txt https://raw.githubusercontent.com/snakers4/silero-vad/v6.2/LICENSE
+curl --fail --location --retry 3 --max-time 60 -o app/src/main/assets/licenses/ONNX-Runtime.txt https://raw.githubusercontent.com/microsoft/onnxruntime/v1.27.0/LICENSE
+curl --fail --location --retry 3 --max-time 60 -o app/src/main/assets/licenses/ONNX-Runtime-ThirdPartyNotices.txt https://raw.githubusercontent.com/microsoft/onnxruntime/v1.27.0/ThirdPartyNotices.txt

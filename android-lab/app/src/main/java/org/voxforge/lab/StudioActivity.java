@@ -18,7 +18,7 @@ public final class StudioActivity extends Activity {
     private MediaPlayer player;
     private boolean visible;
     private TextView status;
-    private Button record,stop,render,playDry,playWet,export,erase,importWav,tryDemo;
+    private Button record,stop,render,neural,playDry,playWet,export,erase,importWav,tryDemo;
     private TextView resultInfo;
     private String renderedVoice="";
     private Spinner mode, voice;
@@ -66,6 +66,8 @@ public final class StudioActivity extends Activity {
         });
         voice.setSelection(VoiceCatalog.valid(getIntent().getIntExtra("voice",0)));
         render=button(root,"Обработать запись",this::render);
+        neural=button(root,"ИИ: приглушить шум в паузах",this::neuralRender);
+        root.addView(label("Эксперимент: Silero VAD, локальная модель. Не меняет личность голоса; оригинал сохраняется.",13));
         resultInfo=label("Результат ещё не создан",14);root.addView(resultInfo);
         playDry=button(root,"▶ Оригинал",()->play(original));
         playWet=button(root,"▶ Результат",()->play(processed));
@@ -81,7 +83,7 @@ public final class StudioActivity extends Activity {
     private void refresh(){
         if(dead||record==null)return;
         boolean idle=worker==null&&player==null, has=samples>0&&original.isFile(),wet=processed.isFile();
-        record.setEnabled(idle);importWav.setEnabled(idle);tryDemo.setEnabled(idle);stop.setEnabled(!idle);render.setEnabled(idle&&has);
+        record.setEnabled(idle);importWav.setEnabled(idle);tryDemo.setEnabled(idle);stop.setEnabled(!idle);render.setEnabled(idle&&has);neural.setEnabled(idle&&has);
         playDry.setEnabled(idle&&has);playWet.setEnabled(idle&&wet);export.setEnabled(idle&&wet);erase.setEnabled(idle&&has);
         voice.setEnabled(idle);mode.setEnabled(idle);pitch.setEnabled(idle);formant.setEnabled(idle);mix.setEnabled(idle);
         if(resultInfo!=null)resultInfo.setText(wet?"Сохранённый результат: "+renderedVoice:"Результат ещё не создан");
@@ -163,6 +165,23 @@ public final class StudioActivity extends Activity {
             finally{if(h!=0)MainActivity.destroy(h);}
             final boolean ok=message.startsWith("Готово:");finishWorker(message,()->{if(ok)renderedVoice=chosen;});
         },"VoxStudioRender");refresh();worker.start();
+    }
+    private void neuralRender(){
+        if(worker!=null||samples<=0||player!=null||!visible)return;
+        final int count=samples;cancel=false;status.setText("ИИ анализирует речь…");
+        worker=new Thread(()->{
+            File tmp=new File(directory,"neural.tmp");String message;
+            try{
+                byte[] model;
+                try(InputStream in=getAssets().open("models/silero_vad.onnx")){model=NeuralSpeech.readModel(in);}
+                NeuralSpeech.render(model,raw,tmp,count,()->cancel||dead);
+                if(cancel||dead)throw new InterruptedIOException("Отменено");
+                java.nio.file.Files.move(tmp.toPath(),processed.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                message="Готово: ИИ приглушил паузы";
+            }catch(Exception|LinkageError e){tmp.delete();message="ИИ недоступен: "+e.getMessage();}
+            final boolean ok=message.startsWith("Готово:");
+            finishWorker(message,()->{if(ok)renderedVoice="Silero VAD • приглушение пауз";});
+        },"VoxStudioNeural");refresh();worker.start();
     }
     private void play(File file){
         if(worker!=null||player!=null||!file.isFile()||!visible)return;
