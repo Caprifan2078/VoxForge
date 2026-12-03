@@ -34,6 +34,22 @@ class DesktopDSP(unittest.TestCase):
                     self.assertLessEqual(max(abs(v) for v in a),16384)
                     energy+=sum(v*v for v in a)
                 self.assertGreater(energy,0)
+    def test_same_engine_voice_changes(self):
+        # Actual native engine, continuous samples and no device open/close.
+        with Engine(LIB,5) as engine:
+            effects=[(-5,-3,.75,0,.4),(4,2,.7,0,.4),(9,5,.5,0,.4),(-2,-1,.6,1,.4)]
+            energies=[0]*len(effects)
+            out=bytearray(FRAME*4)
+            for block in range(400):
+                i=(block//50)%len(effects)
+                source=array.array("h",[int(10000*math.sin(2*math.pi*220*(block*FRAME+k)/48000)) for k in range(FRAME)]).tobytes()
+                engine.process(source,out,2,*effects[i])
+                samples=array.array("h",out)
+                self.assertEqual(samples[::2],samples[1::2])
+                self.assertLessEqual(max(abs(v) for v in samples),16384)
+                energies[i]+=sum(v*v for v in samples)
+            self.assertTrue(all(v>0 for v in energies))
+            self.assertGreater(len(set(energies)),1)
     def test_close(self):
         engine=Engine(LIB,0);engine.close();engine.close()
         with self.assertRaises(RuntimeError):engine.process(bytes(960),bytearray(960),1)
