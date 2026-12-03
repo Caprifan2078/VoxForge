@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
-from features import Soundboard, load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output
+from features import Soundboard, load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
@@ -91,7 +91,7 @@ class App:
         root.option_add("*TCombobox*Listbox.background","#202b3b")
         root.option_add("*TCombobox*Listbox.foreground","#e5edf8")
         root.geometry("940x650");root.minsize(820,610)
-        self.device_rows=[]
+        self.device_rows=[];self.active_voice=None
         self.custom=[];self.clip=None
         try:self.custom=[] if qa else load_presets(preset_path())
         except Exception as e:messagebox.showwarning("Пресеты","Не удалось прочитать свои пресеты: "+str(e))
@@ -117,7 +117,7 @@ class App:
         scroll=ttk.Scrollbar(list_row,orient="vertical",command=self.preset.yview)
         self.preset.configure(yscrollcommand=scroll.set);scroll.pack(side="right",fill="y");self.preset.pack(side="left",fill="both",expand=True)
         self.voice_name=tk.StringVar()
-        self.preset.bind("<<ListboxSelect>>",lambda _:self.show_voice())
+        self.preset.bind("<<ListboxSelect>>",lambda _:self.change_voice())
         ttk.Label(left,textvariable=self.voice_name,style="Muted.TLabel",wraplength=205).pack(anchor="w",pady=(9,5))
         self.add_preset=ttk.Button(left,text="+ Свой эффект",command=self.create_preset);self.add_preset.pack(fill="x",pady=2)
         self.remove_preset=ttk.Button(left,text="Удалить свой",command=self.delete_preset);self.remove_preset.pack(fill="x",pady=2)
@@ -168,6 +168,20 @@ class App:
         index=self.selected_index()
         p=self.presets[index]
         self.voice_name.set(p[0]+"\n"+("Собственный DSP-эффект" if index>=len(PRESETS) else "Встроенный голосовой эффект"))
+    def change_voice(self):
+        if not self.preset.curselection():return
+        index=self.selected_index()
+        if self.live is not None:
+            current=self.active_voice
+            if current is None:return
+            if not live_voice_choice(self.presets[current],self.presets[index]):
+                self.preset.selection_clear(0,"end");self.preset.selection_set(current)
+                self.preset.see(current);self.show_voice()
+                self.status.set("Для этого голоса остановите микрофон: требуется другой DSP-режим.")
+                return
+            self.live.settings=self.settings()
+            self.active_voice=index
+        self.show_voice()
     def update_catalog(self,index):
         self.preset.delete(0,"end")
         for p in self.presets:self.preset.insert("end","  "+p[0])
@@ -235,7 +249,9 @@ class App:
         return pitch,formants,mix,effect,self.gain.get()/100
     def set_gain(self,_=None):
         self.gain_label.set(f"Общая громкость · {self.gain.get():.0f}%")
-        if self.live:self.live.settings=self.settings()
+        if self.live and self.active_voice is not None:
+            _,_,pitch,formants,mix,effect=self.presets[self.active_voice]
+            self.live.settings=(pitch,formants,mix,effect,self.gain.get()/100)
     def start(self):
         if self.live:return
         try:
@@ -253,11 +269,13 @@ class App:
             except sd.PortAudioError:
                 channels=2;sd.check_output_settings(device=o,channels=2,dtype="int16",samplerate=RATE)
             self.live=Live(self.lib,i,o,channels,self.settings(),self.presets[self.selected_index()][1])
-            for w in (self.input,self.output,self.preset,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset):w.configure(state="disabled")
+            self.active_voice=self.selected_index()
+            for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset):w.configure(state="disabled")
             self.stop_btn.configure(state="normal");self.mic_state.set("Микрофон включён");self.status.set("Микрофон активен")
         except Exception as e: self.status.set("Не удалось запустить: "+str(e))
     def stop(self):
         live,self.live=self.live,None
+        self.active_voice=None
         if live:
             try:live.close()
             except Exception as e:self.status.set("Ошибка остановки: "+str(e))
@@ -305,6 +323,14 @@ def main():
                 if app.mic_state.get()!="Микрофон выключен" or app.live is not None:raise AssertionError("Mic not off")
             app.preset.selection_clear(0,"end");app.preset.selection_set(3);app.show_voice()
             if app.selected_index()!=3 or PRESETS[3][0] not in app.voice_name.get():raise AssertionError("Voice selection failed")
+            from types import SimpleNamespace
+            app.active_voice=3;app.live=SimpleNamespace(settings=app.settings())
+            app.preset.selection_clear(0,"end");app.preset.selection_set(5);app.change_voice()
+            if app.active_voice!=5 or app.live.settings!=app.settings():raise AssertionError("Live compatible voice switch failed")
+            before=app.live.settings
+            app.preset.selection_clear(0,"end");app.preset.selection_set(0);app.change_voice()
+            if app.active_voice!=5 or app.selected_index()!=5 or app.live.settings!=before:raise AssertionError("Unsafe mode switch not rejected")
+            app.live=None;app.active_voice=None
             app.gain.set(0);app.set_gain()
             if "0%" not in app.gain_label.get():raise AssertionError("Master gain UI failed")
             root.destroy()

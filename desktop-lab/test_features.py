@@ -72,6 +72,12 @@ class FeatureTests(unittest.TestCase):
         self.assertIsNone(discord_output(rows+[(5,"CABLE Output",0,"WASAPI",2,0)],0))
         for _ in range(1000):
             self.assertEqual(discord_output(rows,0),(1,"CABLE Output"))
+    def test_live_voice_choice(self):
+        a=("Bass",5,-5,-3,.75,0);b=("Robot",5,-2,-1,.6,1)
+        self.assertTrue(live_voice_choice(a,b))
+        self.assertFalse(live_voice_choice(a,("Dry",0,0,0,0,0)))
+        self.assertFalse(live_voice_choice(a,("Clean",1,0,0,1,0)))
+        for _ in range(1000):self.assertTrue(live_voice_choice(b,a))
     def test_stress(self):
         b=Soundboard();clip=array.array("h",[-30000]*480).tobytes()
         for i in range(2000):

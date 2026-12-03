@@ -120,3 +120,8 @@ def discord_output(rows,input_id):
         peers=[x for x in rows if x[2]==row[2] and x[4]>0 and x[0]!=row[0] and endpoint(x[1])==(match[0],"output")]
         if len(peers)==1:pairs.append((row[0],peers[0][1]))
     return pairs[0] if len(pairs)==1 else None
+
+
+def live_voice_choice(current,target):
+    """The active native engine mode is fixed. Other parameters may change at block boundaries."""
+    return validate_preset(current)[1]==validate_preset(target)[1]
