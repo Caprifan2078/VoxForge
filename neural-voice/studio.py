@@ -9,6 +9,7 @@ import os
 import sys
 from voice_converter import run, VoiceConverter
 from install_models import install
+from voice_gallery import available, gallery_root
 
 def default_models():
     if getattr(sys,"frozen",False):
@@ -18,7 +19,7 @@ def default_models():
     return Path(os.environ.get("LOCALAPPDATA",Path.home()/".local"/"share"))/"VoxForge"/"OpenVoice"
 
 def main():
-    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("800x720");root.minsize(660,650)
+    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("820x780");root.minsize(660,700)
     frame=ttk.Frame(root,padding=20);frame.pack(fill="both",expand=True)
     ttk.Label(frame,text="NEURAL VOICE STUDIO",font=("Segoe UI",22,"bold")).pack(anchor="w")
     ttk.Label(frame,text="OpenVoice V2 ONNX • локальное изменение тембра • эксперимент").pack(anchor="w")
@@ -39,6 +40,23 @@ def main():
     install_btn=ttk.Button(frame,text="Установить / проверить модели (≈34 МБ)",command=lambda:install_now());install_btn.pack(anchor="w",pady=4);widgets.append(install_btn)
     field("source","Исходная речь (PCM16 WAV, 1–20 с)","open")
     field("reference","Образец собственного голоса или голоса с разрешением владельца","open")
+    voices=available(gallery_root())
+    gallery=ttk.LabelFrame(frame,text="Галерея синтетических голосов • эксперимент",padding=7);gallery.pack(fill="x",pady=6)
+    row=ttk.Frame(gallery);row.pack(fill="x")
+    voice_choice=ttk.Combobox(row,state="readonly",values=[v[1] for v in voices]);voice_choice.pack(side="left",fill="x",expand=True)
+    widgets.append(voice_choice)
+    def use_voice():
+        index=voice_choice.current()
+        if 0<=index<len(voices):
+            vals["reference"].set(str(voices[index][2]))
+            status.set("Выбран синтетический образец: "+voices[index][1])
+    def preview_voice():
+        index=voice_choice.current()
+        if 0<=index<len(voices):play_file(voices[index][3])
+    use_btn=ttk.Button(row,text="Выбрать",command=use_voice);use_btn.pack(side="left");widgets.append(use_btn)
+    preview_btn=ttk.Button(row,text="▶ Пример",command=preview_voice);preview_btn.pack(side="left");widgets.append(preview_btn)
+    if voices:voice_choice.current(0)
+    else:ttk.Label(gallery,text="Галерея не установлена. Можно выбрать собственный WAV.").pack(anchor="w")
     field("output","Новый WAV-файл","save")
     strength=tk.DoubleVar(value=100)
     strength_label=tk.StringVar(value="Сила изменения тембра: 100%")
@@ -120,6 +138,7 @@ def main():
         else:
             busy=False
             for w in widgets:w.configure(state="normal")
+            voice_choice.configure(state="readonly")
             stop.configure(state="disabled")
             if ok and data is None:status.set("Модели проверены. Выберите исходник и образец.")
             elif ok:
