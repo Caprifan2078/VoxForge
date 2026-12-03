@@ -100,11 +100,11 @@ public final class StudioActivity extends Activity {
     }
     private void beginRecord(){
         if(worker!=null||player!=null||!visible)return;
-        clear();recording=true;cancel=false;status.setText("Запись…");
+        recording=true;cancel=false;status.setText("Запись…");
         worker=new Thread(this::capture,"VoxStudioCapture");refresh();worker.start();
     }
     private void capture(){
-        AudioRecord rec=null;int nTotal=0;String result;
+        AudioRecord rec=null;StudioWav.Take take=null;int nTotal=0;String result;
         try{
             int min=AudioRecord.getMinBufferSize(StudioWav.RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             if(min<=0)throw new IOException("48 кГц недоступно");
@@ -115,9 +115,10 @@ public final class StudioActivity extends Activity {
             if(rec.getState()!=AudioRecord.STATE_INITIALIZED)throw new IOException("Микрофон недоступен");
             if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)throw new SecurityException();
             if(!recording)throw new InterruptedIOException("Отменено");
+            take=new StudioWav.Take(directory);
             rec.startRecording();
             short[] block=new short[StudioWav.FRAME];long last=System.nanoTime();int reported=0;
-            try(DataOutputStream out=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(raw)))){
+            try(DataOutputStream out=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(take.raw)))){
                 while(recording&&nTotal<StudioWav.LIMIT){
                     int n=rec.read(block,0,Math.min(block.length,StudioWav.LIMIT-nTotal),AudioRecord.READ_NON_BLOCKING);
                     if(n<0)throw new IOException("Ошибка микрофона: "+n);
@@ -127,11 +128,16 @@ public final class StudioActivity extends Activity {
                 }
             }
             if(nTotal==0)throw new IOException("Пустая запись");
-            StudioWav.finishRaw(raw,original,nTotal);
+            take.finish(nTotal);
+            take.retain();
             result=String.format(java.util.Locale.ROOT,"Записано %.2f с",nTotal/(float)StudioWav.RATE);
-        }catch(Exception e){nTotal=0;raw.delete();original.delete();result="Запись не сохранена: "+e.getMessage();}
-        finally{recording=false;if(rec!=null){try{rec.stop();}catch(RuntimeException ignored){}try{rec.release();}catch(RuntimeException ignored){}}}
-        final int count=nTotal;finishWorker(result,()->samples=count);
+        }catch(Exception e){nTotal=0;result="Запись не сохранена: "+e.getMessage();}
+        finally{if(take!=null)take.close();recording=false;if(rec!=null){try{rec.stop();}catch(RuntimeException ignored){}try{rec.release();}catch(RuntimeException ignored){}}}
+        final int count=nTotal;final StudioWav.Take ready=take;
+        finishWorker(result,()->{if(count>0)adoptTake(ready,count);});
+    }
+    private void adoptTake(StudioWav.Take take,int count){
+        clear();raw=take.raw;original=take.wav;samples=count;
     }
     private void finishWorker(String message,Runnable update){
         runOnUiThread(()->{worker=null;if(dead){cleanup();return;}status.setText(message);update.run();refresh();});
@@ -182,26 +188,21 @@ public final class StudioActivity extends Activity {
         if(worker!=null||player!=null)return;
         cancel=false;status.setText("Импорт аудио…");
         worker=new Thread(()->{
-            File newRaw=null,newWav=null;String msg;
-            try{
-                newRaw=File.createTempFile("import-",".pcm",directory);
-                newWav=File.createTempFile("import-",".wav",directory);
+            try(StudioWav.Take take=new StudioWav.Take(directory)){
                 int n;
                 try(InputStream in=source.open()){
                     if(in==null)throw new IOException("Файл недоступен");
-                    n=AudioImport.convert(in,newRaw,()->cancel||dead);
+                    n=AudioImport.convert(in,take.raw,()->cancel||dead);
                 }
-                StudioWav.finishRaw(newRaw,newWav,n);
+                take.finish(n);
                 if(cancel||dead)throw new InterruptedIOException("Импорт отменён");
-                final File a=newRaw,b=newWav;
+                take.retain();
                 finishWorker(String.format(java.util.Locale.ROOT,"Импортировано %.2f с",n/48000f),()->{
-                    clear();raw=a;original=b;samples=n;
+                    if(cancel){take.raw.delete();take.wav.delete();status.setText("Импорт отменён");return;}
+                    adoptTake(take,n);
                     if(autoRender&&visible)render();
                 });
-                return;
-            }catch(Exception e){msg="Импорт не завершён: "+e.getMessage();}
-            if(newRaw!=null)newRaw.delete();if(newWav!=null)newWav.delete();
-            finishWorker(msg,()->{});
+            }catch(Exception e){finishWorker("Импорт не завершён: "+e.getMessage(),()->{});}
         },"VoxStudioImport");refresh();worker.start();
     }
     private void requestExport(){

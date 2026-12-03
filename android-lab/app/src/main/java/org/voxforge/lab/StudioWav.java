@@ -5,6 +5,24 @@ final class StudioWav {
     static final int RATE=48000, FRAME=480, LIMIT=RATE*30;
     interface Dsp { void process(short[] input,short[] output) throws IOException; }
     interface Cancel { boolean cancelled(); }
+    /** Stage a recording independently of the currently displayed take. */
+    static final class Take implements AutoCloseable {
+        final File raw,wav;
+        private boolean retained,finished;
+        Take(File directory)throws IOException{
+            raw=File.createTempFile("take-",".pcm",directory);
+            try{wav=File.createTempFile("take-",".wav",directory);}
+            catch(IOException|RuntimeException e){raw.delete();throw e;}
+        }
+        void finish(int samples)throws IOException{
+            finishRaw(raw,wav,samples);finished=true;
+        }
+        void retain(){
+            if(!finished)throw new IllegalStateException("unfinished take");
+            retained=true;
+        }
+        @Override public void close(){if(!retained){raw.delete();wav.delete();}}
+    }
     static void le16(DataOutput out,int n)throws IOException{out.writeByte(n);out.writeByte(n>>>8);}
     static void le32(DataOutput out,int n)throws IOException{le16(out,n);le16(out,n>>>16);}
     static void header(DataOutput o,int samples)throws IOException{
