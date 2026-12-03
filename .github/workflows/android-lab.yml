@@ -22,6 +22,8 @@ jobs:
         run: |
           javac -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/{RouteGuard,GainRamp}.java android-lab/qa/RouteGuardTest.java
           java -cp /tmp/voxlab-java org.voxforge.lab.RouteGuardTest
+          javac -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/StudioWav.java android-lab/qa/StudioWavTest.java
+          java -cp /tmp/voxlab-java org.voxforge.lab.StudioWavTest
       - name: Reproducible Russian speech evaluation
         run: |
           sudo apt-get update -q

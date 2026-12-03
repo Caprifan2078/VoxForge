@@ -1,0 +1,171 @@
+package org.voxforge.lab;
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.media.*;
+import android.os.Bundle;
+import android.widget.*;
+import java.io.*;
+
+public final class StudioActivity extends Activity {
+    private static final int MIC=32, EXPORT=33;
+    private File directory,raw,original,processed;
+    private int samples;
+    private volatile boolean recording,cancel,dead;
+    private Thread worker;
+    private MediaPlayer player;
+    private boolean visible;
+    private TextView status;
+    private Button record,stop,render,playDry,playWet,export,erase;
+    private Spinner mode;
+    private SeekBar pitch,formant,mix;
+    private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+    private TextView label(String t,int size){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);v.setTextColor(Color.WHITE);return v;}
+    private Button button(LinearLayout root,String t,Runnable run){Button b=new Button(this);b.setText(t);root.addView(b);b.setOnClickListener(v->run.run());return b;}
+    private SeekBar slider(LinearLayout root,String name,int min,int max,int value){
+        TextView t=label(name+": "+value,16);root.addView(t);
+        SeekBar s=new SeekBar(this);s.setMax(max-min);s.setProgress(value-min);s.setContentDescription(name);root.addView(s);
+        s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar bar,int v,boolean user){t.setText(name+": "+(v+min));}
+            public void onStartTrackingTouch(SeekBar b){} public void onStopTrackingTouch(SeekBar b){}
+        });return s;
+    }
+    @Override public void onCreate(Bundle b){
+        super.onCreate(b);
+        try{
+            directory=java.nio.file.Files.createTempDirectory(getCacheDir().toPath(),"vox-studio-").toFile();
+            raw=new File(directory,"capture.pcm");original=new File(directory,"original.wav");processed=new File(directory,"processed.wav");
+        }catch(IOException e){Toast.makeText(this,"Нет доступа к кэшу",Toast.LENGTH_LONG).show();finish();return;}
+        ScrollView scroll=new ScrollView(this);LinearLayout root=new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(20),dp(20),dp(20),dp(20));root.setBackgroundColor(0xff101923);
+        root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(20)+i.getSystemWindowInsetLeft(),dp(20)+i.getSystemWindowInsetTop(),dp(20)+i.getSystemWindowInsetRight(),dp(20)+i.getSystemWindowInsetBottom());return i;});
+        scroll.addView(root);setContentView(scroll);
+        root.addView(label("VOXFORGE / STUDIO",28));
+        root.addView(label("Запиши до 30 секунд, затем сравни оригинал и обработку. Наушники не обязательны: запись и воспроизведение не работают одновременно.",14));
+        status=label("Нет записи",16);root.addView(status);
+        record=button(root,"● Записать голос",this::askRecord);
+        stop=button(root,"■ Стоп",()->{recording=false;cancel=true;stopPlayback();});
+        mode=new Spinner(this);mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Оригинал","RNNoise","Signalsmith — студия","Гибрид — студия","Signalsmith — LIVE","Гибрид — LIVE"}));mode.setSelection(3);root.addView(mode);
+        pitch=slider(root,"Высота", -12,12,0);formant=slider(root,"Тембр",-6,6,0);mix=slider(root,"Очистка, %",0,100,100);
+        render=button(root,"Обработать запись",this::render);
+        playDry=button(root,"▶ Оригинал",()->play(original));
+        playWet=button(root,"▶ Результат",()->play(processed));
+        export=button(root,"Сохранить WAV",this::requestExport);
+        erase=button(root,"Удалить запись",()->{if(worker==null){stopPlayback();clear();status.setText("Запись удалена");refresh();}});
+        root.addView(label("Локальная обработка. Временная запись удаляется при закрытии студии; экспорт — только по твоей команде.",14));
+        refresh();
+    }
+    @Override protected void onStart(){super.onStart();visible=true;}
+    @Override protected void onStop(){visible=false;recording=false;cancel=true;stopPlayback();super.onStop();}
+    @Override protected void onDestroy(){dead=true;recording=false;cancel=true;stopPlayback();if(worker==null)cleanup();super.onDestroy();}
+    private void refresh(){
+        if(dead||record==null)return;
+        boolean idle=worker==null&&player==null, has=samples>0&&original.isFile(),wet=processed.isFile();
+        record.setEnabled(idle);stop.setEnabled(!idle);render.setEnabled(idle&&has);
+        playDry.setEnabled(idle&&has);playWet.setEnabled(idle&&wet);export.setEnabled(idle&&wet);erase.setEnabled(idle&&has);
+        mode.setEnabled(idle);pitch.setEnabled(idle);formant.setEnabled(idle);mix.setEnabled(idle);
+    }
+    private void clear(){samples=0;raw.delete();original.delete();processed.delete();}
+    private void cleanup(){if(directory==null)return;clear();new File(directory,"render.tmp").delete();directory.delete();}
+    private void askRecord(){
+        if(worker!=null||player!=null||!visible)return;
+        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},MIC);return;}
+        beginRecord();
+    }
+    @Override public void onRequestPermissionsResult(int r,String[] p,int[] a){
+        super.onRequestPermissionsResult(r,p,a);
+        if(r==MIC&&visible&&a.length>0&&a[0]==PackageManager.PERMISSION_GRANTED)beginRecord();
+        else if(r==MIC)status.setText("Нет разрешения на микрофон");
+    }
+    private void beginRecord(){
+        if(worker!=null||player!=null||!visible)return;
+        clear();recording=true;cancel=false;status.setText("Запись…");
+        worker=new Thread(this::capture,"VoxStudioCapture");refresh();worker.start();
+    }
+    private void capture(){
+        AudioRecord rec=null;int nTotal=0;String result;
+        try{
+            int min=AudioRecord.getMinBufferSize(StudioWav.RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
+            if(min<=0)throw new IOException("48 кГц недоступно");
+            if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)throw new SecurityException();
+            rec=new AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                .setAudioFormat(new AudioFormat.Builder().setSampleRate(StudioWav.RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build())
+                .setBufferSizeInBytes(Math.max(min,StudioWav.FRAME*8)).build();
+            if(rec.getState()!=AudioRecord.STATE_INITIALIZED)throw new IOException("Микрофон недоступен");
+            if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)throw new SecurityException();
+            if(!recording)throw new InterruptedIOException("Отменено");
+            rec.startRecording();
+            short[] block=new short[StudioWav.FRAME];long last=System.nanoTime();int reported=0;
+            try(DataOutputStream out=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(raw)))){
+                while(recording&&nTotal<StudioWav.LIMIT){
+                    int n=rec.read(block,0,Math.min(block.length,StudioWav.LIMIT-nTotal),AudioRecord.READ_NON_BLOCKING);
+                    if(n<0)throw new IOException("Ошибка микрофона: "+n);
+                    if(n==0){if(System.nanoTime()-last>3_000_000_000L)throw new IOException("Нет данных микрофона");Thread.sleep(4);continue;}
+                    last=System.nanoTime();StudioWav.writeSamples(out,block,0,n);nTotal+=n;
+                    if(nTotal-reported>=StudioWav.RATE/4){reported=nTotal;final int done=nTotal;runOnUiThread(()->{if(recording&&!dead)status.setText(String.format(java.util.Locale.ROOT,"Запись %.1f / 30 с",done/(float)StudioWav.RATE));});}
+                }
+            }
+            if(nTotal==0)throw new IOException("Пустая запись");
+            StudioWav.finishRaw(raw,original,nTotal);
+            result=String.format(java.util.Locale.ROOT,"Записано %.2f с",nTotal/(float)StudioWav.RATE);
+        }catch(Exception e){nTotal=0;raw.delete();original.delete();result="Запись не сохранена: "+e.getMessage();}
+        finally{recording=false;if(rec!=null){try{rec.stop();}catch(RuntimeException ignored){}try{rec.release();}catch(RuntimeException ignored){}}}
+        final int count=nTotal;finishWorker(result,()->samples=count);
+    }
+    private void finishWorker(String message,Runnable update){
+        runOnUiThread(()->{worker=null;if(dead){cleanup();return;}update.run();status.setText(message);refresh();});
+    }
+    private void render(){
+        if(worker!=null||samples<=0||player!=null||!visible)return;
+        final int m=mode.getSelectedItemPosition(),p=pitch.getProgress()-12,f=formant.getProgress()-6;
+        final float strength=mix.getProgress()/100f;
+        final int count=samples;cancel=false;status.setText("Обработка…");
+        worker=new Thread(()->{
+            long h=0;File tmp=new File(directory,"render.tmp");String message;
+            try{
+                h=MainActivity.create(m);if(h==0)throw new IOException("Движок недоступен");
+                final long engine=h;
+                StudioWav.render(raw,tmp,count,MainActivity.delay(h),(in,out)->{
+                    if(!MainActivity.process(engine,in,out,p,f,strength))throw new IOException("Ошибка DSP");
+                },()->cancel||dead);
+                if(cancel||dead)throw new InterruptedIOException("Отменено");
+                java.nio.file.Files.move(tmp.toPath(),processed.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                message="Готово: сравни оригинал и результат";
+            }catch(Exception e){tmp.delete();message="Обработка не завершена: "+e.getMessage();}
+            finally{if(h!=0)MainActivity.destroy(h);}
+            finishWorker(message,()->{});
+        },"VoxStudioRender");refresh();worker.start();
+    }
+    private void play(File file){
+        if(worker!=null||player!=null||!file.isFile()||!visible)return;
+        try{
+            MediaPlayer m=new MediaPlayer();player=m;
+            m.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
+            m.setDataSource(file.getAbsolutePath());m.setVolume(.5f,.5f);
+            m.setOnCompletionListener(x->{if(player==x){stopPlayback();status.setText("Прослушивание завершено");}});
+            m.setOnErrorListener((x,a,b)->{if(player==x){stopPlayback();status.setText("Ошибка воспроизведения");}return true;});
+            m.setOnPreparedListener(x->{if(player==x&&visible)x.start();});
+            m.prepareAsync();status.setText("Воспроизведение…");refresh();
+        }catch(Exception e){stopPlayback();status.setText("Ошибка воспроизведения: "+e.getMessage());}
+    }
+    private void stopPlayback(){MediaPlayer m=player;player=null;if(m!=null)m.release();refresh();}
+    private void requestExport(){
+        if(worker!=null||player!=null||!processed.isFile())return;
+        Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("audio/wav").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"VoxForge.wav");startActivityForResult(i,EXPORT);
+    }
+    @Override protected void onActivityResult(int req,int code,Intent data){
+        super.onActivityResult(req,code,data);
+        if(req!=EXPORT||code!=RESULT_OK||data==null||data.getData()==null||worker!=null||!processed.isFile())return;
+        final android.net.Uri uri=data.getData();cancel=false;status.setText("Сохранение…");
+        worker=new Thread(()->{
+            String msg="WAV сохранён";
+            try(InputStream in=new FileInputStream(processed);OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                if(out==null)throw new IOException("Недоступный файл");
+                byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(dead)throw new InterruptedIOException();out.write(b,0,n);}
+            }catch(Exception e){msg="Не удалось сохранить: "+e.getMessage();}
+            finishWorker(msg,()->{});
+        },"VoxStudioExport");refresh();worker.start();
+    }
+}

@@ -15,10 +15,10 @@ import java.util.Arrays;
 public final class MainActivity extends Activity {
     private static final int RATE=48000, FRAME=480, PERMISSION=12;
     static { System.loadLibrary("voxlab"); }
-    private static native long create(int mode);
-    private static native int delay(long h);
-    private static native boolean process(long h,short[] in,short[] out,float pitch,float formants,float noiseMix);
-    private static native void destroy(long h);
+    static native long create(int mode);
+    static native int delay(long h);
+    static native boolean process(long h,short[] in,short[] out,float pitch,float formants,float noiseMix);
+    static native void destroy(long h);
     private static native long openOboe();
     private static native boolean startOboe(long h);
     private static native int readOboe(long h,short[] dst,int offset,int count);
@@ -32,7 +32,7 @@ public final class MainActivity extends Activity {
     private boolean visible;
     private Spinner mode;
     private CheckBox oboeInput;
-    private Button start, stop;
+    private Button start, stop, studio;
     private TextView status, meter;
     private int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
     private TextView text(String s,int size,int color){
@@ -61,6 +61,8 @@ public final class MainActivity extends Activity {
         transport.addView(start,new LinearLayout.LayoutParams(0,dp(56),1));
         transport.addView(stop,new LinearLayout.LayoutParams(0,dp(56),1));
         root.addView(transport);
+        studio=new Button(this);studio.setText("Студия • запись и сравнение");root.addView(studio);
+        studio.setOnClickListener(v->{if(worker==null)startActivity(new android.content.Intent(this,StudioActivity.class));});
         start.setOnClickListener(v->requestStart());stop.setOnClickListener(v->halt());
         meter=text("DSP: —",14,0xffb7c8d8);root.addView(meter);
         mode=new Spinner(this);
@@ -147,7 +149,7 @@ public final class MainActivity extends Activity {
         if(d==null){status.setText("Подключи наушники.");return;}
         int selected=mode.getSelectedItemPosition();
         boolean useOboe=oboeInput.isChecked();oboeInput.setEnabled(false);
-        routeGuard.reset();running=true;start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);
+        routeGuard.reset();running=true;studio.setEnabled(false);start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);
         status.setText("Запуск…");
         worker=new Thread(()->loop(selected,d,useOboe),"VoxLabAudio");worker.start();
     }
@@ -252,7 +254,7 @@ public final class MainActivity extends Activity {
             if(rec!=null){try{rec.stop();}catch(RuntimeException ignored){}try{rec.release();}catch(RuntimeException ignored){}}
             if(capture!=0)closeOboe(capture);
             if(h!=0)destroy(h);
-            String msg=end;runOnUiThread(()->{worker=null;mode.setEnabled(true);oboeInput.setEnabled(true);start.setEnabled(true);stop.setEnabled(false);status.setText(msg);});
+            String msg=end;runOnUiThread(()->{worker=null;studio.setEnabled(true);mode.setEnabled(true);oboeInput.setEnabled(true);start.setEnabled(true);stop.setEnabled(false);status.setText(msg);});
         }
     }
 }

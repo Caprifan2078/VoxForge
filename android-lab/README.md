@@ -21,3 +21,5 @@ QA: synthetic Russian speech plus fixed noise and hum is rendered by the actual 
 0.4: route-loss latch prevents accidental re-enable after unplug; per-frame gain and noise-mix interpolation; reset controls; retry only transient Maven/transport failures. Physical route-switch testing remains required.
 
 0.4 follow-up: transport controls moved above the sliders, inactive parameters disabled, accessibility labels added. Native test checks the actual sample-by-sample wet/dry ramp. Hardware volume updates are serialized against route loss and manual stop. Emulator test also checks the no-headphone start path; no claim of physical audio routing.
+
+0.5: separate Studio Activity, maximum 30-second local recording, no simultaneous playback and microphone capture, offline DSP render with declared delay compensation, original/result playback and explicit WAV export. Temporary files in app cache, deleted on orderly activity destruction. No claim of physical capture verification.
