@@ -57,6 +57,21 @@ class FeatureTests(unittest.TestCase):
             b.play(clip,.5)
             with self.assertRaises(ValueError):
                 b.mix(out,channels,master_gain=float("nan"))
+    def test_device_catalog(self):
+        raw=[{"name":"USB Mic","hostapi":0,"max_input_channels":1,"max_output_channels":0},
+             {"name":"CABLE Input","hostapi":0,"max_input_channels":0,"max_output_channels":2},
+             {"name":"CABLE Output","hostapi":0,"max_input_channels":2,"max_output_channels":0},
+             {"name":"Headphones","hostapi":0,"max_input_channels":0,"max_output_channels":2},
+             {"name":"CABLE Output","hostapi":1,"max_input_channels":2,"max_output_channels":0}]
+        rows,inputs,outputs=device_catalog(raw,[{"name":"WASAPI"},{"name":"MME"}],(0,3))
+        self.assertEqual(len(inputs),3);self.assertEqual(len(outputs),2)
+        self.assertEqual(next(k for k,v in inputs.items() if v==0),"Системный · USB Mic · WASAPI · #0")
+        self.assertEqual(discord_output(rows,0),(1,"CABLE Output"))
+        self.assertIsNone(discord_output(rows,2))
+        self.assertIsNone(discord_output(rows[:2],0))
+        self.assertIsNone(discord_output(rows+[(5,"CABLE Output",0,"WASAPI",2,0)],0))
+        for _ in range(1000):
+            self.assertEqual(discord_output(rows,0),(1,"CABLE Output"))
     def test_stress(self):
         b=Soundboard();clip=array.array("h",[-30000]*480).tobytes()
         for i in range(2000):
