@@ -32,10 +32,13 @@ curl --fail --location --retry 3 --max-time 120 -o "$model.tmp" https://raw.gith
 echo "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3  $model.tmp" | sha256sum -c -
 mv "$model.tmp" "$model"
 curl --fail --location --retry 3 --max-time 60 -o app/src/main/assets/licenses/Silero-VAD.txt https://raw.githubusercontent.com/snakers4/silero-vad/v6.2/LICENSE
-# The exact Maven artifact is the authority for bundled runtime notices.
-ort=vendor/onnxruntime-android-1.27.0.aar
-curl --fail --location --retry 3 --max-time 180 -o "$ort.tmp" https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.27.0/onnxruntime-android-1.27.0.aar
-mv "$ort.tmp" "$ort"
+# Source release notices, not the Android AAR (which does not include them).
+# The corresponding desktop JAR is also used for independent JVM inference QA.
+ort=vendor/onnxruntime-1.27.0.jar
+if [[ ! -s "$ort" ]]; then
+  curl --fail --location --retry 3 --max-time 180 -o "$ort.tmp" https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime/1.27.0/onnxruntime-1.27.0.jar
+  mv "$ort.tmp" "$ort"
+fi
 python3 - "$ort" <<'PY'
 import sys, zipfile, pathlib
 out = pathlib.Path("app/src/main/assets/licenses")
@@ -45,7 +48,18 @@ with zipfile.ZipFile(sys.argv[1]) as z:
         ("ONNX-Runtime-ThirdPartyNotices.txt", {"thirdpartynotices.txt", "third_party_notices.txt"}),
     ]:
         matches = [n for n in z.namelist() if n.rsplit("/", 1)[-1].lower() in candidates]
-        if not matches:
-            raise SystemExit(f"Runtime package lacks {dest}; contents: {z.namelist()}")
-        (out / dest).write_bytes(z.read(min(matches, key=len)))
+        if matches:
+            (out / dest).write_bytes(z.read(min(matches, key=len)))
 PY
+if [[ ! -s app/src/main/assets/licenses/ONNX-Runtime.txt || ! -s app/src/main/assets/licenses/ONNX-Runtime-ThirdPartyNotices.txt ]]; then
+  # The release tag exists in the source repository even if raw CDN paths fail.
+  ortsrc=vendor/ort-notices
+  if [[ ! -d "$ortsrc/.git" ]]; then
+    git clone --depth 1 --filter=blob:none --sparse --branch v1.27.0 https://github.com/microsoft/onnxruntime.git "$ortsrc"
+  fi
+  [[ "$(git -C "$ortsrc" describe --tags --exact-match)" == v1.27.0 ]]
+  cp "$ortsrc/LICENSE" app/src/main/assets/licenses/ONNX-Runtime.txt
+  cp "$ortsrc/ThirdPartyNotices.txt" app/src/main/assets/licenses/ONNX-Runtime-ThirdPartyNotices.txt
+fi
+test -s app/src/main/assets/licenses/ONNX-Runtime.txt
+test -s app/src/main/assets/licenses/ONNX-Runtime-ThirdPartyNotices.txt

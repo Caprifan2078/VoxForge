@@ -35,6 +35,11 @@ jobs:
           espeak-ng -v ru -s 150 -w /tmp/speech.wav 'Проверяем качество изменения голоса. Тихая речь и звонкие согласные должны оставаться разборчивыми. Это синтетический тест, а не живой микрофон.'
           ffmpeg -hide_banner -loglevel error -y -i /tmp/speech.wav -ar 48000 -ac 1 -c:a pcm_s16le /tmp/voxlab-48.wav
           python3 android-lab/qa/speech_eval.py build-lab/voxlab_render /tmp/voxlab-48.wav speech-eval
+      - name: Actual Silero ONNX inference on JVM
+        run: |
+          ort=android-lab/vendor/onnxruntime-1.27.0.jar
+          javac -encoding UTF-8 -cp "$ort:/tmp/voxlab-java" -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/NeuralSpeech.java android-lab/qa/NeuralSpeechTest.java
+          java -cp "$ort:/tmp/voxlab-java" org.voxforge.lab.NeuralSpeechTest android-lab/app/src/main/assets/models/silero_vad.onnx /tmp/voxlab-48.wav
       - name: Compare fixed and adaptive formant envelope
         run: python3 android-lab/qa/compare_adaptive.py build-lab/voxlab_render adaptive-eval
       - uses: actions/upload-artifact@v4
