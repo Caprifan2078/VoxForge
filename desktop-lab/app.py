@@ -45,8 +45,9 @@ class Live:
         if self.stop_event.is_set(): raise sd.CallbackAbort
         try:
             started=time.perf_counter()
-            self.engine.process(indata,outdata,self.channels,*self.settings)
-            self.board.mix(outdata,self.channels)
+            settings=self.settings
+            self.engine.process(indata,outdata,self.channels,*settings)
+            self.board.mix(outdata,self.channels,master_gain=settings[-1])
             self.max_ms=max(self.max_ms,(time.perf_counter()-started)*1000)
             self.blocks+=1
             if status: self.xruns+=1
