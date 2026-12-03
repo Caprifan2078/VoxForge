@@ -1,0 +1,46 @@
+name: Android technology lab
+on:
+  push:
+    branches: ['lab/**']
+    paths:
+      - 'android-lab/**'
+      - '.github/workflows/android-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash android-lab/prepare_deps.sh
+      - run: cmake -S android-lab/native -B build-lab -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build-lab --parallel 2
+      - run: ctest --test-dir build-lab --output-on-failure -V
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: bash android-lab/prepare_deps.sh
+      - run: sdkmanager 'platforms;android-35' 'cmake;3.22.1' 'ndk;27.0.12077973'
+      - run: gradle -p android-lab :app:assembleDebug :app:lintDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Lab-Android-debug
+          path: android-lab/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VoxForge-Lab-Lint
+          path: android-lab/app/build/reports/
+          if-no-files-found: ignore

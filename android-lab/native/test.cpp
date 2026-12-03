@@ -1,0 +1,52 @@
+#include "processor.h"
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+#include <algorithm>
+#include <limits>
+using namespace voxlab;
+constexpr double pi=3.141592653589793;
+void require(bool ok,const char* msg){if(!ok)throw std::runtime_error(msg);}
+double power(const std::vector<double>& x,double hz){
+    double re=0,im=0;
+    for(size_t i=0;i<x.size();i++){double a=2*pi*hz*i/rate;re+=x[i]*cos(a);im+=x[i]*sin(a);}
+    return re*re+im*im;
+}
+int main(){
+    std::array<int16_t,frame> in{},out{};
+    Processor dry(Mode::Dry);
+    for(int i=0;i<frame;i++)in[i]=static_cast<int16_t>(i*133-31920);
+    dry.process(in.data(),out.data(),0);
+    require(in==out,"dry path not bit exact");
+    for(auto mode:{Mode::Clean,Mode::Pitch,Mode::Both}){
+        Processor p(mode); require(p.delaySamples()>=0,"invalid latency");
+        std::vector<double> samples,ms; samples.reserve(rate);
+        uint32_t rng=12345;
+        double total=0;
+        for(int b=0;b<3000;b++){
+            const float shift=b<200?7.f:static_cast<float>((b/40)%25-12);
+            for(int i=0;i<frame;i++){
+                rng=rng*1664525u+1013904223u;
+                double n=mode==Mode::Pitch?0:((rng>>16)/65535.0-.5)*1400;
+                in[i]=static_cast<int16_t>(7000*sin(2*pi*220*(b*frame+i)/rate)+n);
+            }
+            auto t=std::chrono::steady_clock::now();
+            p.process(in.data(),out.data(),shift);
+            double dt=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count();
+            ms.push_back(dt);
+            for(auto x:out){require(std::abs(int(x))<=32114,"clipping bound");total+=double(x)*x;if(b>=100&&b<200)samples.push_back(x);}
+        }
+        require(total>1,"silent processor");
+        if(mode==Mode::Pitch){
+            double target=220*std::pow(2.,7./12.);
+            require(power(samples,target)>power(samples,220)*10,"pitch target not dominant");
+        }
+        p.process(in.data(),out.data(),std::numeric_limits<float>::quiet_NaN());
+        std::sort(ms.begin(),ms.end());
+        std::cout<<"mode "<<int(mode)<<" algorithm samples "<<p.delaySamples()<<" p95 ms "<<ms[ms.size()*95/100]<<" max ms "<<ms.back()<<"\n";
+    }
+    std::cout<<"9000 processed frames; dry, pitch, noise, mixed and invalid-pitch checks passed\n";
+}

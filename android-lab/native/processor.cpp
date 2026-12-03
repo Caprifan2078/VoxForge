@@ -1,0 +1,68 @@
+#include "processor.h"
+#include "rnnoise.h"
+#include "signalsmith-stretch.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <stdexcept>
+
+namespace voxlab {
+struct Processor::Impl {
+    Mode mode;
+    struct DenoiseDeleter { void operator()(DenoiseState* p) const { if(p) rnnoise_destroy(p); } };
+    std::unique_ptr<DenoiseState, DenoiseDeleter> noise;
+    signalsmith::stretch::SignalsmithStretch<float> stretch;
+    std::array<float, frame> in{}, clean{}, shifted{};
+    float lastPitch = 1000;
+    explicit Impl(Mode m) : mode(m) {
+        if (m < Mode::Dry || m > Mode::Both) throw std::invalid_argument("mode");
+        if (usesNoise()) {
+            if (rnnoise_get_frame_size() != frame) throw std::runtime_error("RNNoise frame size");
+            noise.reset(rnnoise_create(nullptr));
+            if (!noise) throw std::runtime_error("RNNoise init");
+        }
+        if (usesPitch()) {
+            stretch.presetCheaper(1, rate, true);
+            stretch.setFormantBase(160.f/rate);
+            stretch.setFormantFactor(1.f, true);
+        }
+    }
+    bool usesNoise() const { return mode == Mode::Clean || mode == Mode::Both; }
+    bool usesPitch() const { return mode == Mode::Pitch || mode == Mode::Both; }
+};
+Processor::Processor(Mode mode) : p(std::make_unique<Impl>(mode)) {}
+Processor::~Processor() = default;
+int Processor::delaySamples() const {
+    // RNNoise classic uses 50% overlap (one 10 ms frame); device buffering is separate.
+    return (p->usesNoise() ? frame : 0) +
+        (p->usesPitch() ? p->stretch.inputLatency() + p->stretch.outputLatency() : 0);
+}
+void Processor::process(const int16_t* input, int16_t* output, float semitones) {
+    if (p->mode == Mode::Dry) {
+        std::copy_n(input, frame, output);
+        return;
+    }
+    for (int i=0;i<frame;i++) p->in[i]=static_cast<float>(input[i]);
+    float* src=p->in.data();
+    if (p->usesNoise()) {
+        rnnoise_process_frame(p->noise.get(),p->clean.data(),src);
+        src=p->clean.data();
+    }
+    for (int i=0;i<frame;i++) src[i]=std::isfinite(src[i]) ? std::clamp(src[i]/32768.f,-1.f,1.f) : 0.f;
+    if (p->usesPitch()) {
+        float target=std::isfinite(semitones)?std::clamp(semitones,-12.f,12.f):0.f;
+        if (p->lastPitch!=target) {
+            p->stretch.setTransposeSemitones(target);
+            p->lastPitch=target;
+        }
+        float* ins[]={src};
+        float* outs[]={p->shifted.data()};
+        p->stretch.process(ins,frame,outs,frame);
+        src=p->shifted.data();
+    }
+    for(int i=0;i<frame;i++) {
+        float x=std::isfinite(src[i])?std::clamp(src[i],-0.98f,0.98f):0.f;
+        output[i]=static_cast<int16_t>(std::lrint(x*32767.f));
+    }
+}
+}

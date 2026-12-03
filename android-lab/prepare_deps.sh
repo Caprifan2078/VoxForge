@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+mkdir -p vendor app/src/main/assets/licenses
+fetch_pin() {
+  local name="$1" url="$2" sha="$3"
+  if [[ ! -d "vendor/$name/.git" ]]; then
+    mkdir -p "vendor/$name"
+    git -C "vendor/$name" init -q
+    git -C "vendor/$name" remote add origin "$url"
+  fi
+  if [[ "$(git -C "vendor/$name" remote get-url origin)" != "$url" ]]; then
+    echo "Unexpected dependency remote: $name" >&2; exit 1
+  fi
+  git -C "vendor/$name" fetch --depth 1 origin "$sha"
+  git -C "vendor/$name" checkout --detach "$sha"
+  [[ "$(git -C "vendor/$name" rev-parse HEAD)" == "$sha" ]]
+}
+fetch_pin rnnoise https://github.com/xiph/rnnoise.git 6cbfd53eb348a8d394e0757b4025c6ded34eb2b6
+fetch_pin stretch https://github.com/Signalsmith-Audio/signalsmith-stretch.git 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da
+fetch_pin linear https://github.com/Signalsmith-Audio/linear.git 7bb1c8f36794d6980080ce817c91f8da8fe56a66
+cp vendor/rnnoise/COPYING app/src/main/assets/licenses/RNNoise.txt
+cp vendor/stretch/LICENSE.txt app/src/main/assets/licenses/Signalsmith-Stretch.txt
+cp vendor/linear/LICENSE.txt app/src/main/assets/licenses/Signalsmith-Linear.txt
