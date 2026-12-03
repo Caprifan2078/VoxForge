@@ -73,3 +73,5 @@ My voices: local named profiles remember the WAV location, exact file digest and
 Experimental expanded gallery: 14 original synthetic presets with generated previews; none are celebrity impersonations or separate trained models. Optional three-segment reference conditioning accepts 15–20 s of valid WAV after any edge trim. Prior four-speaker diagnostic showed a small similarity improvement; it is not guaranteed for a given recording. Default remains whole-reference conditioning.
 
 Compare cloning: use the same local source and authorized reference to render 65%, 80% and 100% strength; listen and apply the preferred setting. No automatic likeness guarantee. Temporary previews are removed on dialog dismissal or render failure; no audio upload. The microphone stays closed.
+
+My voices now supports name search and a batch of up to 12 authorized local WAV references (64 profiles total). Invalid, too-quiet and duplicate-content samples are skipped, with individual reasons. Original WAVs are not copied; permission is never persisted. The bank does not accept external neural model executables.
