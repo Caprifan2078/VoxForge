@@ -20,7 +20,7 @@ def default_models():
             return bundled
     return Path(os.environ.get("LOCALAPPDATA",Path.home()/".local"/"share"))/"VoxForge"/"OpenVoice"
 
-def main():
+def main(qa=None):
     root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("850x760");root.minsize(650,500)
     footer=ttk.Frame(root,padding=(12,8));footer.pack(side="bottom",fill="x")
     body=ttk.Frame(root);body.pack(side="top",fill="both",expand=True)
@@ -72,11 +72,18 @@ def main():
     if voices:voice_choice.current(0)
     else:ttk.Label(gallery,text="Галерея не установлена. Можно выбрать собственный WAV.").pack(anchor="w")
     field("output","Новый WAV-файл","save")
-    strength=tk.DoubleVar(value=100)
-    strength_label=tk.StringVar(value="Сила изменения тембра: 100%")
+    strength=tk.DoubleVar(value=65)
+    strength_label=tk.StringVar(value="Сила изменения тембра: 65%")
     ttk.Label(frame,textvariable=strength_label).pack(anchor="w",pady=(8,0))
     scale=ttk.Scale(frame,from_=0,to=100,variable=strength,command=lambda value:strength_label.set(f"Сила изменения тембра: {float(value):.0f}%"))
     scale.pack(fill="x");widgets.append(scale)
+    strength_row=ttk.Frame(frame);strength_row.pack(fill="x",pady=4)
+    def set_strength(value):
+        strength.set(value);strength_label.set(f"Сила изменения тембра: {value}%")
+    strength_buttons=[]
+    for name,value in (("Разборчивость · 65%",65),("Баланс · 80%",80),("Тембр · 100%",100)):
+        btn=ttk.Button(strength_row,text=name,command=lambda v=value:set_strength(v));btn.pack(side="left",expand=True,fill="x",padx=2)
+        widgets.append(btn);strength_buttons.append(btn)
     match_volume=tk.BooleanVar(value=True)
     volume_btn=ttk.Checkbutton(frame,text="Согласовать громкость результата с исходником (до 3 дБ)",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
     status=tk.StringVar(value="Выберите файлы")
@@ -198,7 +205,7 @@ def main():
                 results.put((True,("live",stats)))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
-    b=ttk.Button(frame,text="Преобразовать голос",command=begin);b.pack(fill="x");widgets.append(b)
+    convert_btn=ttk.Button(frame,text="Преобразовать голос",command=begin);convert_btn.pack(fill="x");widgets.append(convert_btn)
     live_volume=tk.DoubleVar(value=25)
     live_volume_label=tk.StringVar(value="Громкость LIVE: 25% (максимум 50%)")
     ttk.Label(frame,textvariable=live_volume_label).pack(anchor="w")
@@ -228,6 +235,38 @@ def main():
     ttk.Button(actions,text="Стоп звука",command=stop_audio).pack(side="left")
     status_label=ttk.Label(footer,textvariable=status,wraplength=480);status_label.pack(side="left",fill="x",expand=True)
     footer.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-220)))
+    qa_code=1
+    def qa_finish(error=None):
+        nonlocal qa_code
+        if qa is None:return
+        report={"status":"FAIL" if error else "PASS","error":str(error) if error else None,
+                "gallery_count":len(voices),"window_size":[root.winfo_width(),root.winfo_height()],
+                "strength":strength.get(),"output":str(last_output) if last_output else None}
+        Path(qa.report).write_text(json.dumps(report,ensure_ascii=False),encoding="utf-8")
+        qa_code=1 if error else 0
+        root.destroy()
+    def qa_start():
+        try:
+            root.geometry("650x500");root.update_idletasks()
+            if not stop.winfo_ismapped():raise AssertionError("Stop button not mapped")
+            # Verify the fixed footer stays inside the actual window at both scroll ends.
+            for pos in (0.,1.):
+                canvas.yview_moveto(pos);root.update_idletasks()
+                y0=stop.winfo_rooty()-root.winfo_rooty()
+                if y0<0 or y0+stop.winfo_height()>root.winfo_height():
+                    raise AssertionError("Stop button outside viewport")
+            if len(voices)!=8:raise AssertionError("Bundled gallery incomplete")
+            voice_choice.current(3);use_btn.invoke()
+            if vals["reference"].get()!=str(voices[3][2]):raise AssertionError("Gallery selection did not update reference")
+            for button,value in zip(strength_buttons,(65,80,100)):
+                button.invoke()
+                if strength.get()!=value:raise AssertionError("Strength preset failed")
+            strength_buttons[0].invoke()
+            for k in ("models","source","reference","output"):vals[k].set(str(getattr(qa,k)))
+            if Path(qa.output).exists():raise AssertionError("QA needs a fresh output")
+            consent.set(True);convert_btn.invoke()
+            if not busy or str(stop.cget("state"))!="normal":raise AssertionError("Conversion did not start")
+        except Exception as e:qa_finish(e)
     def poll():
         nonlocal busy,last_output,live_progress
         try:ok,data=results.get_nowait()
@@ -254,18 +293,34 @@ def main():
                 status.set(f"Готово: {stats['seconds']:.2f} с аудио; вычисления {stats['inference_seconds']:.2f} с")
             else:status.set("Ошибка: "+str(data))
             listen.configure(state="normal" if last_output is not None else "disabled")
+            if qa is not None:
+                try:
+                    if not ok:raise AssertionError(str(data))
+                    if last_output is None or not last_output.is_file():raise AssertionError("No converted WAV")
+                    if read_wav(last_output).shape!=read_wav(qa.source).shape:raise AssertionError("Output duration mismatch")
+                    if str(listen.cget("state"))!="normal" or str(stop.cget("state"))!="disabled":raise AssertionError("Post-render controls wrong")
+                    qa_finish()
+                except Exception as e:qa_finish(e)
+                return
         root.after(100,poll)
     def close():
         if busy:
             cancelled.set();status.set("Остановка запрошена; после завершения операции закройте окно");return
         stop_audio();root.destroy()
-    root.protocol("WM_DELETE_WINDOW",close);poll();root.mainloop()
+    root.protocol("WM_DELETE_WINDOW",close)
+    if qa is not None:
+        root.after(100,qa_start)
+        root.after(100000,lambda:qa_finish("GUI test timed out"))
+    poll();root.mainloop()
+    return qa_code if qa is not None else 0
 if __name__=="__main__":
-    if "--self-test" in sys.argv:
+    if "--self-test" in sys.argv or "--gui-test" in sys.argv:
         # Run real model inside the packaged application without opening audio devices.
         import argparse
         parser=argparse.ArgumentParser()
-        parser.add_argument("--self-test",action="store_true")
+        group=parser.add_mutually_exclusive_group(required=True)
+        group.add_argument("--self-test",action="store_true")
+        group.add_argument("--gui-test",action="store_true")
         parser.add_argument("--models",required=True)
         parser.add_argument("--source",required=True)
         parser.add_argument("--reference",required=True)
@@ -273,6 +328,7 @@ if __name__=="__main__":
         parser.add_argument("--report",required=True)
         parser.add_argument("--strength",type=float,default=1.0)
         args=parser.parse_args()
+        if args.gui_test:raise SystemExit(main(args))
         try:
             stats=run(args.source,args.reference,args.output,args.models,strength=args.strength)
             Path(args.report).write_text(json.dumps({"status":"PASS",**stats}),encoding="utf-8")
