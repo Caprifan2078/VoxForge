@@ -78,6 +78,23 @@ class FeatureTests(unittest.TestCase):
         self.assertFalse(live_voice_choice(a,("Dry",0,0,0,0,0)))
         self.assertFalse(live_voice_choice(a,("Clean",1,0,0,1,0)))
         for _ in range(1000):self.assertTrue(live_voice_choice(b,a))
+    def test_route_memory(self):
+        rows=[(0,"USB Mic",0,"WASAPI",1,0),(1,"Headphones",0,"WASAPI",0,2)]
+        value={"input":route_key(rows[0]),"output":route_key(rows[1])}
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"route.json"
+            self.assertIsNone(load_route(p));save_route(p,value)
+            self.assertEqual(load_route(p),value)
+            shifted=[(10,*rows[0][1:]),(20,*rows[1][1:])]
+            self.assertEqual(resolve_route(shifted,load_route(p)),(10,20))
+            self.assertIsNone(resolve_route(shifted[:1],value))
+            self.assertIsNone(resolve_route(shifted+[(11,*rows[0][1:])],value))
+            self.assertIsNone(resolve_route([shifted[0],(20,"Headphones",1,"WASAPI",0,2)],value))
+            old=p.read_bytes()
+            with self.assertRaises(ValueError):save_route(p,{"input":value["input"],"output":value["input"]})
+            self.assertEqual(p.read_bytes(),old)
+            p.write_text("{}")
+            with self.assertRaises(ValueError):load_route(p)
     def test_stress(self):
         b=Soundboard();clip=array.array("h",[-30000]*480).tobytes()
         for i in range(2000):
