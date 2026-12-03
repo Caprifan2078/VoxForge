@@ -41,3 +41,5 @@ Android instrumentation tests the actual packaged JNI library on the emulator (s
 0.9 follow-up: compact transport and search, themed action buttons; synthetic harmonic-envelope A/B benchmark at 100/160/240/320 Hz and ±5 semitones. Fixed formants remain the default pending evaluation.
 
 0.9.1: port of VoxForge 0.30's anti-alias normalized-autocorrelation pitch estimator, used for two additional experimental formant modes. Confident estimates are smoothed, unvoiced frames use a bounded fallback, no extra audio buffer delay. The comparison renderer uses a fixed random seed for reproducibility. The existing fixed modes remain default.
+
+0.9.1 follow-up: experimental tracked formants compare interpolated autocorrelation peaks with a tighter tolerance to reduce octave errors on dominant second harmonics. Invalid samples are sanitized before anti-alias filtering. Adds 324 frequency/noise cases, 20 harmonic cases and invalid-sample recovery to the native regression suite. Synthetic fixtures do not establish natural-speech quality; fixed modes remain the default.

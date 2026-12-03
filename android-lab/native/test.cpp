@@ -94,6 +94,34 @@ int main(){
         require(tracker.hz()==0,"false pitch from alias");
     }
     std::cout<<"Pitch tracker: seven fundamentals, two alias rejection cases passed\n";
+    // Weak fundamentals must not be mistaken for their dominant second harmonic.
+    for(float hz:{90.f,100.f,160.f,220.f,290.f})for(float a:{.08f,.12f,.16f,.2f}){
+        PitchTracker tracker(rate);
+        for(int i=0;i<rate;i++){
+            const double phase=2*pi*hz*i/rate;
+            tracker.push(a*std::sin(phase)+.6*std::sin(2*phase));
+        }
+        require(std::abs(tracker.hz()-hz)<2.f,"octave doubling on dominant harmonic");
+    }
+    // A dense sweep catches octave halving from overly strict discrete peak selection.
+    for(int hz=65;hz<=600;hz+=5)for(float noise:{0.f,.02f,.08f}){
+        PitchTracker tracker(rate);uint32_t rng=123;
+        for(int i=0;i<rate/2;i++){
+            rng=rng*1664525u+1013904223u;
+            const float n=((rng>>16)/65535.f-.5f)*noise;
+            tracker.push(.2*std::sin(2*pi*hz*i/rate)+n);
+        }
+        require(std::abs(tracker.hz()-hz)<2.f,"frequency sweep error");
+    }
+    {
+        PitchTracker tracker(rate);
+        for(int i=0;i<rate;i++)tracker.push(.2*std::sin(2*pi*160*i/rate));
+        tracker.push(std::numeric_limits<float>::quiet_NaN());
+        tracker.push(std::numeric_limits<float>::infinity());
+        for(int i=0;i<rate;i++)tracker.push(.2*std::sin(2*pi*160*i/rate));
+        require(std::abs(tracker.hz()-160)<2.f,"pitch tracker did not recover from invalid samples");
+    }
+    std::cout<<"Pitch tracker: 324 sweep cases, 20 dominant-harmonic cases and invalid-input recovery passed\n";
     // Each special effect must actually alter PCM, remain bounded and retain energy.
     for(int effect=1;effect<=7;effect++){
         Processor plain(Mode::PitchFast),fx(Mode::PitchFast);

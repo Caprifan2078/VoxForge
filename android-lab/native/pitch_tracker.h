@@ -53,18 +53,32 @@ class PitchTracker {
             if(correlation[lag]>best){best=correlation[lag];peak=lag;}
         }
         if(best<.77f||!peak){estimate=certainty=0;return;}
+        // Compare interpolated peaks, not the sampled lag values: a short true
+        // period can otherwise lose to a longer integer multiple near 600 Hz.
+        const auto offsetAt=[&](int lag){
+            if(lag<=lo||lag>=hi)return 0.f;
+            const float a=correlation[lag-1],b=correlation[lag],c=correlation[lag+1],den=a-2*b+c;
+            return den < -1e-6f ? std::clamp(.5f*(a-c)/den,-.5f,.5f) : 0.f;
+        };
+        const auto heightAt=[&](int lag){
+            const float offset=offsetAt(lag);
+            if(lag<=lo||lag>=hi)return correlation[lag];
+            return std::min(1.f,correlation[lag]+.25f*(correlation[lag+1]-correlation[lag-1])*offset);
+        };
+        const auto localPeak=[&](int lag){return correlation[lag]>=correlation[lag-1]&&correlation[lag]>=correlation[lag+1];};
+        float bestHeight=heightAt(peak);
+        for(int lag=lo+1;lag<hi;++lag)if(localPeak(lag))bestHeight=std::max(bestHeight,heightAt(lag));
         for(int lag=lo+1;lag<hi;++lag){
-            if(correlation[lag]>=best*.92f&&correlation[lag]>=correlation[lag-1]&&correlation[lag]>=correlation[lag+1]){peak=lag;break;}
+            if(localPeak(lag)&&heightAt(lag)>=bestHeight*.98f){peak=lag;break;}
         }
-        float offset=0;
-        if(peak>lo&&peak<hi){float a=correlation[peak-1],b=correlation[peak],c=correlation[peak+1],den=a-2*b+c;if(std::abs(den)>1e-6f)offset=std::clamp(.5f*(a-c)/den,-.5f,.5f);}
+        const float offset=offsetAt(peak);
         const float hz=rate/(peak+offset);
         if(hz<64.f||hz>601.f){estimate=certainty=0;return;}
-        estimate=std::clamp(hz,65.f,600.f);certainty=correlation[peak];
+        estimate=std::clamp(hz,65.f,600.f);certainty=heightAt(peak);
     }
 public:
     explicit PitchTracker(float sr):decimation(std::max(1,int(std::ceil(sr/8000)))),rate(sr/decimation){low1.setup(sr,.5411961001);low2.setup(sr,1.3065629649);}
-    bool push(float x){const float filtered=low2.run(low1.run(x));if(++decTick<decimation)return false;decTick=0;samples[cursor]=filtered;cursor=(cursor+1)%capacity;count=std::min(capacity,count+1);if(++ticks<int(rate*.012f))return false;ticks=0;if(count>=window+maxLag){analyze();return true;}return false;}
+    bool push(float x){const float filtered=low2.run(low1.run(std::isfinite(x)?std::clamp(x,-1.f,1.f):0.f));if(++decTick<decimation)return false;decTick=0;samples[cursor]=filtered;cursor=(cursor+1)%capacity;count=std::min(capacity,count+1);if(++ticks<int(rate*.012f))return false;ticks=0;if(count>=window+maxLag){analyze();return true;}return false;}
     float hz()const{return estimate;}
     float confidence()const{return certainty;}
 };
