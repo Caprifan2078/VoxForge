@@ -22,6 +22,8 @@ jobs:
         run: |
           javac -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/{RouteGuard,GainRamp}.java android-lab/qa/RouteGuardTest.java
           java -cp /tmp/voxlab-java org.voxforge.lab.RouteGuardTest
+          javac -encoding UTF-8 -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/VoiceCatalog.java android-lab/qa/VoiceSearchTest.java
+          java -cp /tmp/voxlab-java org.voxforge.lab.VoiceSearchTest
           javac -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/StudioWav.java android-lab/qa/StudioWavTest.java
           java -cp /tmp/voxlab-java org.voxforge.lab.StudioWavTest
           javac -cp /tmp/voxlab-java -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/WavImport.java android-lab/qa/WavImportTest.java

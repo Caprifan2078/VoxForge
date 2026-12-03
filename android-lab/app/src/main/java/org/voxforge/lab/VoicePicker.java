@@ -7,7 +7,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
-import java.util.Locale;
 final class VoicePicker extends LinearLayout {
     interface Change { void selected(int index); }
     private final Button[] buttons=new Button[VoiceCatalog.ALL.length];
@@ -17,11 +16,12 @@ final class VoicePicker extends LinearLayout {
     private int selected=0;
     private boolean onlyFavorites=false;
     private String query="";
-    private final TextView empty;
+    private final TextView empty,count;
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
     VoicePicker(Context c,Change change){
         super(c);this.change=change;setOrientation(VERTICAL);
         prefs=c.getSharedPreferences("voice-favorites",Context.MODE_PRIVATE);
+        count=new TextView(c);count.setTextColor(0xffb7c8d8);count.setPadding(dp(8),dp(4),dp(8),dp(4));addView(count);
         empty=new TextView(c);empty.setText("Нет подходящих голосов");empty.setTextColor(Color.WHITE);
         empty.setPadding(dp(8),dp(16),dp(8),dp(16));addView(empty);
         for(int i=0;i<buttons.length;i+=2){
@@ -41,13 +41,15 @@ final class VoicePicker extends LinearLayout {
     void toggleFavorite(int i){i=VoiceCatalog.valid(i);prefs.edit().putBoolean(VoiceCatalog.ALL[i].id,!favorite(i)).apply();paint();filter(query,onlyFavorites);}
     void select(int n){selected=VoiceCatalog.valid(n);paint();change.selected(selected);}
     void filter(String s,boolean favorites){
-        query=s==null?"":s.trim().toLowerCase(Locale.ROOT);onlyFavorites=favorites;int found=0;
+        query=s==null?"":s;onlyFavorites=favorites;int found=0;
+        String[] terms=VoiceCatalog.queryTerms(query);
         for(int i=0;i<buttons.length;i++){
-            VoiceCatalog.Voice v=VoiceCatalog.ALL[i];
-            boolean match=(!favorites||favorite(i))&&(v.name+" "+v.description).toLowerCase(Locale.ROOT).contains(query);
+            boolean match=(!favorites||favorite(i))&&VoiceCatalog.matches(i,terms);
             buttons[i].setVisibility(match?VISIBLE:GONE);if(match)found++;
         }
         for(int i=0;i<rows.length;i++){boolean any=false;for(int j=i*2;j<Math.min(i*2+2,buttons.length);j++)any|=buttons[j].getVisibility()==VISIBLE;rows[i].setVisibility(any?VISIBLE:GONE);}
+        count.setText("Найдено: "+found+" / "+buttons.length);
+        empty.setText(favorites?"Нет подходящих избранных голосов":"Нет подходящих голосов");
         empty.setVisibility(found==0?VISIBLE:GONE);
     }
     void paint(){for(int i=0;i<buttons.length;i++){

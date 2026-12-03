@@ -47,3 +47,5 @@ Android instrumentation tests the actual packaged JNI library on the emulator (s
 0.9.1 import hardening: cancellation checked during large RIFF metadata skips, trailing chunks and direct 48 kHz PCM writes. Resampling consumes the logical decoded sample count without allocating a redundant full-size array. JVM regression fixtures check early cancellation and isolation from unused decoder buffer tails.
 
 0.9.1 Studio hardening: new recordings and imports stage a separate PCM/WAV pair, retaining the current recording and processed result until the new pair is successfully finalized. Failed or cancelled candidates are discarded. JVM tests exercise 100 discarded candidates and one retained take; microphone failure and lifecycle behavior still require Android device verification.
+
+0.9.1 catalog: local RU/EN voice search supports mixed-language terms, punctuation, Russian ё/е equivalence and curated technical aliases. The gallery displays a result count and distinguishes an empty favorites filter. All 16 DSP presets and IDs are preserved. JVM regression includes 160000 repeated lookups; screenshots and physical-device UX remain to be checked.
