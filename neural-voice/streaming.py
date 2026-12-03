@@ -105,6 +105,22 @@ class OutputLevel:
         if type(gain) not in (int,float) or not math.isfinite(gain) or not 0<=gain<=.5:raise ValueError("Unsafe output gain")
         self.gain=float(gain)
 
+class LiveStrength:
+    """A positive target shared by UI/worker, smoothed per voiced inference.
+    Only the model worker advances the current value; UI only writes target.
+    No strength-zero dry bypass during LIVE.
+    """
+    def __init__(self,value):
+        self.set(value);self.current=self.target
+    def set(self,value):
+        if type(value) not in (int,float) or not math.isfinite(value) or not .01<=value<=1:
+            raise ValueError("LIVE strength must be 1–100%")
+        self.target=float(value)
+    def advance(self):
+        target=self.target
+        self.current+=max(-.15,min(.15,target-self.current))
+        return self.current
+
 class AudioBuffers:
     """Bounded duplex transport; callback never runs inference or waits for worker."""
     def __init__(self,channels,config=STABLE,output_level=None):
@@ -197,10 +213,11 @@ def auto_profile(probe,cancel=lambda:False):
     if elapsed<=STABLE.hop_ms*.8/1000:return STABLE
     raise RuntimeError(f"CPU не успевает даже в стабильном режиме ({elapsed*1000:.0f} мс). Микрофон не открыт. Используйте быстрый DSP LIVE или другой CPU/GPU.")
 
-def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None,output_level=None):
+def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None,output_level=None,strength_control=None):
     """Actual mic -> selected output. Delayed prototype; requires physical testing."""
     import sounddevice as sd
     if not 0<strength<=1:raise ValueError("LIVE neural strength must be positive")
+    if strength_control is not None and not isinstance(strength_control,LiveStrength):raise ValueError("Invalid live strength control")
     if not math.isfinite(gain) or not 0<=gain<=.5:raise ValueError("Unsafe output gain")
     a=sd.query_devices(input_id);b=sd.query_devices(output_id)
     if input_id==output_id or a["hostapi"]!=b["hostapi"]:
@@ -214,7 +231,7 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     model.reference_embedding(reference)
     if cancel():return {"hops":0,"max_compute_seconds":0.}
     def measure(profile):
-        return probe_profile(lambda x,i:model.convert(x,reference,seed=i,strength=strength,match_volume=match_volume)[0],reference,profile,cancel)
+        return probe_profile(lambda x,i:model.convert(x,reference,seed=i,strength=1. if strength_control is not None else strength,match_volume=match_volume)[0],reference,profile,cancel)
     if config is None:
         config=auto_profile(measure,cancel)
     else:
@@ -225,7 +242,10 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     level=OutputLevel(gain) if output_level is None else output_level
     if not isinstance(level,OutputLevel):raise ValueError("Invalid output control")
     buffers=AudioBuffers(channels,config,level)
-    stitch=Stitcher(lambda x,i:model.convert(x,reference,seed=i,strength=strength,match_volume=match_volume)[0],config)
+    def convert_live(x,i):
+        amount=strength if strength_control is None else strength_control.advance()
+        return model.convert(x,reference,seed=i,strength=amount,match_volume=match_volume)[0]
+    stitch=Stitcher(convert_live,config)
     def callback(indata,outdata,frames,timing,status):
         if cancel():
             outdata[:]=bytes(len(outdata));raise sd.CallbackAbort
