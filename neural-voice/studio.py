@@ -8,6 +8,8 @@ import json
 import os
 import sys
 import subprocess
+import tempfile
+from clone_audition import audition
 from voice_converter import run, VoiceConverter, read_wav
 from install_models import install
 from voice_gallery import available, gallery_root, VOICES
@@ -187,6 +189,7 @@ def main(qa=None):
     for name,value in (("Разборчивость · 65%",65),("Баланс · 80%",80),("Тембр · 100%",100)):
         btn=ttk.Button(strength_row,text=name,command=lambda v=value:set_strength(v));btn.pack(side="left",expand=True,fill="x",padx=2)
         widgets.append(btn);strength_buttons.append(btn)
+    audition_btn=ttk.Button(frame,text="Сравнить 3 варианта клонирования",command=lambda:begin_audition());audition_btn.pack(fill="x",pady=4);widgets.append(audition_btn)
     match_volume=tk.BooleanVar(value=True)
     volume_btn=ttk.Checkbutton(frame,text="Согласовать громкость результата с исходником (до 3 дБ)",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
     trim_ref=tk.BooleanVar(value=False)
@@ -214,6 +217,7 @@ def main(qa=None):
         return cached_model
     cancelled=threading.Event()
     live_progress=None
+    comparison_step=0
     def publish_progress(value):
         nonlocal live_progress
         live_progress=value
@@ -314,6 +318,53 @@ def main(qa=None):
                 results.put((True,(stats,args["output"])))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
+    def begin_audition():
+        nonlocal busy,comparison_step
+        if busy:return
+        if not consent.get() or not all(vals[k].get() for k in ("models","source","reference")):
+            status.set("Для сравнения выберите исходную речь, образец и подтвердите разрешение.");return
+        args={k:vals[k].get() for k in ("models","source","reference")}
+        threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get()
+        busy=True;cancelled.clear();comparison_step=1;stop_audio()
+        for w in widgets:w.configure(state="disabled")
+        listen.configure(state="disabled");stop.configure(state="normal")
+        status.set("Сравнение: подготовка локальных вариантов…")
+        def progress(n):
+            nonlocal comparison_step
+            comparison_step=n
+        def work():
+            temp=None
+            try:
+                temp=tempfile.TemporaryDirectory(prefix="vox-audition-")
+                model=get_model(args["models"],threads,pooled)
+                rows=audition(model,args["source"],args["reference"],temp.name,cancelled.is_set,progress,trim,level)
+                results.put((True,("audition",temp,rows,args)))
+            except Exception as e:
+                if temp is not None:temp.cleanup()
+                results.put((False,str(e)))
+        threading.Thread(target=work,daemon=False).start()
+    def show_audition(temp,rows,args):
+        dialog=tk.Toplevel(root);dialog.title("VoxForge • Сравнение тембра");dialog.transient(root);dialog.grab_set()
+        dialog.geometry("490x350")
+        panel=ttk.Frame(dialog,padding=16);panel.pack(fill="both",expand=True)
+        ttk.Label(panel,text="Выберите голос на слух",font=("Segoe UI",16,"bold")).pack(anchor="w")
+        ttk.Label(panel,text="Одна и та же фраза, три силы преобразования. Сходство не оценивается автоматически.",wraplength=440).pack(anchor="w",pady=6)
+        controls=ttk.Frame(panel);controls.pack(fill="x")
+        ttk.Button(controls,text="▶ Исходник",command=lambda:play_file(args["source"])).pack(side="left")
+        ttk.Button(controls,text="▶ Эталон",command=lambda:play_file(args["reference"])).pack(side="left",padx=4)
+        def dismiss():
+            stop_audio();dialog.destroy()
+            try:temp.cleanup()
+            except OSError as e:status.set("Не удалось удалить временные записи: "+str(e))
+        def apply(value):
+            set_strength(value);dismiss();status.set("Выбрана сила тембра "+str(value)+"%. Микрофон выключен.")
+        for row in rows:
+            bar=ttk.Frame(panel);bar.pack(fill="x",pady=5)
+            ttk.Label(bar,text=str(row["strength"])+"% · "+f"{row['seconds']:.1f} с").pack(side="left")
+            ttk.Button(bar,text="Применить",command=lambda v=row["strength"]:apply(v)).pack(side="right")
+            ttk.Button(bar,text="▶ Слушать",command=lambda p=row["path"]:play_file(p)).pack(side="right",padx=4)
+        ttk.Button(panel,text="Закрыть сравнение",command=dismiss).pack(anchor="e",pady=6)
+        dialog.protocol("WM_DELETE_WINDOW",dismiss)
     route=None;discord_input=None
     route_status=tk.StringVar(value="Выход: не настроен")
     def select_live_route(discord=False):
@@ -502,9 +553,10 @@ def main(qa=None):
             check_footer()
         except Exception as e:qa_finish(e)
     def poll():
-        nonlocal busy,last_output,live_progress,qa_threads
+        nonlocal busy,last_output,live_progress,qa_threads,comparison_step
         try:ok,data=results.get_nowait()
         except queue.Empty:
+            if busy and comparison_step and not cancelled.is_set():status.set(f"Сравнение голосов: вариант {comparison_step}/3")
             if busy and live_progress and not cancelled.is_set():
                 p=live_progress
                 if p['phase']=='calibration':status.set(f"Калибровка CPU: {p['threads']} потока, микрофон выключен")
@@ -514,11 +566,14 @@ def main(qa=None):
                     phase='LIVE активен' if p['phase']=='playing' else 'LIVE: буферизация'
                     status.set(f"{phase} • блоки {p['hops']} • CPU {p['compute_ms']:.0f}/{p['budget_ms']} мс • очередь {p['queued_input_ms']} мс")
         else:
-            busy=False;live_progress=None
+            busy=False;live_progress=None;comparison_step=0
             for w in widgets:w.configure(state="normal")
             voice_choice.configure(state="readonly");cpu_choice.configure(state="readonly");profile_choice.configure(state="readonly")
             stop.configure(state="disabled")
             if ok and data is None:status.set("Модели проверены. Выберите исходник и образец.")
+            elif ok and len(data)==4 and data[0]=="audition":
+                _,temp,rows,args=data
+                status.set("Три варианта готовы для прослушивания.");show_audition(temp,rows,args)
             elif ok and len(data)==2 and data[0]=="calibration":
                 _,m=data
                 cpu_choice.set(str(m["threads"]))
