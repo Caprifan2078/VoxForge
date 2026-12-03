@@ -5,10 +5,20 @@ from pathlib import Path
 import threading
 import queue
 import json
-from voice_converter import run, VoiceConverter, RATE
+import os
+import sys
+from voice_converter import run, VoiceConverter
+from install_models import install
+
+def default_models():
+    if getattr(sys,"frozen",False):
+        bundled=Path(sys.executable).parent/"models"
+        if (bundled/"ref_encoder.onnx").is_file() and (bundled/"converter.onnx").is_file():
+            return bundled
+    return Path(os.environ.get("LOCALAPPDATA",Path.home()/".local"/"share"))/"VoxForge"/"OpenVoice"
 
 def main():
-    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("760x580");root.minsize(630,520)
+    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.geometry("780x660");root.minsize(660,580)
     frame=ttk.Frame(root,padding=20);frame.pack(fill="both",expand=True)
     ttk.Label(frame,text="NEURAL VOICE STUDIO",font=("Segoe UI",22,"bold")).pack(anchor="w")
     ttk.Label(frame,text="OpenVoice V2 ONNX • локальное изменение тембра • эксперимент").pack(anchor="w")
@@ -25,6 +35,8 @@ def main():
             if p:v.set(p)
         b=ttk.Button(row,text="Обзор",command=choose);b.pack(side="right");widgets.append(b)
     field("models","Папка двух моделей ONNX","dir")
+    vals["models"].set(str(default_models()))
+    install_btn=ttk.Button(frame,text="Установить / проверить модели (≈34 МБ)",command=lambda:install_now());install_btn.pack(anchor="w",pady=4);widgets.append(install_btn)
     field("source","Исходная речь (PCM16 WAV, 1–20 с)","open")
     field("reference","Образец собственного голоса или голоса с разрешением владельца","open")
     field("output","Новый WAV-файл","save")
@@ -34,6 +46,24 @@ def main():
     results=queue.Queue();busy=False
     cached_path=None;cached_model=None;last_output=None
     cancelled=threading.Event()
+    def install_now():
+        nonlocal busy
+        if busy:return
+        folder=vals["models"].get().strip()
+        if not folder:status.set("Укажите папку моделей");return
+        if not messagebox.askyesno("Модели","Скачать или проверить модели OpenVoice с Hugging Face? Аудиозаписи не отправляются."):return
+        busy=True
+        for w in widgets:w.configure(state="disabled")
+        listen.configure(state="disabled")
+        status.set("Проверка моделей и лицензии…")
+        def work():
+            nonlocal cached_path,cached_model
+            try:
+                install(Path(folder))
+                cached_path=None;cached_model=None
+                results.put((True,None))
+            except Exception as e:results.put((False,str(e)))
+        threading.Thread(target=work,daemon=False).start()
     def begin():
         nonlocal busy
         if busy:return
@@ -60,16 +90,22 @@ def main():
     def request_cancel():
         cancelled.set();status.set("Отмена запрошена; текущий вызов ONNX должен завершиться")
     stop=ttk.Button(actions,text="Отменить обработку",command=request_cancel,state="disabled");stop.pack(side="left")
-    def play_result():
-        if last_output is None:return
+    def play_file(path):
+        if not path:return
         try:
-            import sys
             if sys.platform=="win32":
                 import winsound
-                winsound.PlaySound(str(last_output),winsound.SND_FILENAME|winsound.SND_ASYNC)
-            else:status.set("Откройте сохранённый WAV в системном плеере")
+                winsound.PlaySound(str(Path(path).resolve()),winsound.SND_FILENAME|winsound.SND_ASYNC|winsound.SND_NODEFAULT)
+            else:status.set("Откройте WAV в системном плеере")
         except Exception as e:status.set("Не удалось воспроизвести: "+str(e))
-    listen=ttk.Button(actions,text="Прослушать WAV (Windows)",command=play_result,state="disabled");listen.pack(side="left")
+    for title,key in (("Исходник","source"),("Образец","reference")):
+        b=ttk.Button(actions,text=title,command=lambda k=key:play_file(vals[k].get()));b.pack(side="left");widgets.append(b)
+    listen=ttk.Button(actions,text="Результат",command=lambda:play_file(last_output),state="disabled");listen.pack(side="left")
+    def stop_audio():
+        if sys.platform=="win32":
+            import winsound
+            winsound.PlaySound(None,0)
+    ttk.Button(actions,text="Стоп звука",command=stop_audio).pack(side="left")
     ttk.Label(frame,textvariable=status,wraplength=680).pack(anchor="w",pady=8)
     def poll():
         nonlocal busy,last_output
@@ -79,7 +115,8 @@ def main():
             busy=False
             for w in widgets:w.configure(state="normal")
             stop.configure(state="disabled")
-            if ok:
+            if ok and data is None:status.set("Модели проверены. Выберите исходник и образец.")
+            elif ok:
                 stats,path=data;last_output=Path(path).resolve()
                 status.set(f"Готово: {stats['seconds']:.2f} с аудио; вычисления {stats['inference_seconds']:.2f} с")
             else:status.set("Ошибка: "+str(data))
@@ -87,6 +124,24 @@ def main():
         root.after(100,poll)
     def close():
         if busy:status.set("Дождитесь завершения текущего преобразования");return
-        root.destroy()
+        stop_audio();root.destroy()
     root.protocol("WM_DELETE_WINDOW",close);poll();root.mainloop()
-if __name__=="__main__":main()
+if __name__=="__main__":
+    if "--self-test" in sys.argv:
+        # Run real model inside the packaged application without opening audio devices.
+        import argparse
+        parser=argparse.ArgumentParser()
+        parser.add_argument("--self-test",action="store_true")
+        parser.add_argument("--models",required=True)
+        parser.add_argument("--source",required=True)
+        parser.add_argument("--reference",required=True)
+        parser.add_argument("--output",required=True)
+        parser.add_argument("--report",required=True)
+        args=parser.parse_args()
+        try:
+            stats=run(args.source,args.reference,args.output,args.models)
+            Path(args.report).write_text(json.dumps({"status":"PASS",**stats}),encoding="utf-8")
+        except Exception as e:
+            Path(args.report).write_text(json.dumps({"status":"FAIL","error":str(e)}),encoding="utf-8")
+            raise SystemExit(1)
+    else:main()

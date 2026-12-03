@@ -40,3 +40,51 @@ jobs:
           name: VoxForge-OpenVoice-Audio-QA
           path: neural-results/
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-OpenVoice-Models
+          path: model-cache/
+          if-no-files-found: error
+  windows-portable:
+    needs: real-model
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-OpenVoice-Models
+          path: model-cache
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-OpenVoice-Audio-QA
+          path: neural-results
+      - run: python -m pip install --disable-pip-version-check -r neural-voice/requirements.txt pyinstaller==6.22.3
+      - name: Build and verify actual packaged neural conversion
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name VoxForge-Neural --collect-all onnxruntime neural-voice/studio.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item model-cache dist/VoxForge-Neural/models -Recurse
+          Copy-Item neural-voice/README.md dist/VoxForge-Neural/
+          $p = Start-Process -FilePath dist/VoxForge-Neural/VoxForge-Neural.exe -ArgumentList @("--self-test","--models","dist/VoxForge-Neural/models","--source","neural-results/source.wav","--reference","neural-results/reference.wav","--output","neural-results/windows-converted.wav","--report","neural-results/windows-test.json") -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "Neural packaged self-test timed out" }
+          if ($p.ExitCode -ne 0) { throw "Packaged inference failed" }
+          $r = Get-Content neural-results/windows-test.json -Raw | ConvertFrom-Json
+          if ($r.status -ne "PASS" -or -not (Test-Path neural-results/windows-converted.wav)) { throw "No neural result" }
+          Get-Content neural-results/windows-test.json
+          Compress-Archive -Path dist/VoxForge-Neural -DestinationPath VoxForge-Neural-Windows-x64.zip
+          Get-FileHash VoxForge-Neural-Windows-x64.zip -Algorithm SHA256 | Format-List | Out-File SHA256-Neural.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Neural-Windows-x64
+          path: |
+            VoxForge-Neural-Windows-x64.zip
+            SHA256-Neural.txt
+            neural-results/windows-test.json
+            neural-results/windows-converted.wav
+          if-no-files-found: error
