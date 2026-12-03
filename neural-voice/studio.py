@@ -16,7 +16,7 @@ from voice_gallery import available, gallery_root, VOICES
 import voice_bank
 from record_audio import microphone_wav
 from reference_quality import inspect_reference,trim_reference_edges
-from streaming import live_session, STABLE, FAST, RAPID, SHORT, OutputLevel
+from streaming import live_session, STABLE, FAST, RAPID, SHORT, OutputLevel, LiveStrength
 from cpu_calibration import calibrate,AutoThreads
 from audio_devices import list_devices,choices,choose_device,confirm_device,discord_pairs,cable_endpoint
 
@@ -434,7 +434,7 @@ def main(qa=None):
             return True
         except Exception as e:status.set(str(e));return False
     def begin_live():
-        nonlocal busy,live_progress,route,discord_input
+        nonlocal busy,live_progress,route,discord_input,live_strength
         if busy:return
         if not consent.get() or not vals["reference"].get() or not vals["models"].get():
             status.set("Выберите эталон и подтвердите разрешение");return
@@ -457,6 +457,9 @@ def main(qa=None):
         listen.configure(state="disabled");stop.configure(state="normal")
         live_progress=None
         live_level.set(live_gain);live_scale.configure(state="normal")
+        live_strength=LiveStrength(amount);live_strength_value.set(amount*100)
+        live_strength_label.set(f"Тембр LIVE: {amount*100:.0f}%")
+        live_strength_scale.configure(state="normal")
         status.set(f"LIVE: загрузка модели; быстрый режим проверяет CPU. Выход {live_gain*100:.0f}%.")
         def work():
             try:
@@ -471,7 +474,7 @@ def main(qa=None):
                 model=get_model(path,chosen_threads,pooled)
                 devices=current_devices()
                 input_id=confirm_device(input_device,devices);output_id=confirm_device(output_device,devices)
-                stats=live_session(model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match,progress=publish_progress,output_level=live_level)
+                stats=live_session(model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match,progress=publish_progress,output_level=live_level,strength_control=live_strength)
                 stats["cpu_threads"]=chosen_threads
                 results.put((True,("live",stats)))
             except Exception as e:results.put((False,str(e)))
@@ -486,6 +489,17 @@ def main(qa=None):
         live_level.set(gain)
         live_volume_label.set(f"Громкость LIVE: {float(v):.0f}% (максимум 50%)")
     live_scale=ttk.Scale(quick,from_=0,to=50,variable=live_volume,command=change_live_volume);live_scale.pack(fill="x");widgets.append(live_scale)
+    live_strength=LiveStrength(.65)
+    live_strength_value=tk.DoubleVar(value=65)
+    live_strength_label=tk.StringVar(value="Тембр LIVE: 65%")
+    ttk.Label(quick,textvariable=live_strength_label).pack(anchor="w")
+    def change_live_strength(v):
+        if not busy or cancelled.is_set():return
+        value=max(1,min(100,round(float(v))))
+        live_strength.set(value/100)
+        live_strength_label.set(f"Тембр LIVE: {value}% · плавное изменение")
+    live_strength_scale=ttk.Scale(quick,from_=1,to=100,variable=live_strength_value,command=change_live_strength,state="disabled")
+    live_strength_scale.pack(fill="x")
     speed_row=ttk.Frame(quick);speed_row.pack(fill="x",pady=3)
     ttk.Label(speed_row,text="Задержка:").pack(side="left")
     profile_choice=ttk.Combobox(speed_row,state="readonly",values=["Авто · по скорости ПК","Стабильный · буфер 2,20 с","Быстрый · буфер 1,32 с","Эксперимент · буфер 0,88 с","Тест 600 мс · буфер 0,66 с"])
@@ -499,7 +513,7 @@ def main(qa=None):
     ttk.Label(quick,text="Нейросетевой LIVE экспериментальный. Не обещает нулевую задержку.",wraplength=530).pack(anchor="w")
     actions=ttk.Frame(frame);actions.pack(fill="x",pady=4)
     def request_cancel():
-        live_level.set(0);cancelled.set();status.set("Отмена запрошена; завершается текущий блок записи или вызов ONNX")
+        live_level.set(0);cancelled.set();live_strength_scale.configure(state="disabled");live_scale.configure(state="disabled");status.set("Отмена запрошена; завершается текущий блок записи или вызов ONNX")
     stop=ttk.Button(footer,text="■ Остановить / отменить",command=request_cancel,state="disabled");stop.grid(row=0,column=1,sticky="e",padx=(8,0))
     def play_file(path):
         if not path:return
@@ -611,7 +625,7 @@ def main(qa=None):
             busy=False;live_progress=None;comparison_step=0
             for w in widgets:w.configure(state="normal")
             voice_choice.configure(state="readonly");cpu_choice.configure(state="readonly");profile_choice.configure(state="readonly")
-            stop.configure(state="disabled")
+            stop.configure(state="disabled");live_strength_scale.configure(state="disabled")
             if ok and data is None:status.set("Модели проверены. Выберите исходник и образец.")
             elif ok and len(data)==4 and data[0]=="audition":
                 _,temp,rows,args=data
