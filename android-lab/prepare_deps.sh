@@ -32,5 +32,20 @@ curl --fail --location --retry 3 --max-time 120 -o "$model.tmp" https://raw.gith
 echo "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3  $model.tmp" | sha256sum -c -
 mv "$model.tmp" "$model"
 curl --fail --location --retry 3 --max-time 60 -o app/src/main/assets/licenses/Silero-VAD.txt https://raw.githubusercontent.com/snakers4/silero-vad/v6.2/LICENSE
-curl --fail --location --retry 3 --max-time 60 -o app/src/main/assets/licenses/ONNX-Runtime.txt https://raw.githubusercontent.com/microsoft/onnxruntime/v1.27.0/LICENSE
-curl --fail --location --retry 3 --max-time 60 -o app/src/main/assets/licenses/ONNX-Runtime-ThirdPartyNotices.txt https://raw.githubusercontent.com/microsoft/onnxruntime/v1.27.0/ThirdPartyNotices.txt
+# The exact Maven artifact is the authority for bundled runtime notices.
+ort=vendor/onnxruntime-android-1.27.0.aar
+curl --fail --location --retry 3 --max-time 180 -o "$ort.tmp" https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.27.0/onnxruntime-android-1.27.0.aar
+mv "$ort.tmp" "$ort"
+python3 - "$ort" <<'PY'
+import sys, zipfile, pathlib
+out = pathlib.Path("app/src/main/assets/licenses")
+with zipfile.ZipFile(sys.argv[1]) as z:
+    for dest, candidates in [
+        ("ONNX-Runtime.txt", {"license", "license.txt", "license.md"}),
+        ("ONNX-Runtime-ThirdPartyNotices.txt", {"thirdpartynotices.txt", "third_party_notices.txt"}),
+    ]:
+        matches = [n for n in z.namelist() if n.rsplit("/", 1)[-1].lower() in candidates]
+        if not matches:
+            raise SystemExit(f"Runtime package lacks {dest}; contents: {z.namelist()}")
+        (out / dest).write_bytes(z.read(min(matches, key=len)))
+PY
