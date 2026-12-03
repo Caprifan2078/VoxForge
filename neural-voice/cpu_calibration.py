@@ -44,3 +44,19 @@ def calibrate(get_model,reference,candidates,cancel,progress=None,clock=time.per
     best=choose_threads(rows)
     return {"threads":best,"profiles":[{"threads":n,"median_ms":statistics.median(s)*1000,
              "max_ms":max(s)*1000} for n,s in rows.items()]}
+
+
+class AutoThreads:
+    """One session-only calibration result per active model configuration."""
+    def __init__(self):
+        self.key=None
+        self.threads=None
+    def select(self,key,measure,cancel):
+        if cancel():raise InterruptedError("CPU calibration cancelled")
+        if self.key==key and self.threads is not None:return self.threads
+        result=measure()
+        if cancel():raise InterruptedError("CPU calibration cancelled")
+        n=result["threads"]
+        if type(n)!=int or not 1<=n<=8:raise ValueError("Invalid measured CPU choice")
+        self.key=key;self.threads=n
+        return n

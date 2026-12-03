@@ -13,7 +13,7 @@ from voice_gallery import available, gallery_root
 from record_audio import microphone_wav
 from reference_quality import inspect_reference,trim_reference_edges
 from streaming import live_session, STABLE, FAST, RAPID
-from cpu_calibration import calibrate
+from cpu_calibration import calibrate,AutoThreads
 from audio_devices import list_devices,choices,choose_device,confirm_device,discord_pairs,cable_endpoint
 
 def default_models():
@@ -82,7 +82,7 @@ def main(qa=None):
     cpu_row=ttk.Frame(frame);cpu_row.pack(fill="x",pady=4)
     ttk.Label(cpu_row,text="Потоки CPU:").pack(side="left")
     default_threads=min(4,os.cpu_count() or 1)
-    cpu_choice=ttk.Combobox(cpu_row,state="readonly",width=24,values=["По умолчанию"]+[str(n) for n in range(1,min(8,os.cpu_count() or 1)+1)])
+    cpu_choice=ttk.Combobox(cpu_row,state="readonly",width=24,values=["Авто CPU"]+[str(n) for n in range(1,min(8,os.cpu_count() or 1)+1)])
     cpu_choice.current(0);cpu_choice.pack(side="left",padx=6);widgets.append(cpu_choice)
     calibrate_btn=ttk.Button(cpu_row,text="Подобрать CPU",command=lambda:calibrate_cpu());calibrate_btn.pack(side="left");widgets.append(calibrate_btn)
     def selected_threads():
@@ -137,6 +137,7 @@ def main(qa=None):
     if voices:use_voice()
     results=queue.Queue();busy=False
     cached_key=None;cached_model=None;last_output=None
+    auto_threads=AutoThreads()
     def get_model(path,threads):
         nonlocal cached_key,cached_model
         key=(Path(path).resolve(),threads)
@@ -288,7 +289,7 @@ def main(qa=None):
             except RuntimeError:
                 route=None;discord_input=None;route_status.set("Выход изменился — настройте заново");raise
             profile=(None,STABLE,FAST,RAPID)[profile_choice.current()]
-            amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads()
+            amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();automatic_cpu=cpu_choice.current()==0
             if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
             path=Path(vals["models"].get()).resolve();reference_path=vals["reference"].get()
         except Exception as e:status.set(str(e));return
@@ -301,10 +302,17 @@ def main(qa=None):
             try:
                 ref=read_wav(reference_path)
                 if trim:ref,_=trim_reference_edges(ref)
-                model=get_model(path,threads)
+                chosen_threads=threads
+                if automatic_cpu:
+                    candidates=sorted({1,min(2,os.cpu_count() or 1),default_threads})
+                    # No personal recordings or calibration results written to disk.
+                    chosen_threads=auto_threads.select((path,tuple(candidates)),lambda:calibrate(lambda n:get_model(path,n),ref,candidates,cancelled.is_set,publish_progress),cancelled.is_set)
+                if cancelled.is_set():raise InterruptedError("LIVE cancelled before microphone opened")
+                model=get_model(path,chosen_threads)
                 devices=current_devices()
                 input_id=confirm_device(input_device,devices);output_id=confirm_device(output_device,devices)
                 stats=live_session(model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match,progress=publish_progress)
+                stats["cpu_threads"]=chosen_threads
                 results.put((True,("live",stats)))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
