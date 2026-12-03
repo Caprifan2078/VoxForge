@@ -1,0 +1,32 @@
+name: Neural voice conversion lab
+on:
+  push:
+    branches: ['lab/**']
+    paths:
+      - 'neural-voice/**'
+      - '.github/workflows/neural-voice.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check -r neural-voice/requirements.txt
+      - run: python neural-voice/install_models.py model-cache
+      - run: sudo apt-get update -q && sudo apt-get install -y espeak-ng
+      - run: |
+          mkdir -p neural-results
+          espeak-ng -v ru -s 150 -p 35 -w neural-results/source.wav 'Проверяем преобразование тембра голоса.'
+          espeak-ng -v ru+f3 -s 155 -p 65 -w neural-results/reference.wav 'Это другой синтетический голос для проверки.'
+          python neural-voice/test_real.py model-cache neural-results/source.wav neural-results/reference.wav neural-results/converted.wav | tee neural-results/test.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-OpenVoice-Audio-QA
+          path: neural-results/
+          if-no-files-found: error

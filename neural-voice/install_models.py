@@ -1,0 +1,47 @@
+"""Explicit first-time model installation; no code execution from model repository."""
+import hashlib
+import json
+from pathlib import Path
+import urllib.request
+import shutil
+import sys
+import tempfile
+import os
+
+REPO="moonbox-dev/OpenVoiceV2-ONNX"
+FILES={"int8/ref_encoder.onnx":"2e8b8b34c880","int8/converter.onnx":"17c254cb33ca"}
+def install(dest):
+    dest=Path(dest);dest.mkdir(parents=True,exist_ok=True)
+    with urllib.request.urlopen("https://huggingface.co/api/models/"+REPO+"?blobs=true",timeout=60) as response:
+        meta=json.load(response)
+    if meta.get("id")!=REPO:raise RuntimeError("Unexpected repository")
+    revision=meta["sha"]
+    siblings={f["rfilename"]:f for f in meta["siblings"]}
+    for name,prefix in FILES.items():
+        f=siblings[name];digest=f.get("lfs",{}).get("sha256","")
+        if len(digest)!=64 or not digest.startswith(prefix):raise RuntimeError("Published model revision changed: "+name)
+        size=f.get("size") or f.get("lfs",{}).get("size")
+        if not isinstance(size,int) or not 0<size<100_000_000:raise RuntimeError("Unexpected model size")
+        target=dest/Path(name).name
+        if target.is_file() and target.stat().st_size==size and hashlib.sha256(target.read_bytes()).hexdigest()==digest:continue
+        fd,tmp=tempfile.mkstemp(dir=dest,suffix=".part");os.close(fd)
+        try:
+            h=hashlib.sha256();n=0
+            with urllib.request.urlopen(f"https://huggingface.co/{REPO}/resolve/{revision}/{name}",timeout=120) as src,open(tmp,"wb") as out:
+                while chunk:=src.read(1024*1024):
+                    n+=len(chunk)
+                    if n>size:raise RuntimeError("Oversized download")
+                    h.update(chunk);out.write(chunk)
+            if n!=size or h.hexdigest()!=digest:raise RuntimeError("Download integrity failed")
+            os.replace(tmp,target)
+        finally:
+            if os.path.exists(tmp):os.unlink(tmp)
+        print(target.name,size,digest,flush=True)
+    licenses=[k for k in siblings if k.lower() in ("license","license.txt","license.md")]
+    if not licenses:raise RuntimeError("Model license missing")
+    with urllib.request.urlopen(f"https://huggingface.co/{REPO}/resolve/{revision}/{licenses[0]}",timeout=30) as src:
+        notice=src.read(65537)
+    if len(notice)>65536 or b"MIT" not in notice:raise RuntimeError("Unexpected model license")
+    (dest/"LICENSE.txt").write_bytes(notice)
+    (dest/"provenance.json").write_text(json.dumps({"repository":REPO,"revision":revision,"files":{k:siblings[k].get("lfs",{}).get("sha256") for k in FILES}},indent=2))
+if __name__=="__main__":install(sys.argv[1] if len(sys.argv)>1 else "models/openvoice")
