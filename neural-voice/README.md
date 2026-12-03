@@ -67,3 +67,5 @@ Neural LIVE volume remains adjustable during playback (0–50%). Zero silences q
 In the full portable Windows package, the header mode button opens the other bundled application only when idle and then closes this window. Standalone packages require the sibling application; no microphone starts automatically.
 
 Experimental manual 600 ms context: 300 ms hop, 60 ms overlap, 240 ms left context. Buffer lower bound 660 ms, excludes actual device and compute delay. Preflight still requires max compute <=240 ms; automatic selection remains unchanged. Prior independent English four-speaker diagnostic is not a Russian listening or hardware latency guarantee.
+
+My voices: local named profiles remember the WAV location, exact file digest and conversion strength (up to 64 profiles). No audio or embeddings are copied, no permission is persisted. Re-selecting requires permission again, changed/missing files cannot be loaded. Removing a profile never removes its WAV. Keep original recordings in a stable local folder.
