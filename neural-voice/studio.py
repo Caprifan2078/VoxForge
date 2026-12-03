@@ -13,6 +13,7 @@ from voice_gallery import available, gallery_root
 from record_audio import microphone_wav
 from reference_quality import inspect_reference,trim_reference_edges
 from streaming import live_session, STABLE, FAST
+from cpu_calibration import calibrate
 
 def default_models():
     if getattr(sys,"frozen",False):
@@ -61,6 +62,7 @@ def main(qa=None):
     default_threads=min(4,os.cpu_count() or 1)
     cpu_choice=ttk.Combobox(cpu_row,state="readonly",width=24,values=["По умолчанию"]+[str(n) for n in range(1,min(8,os.cpu_count() or 1)+1)])
     cpu_choice.current(0);cpu_choice.pack(side="left",padx=6);widgets.append(cpu_choice)
+    calibrate_btn=ttk.Button(cpu_row,text="Подобрать CPU",command=lambda:calibrate_cpu());calibrate_btn.pack(side="left");widgets.append(calibrate_btn)
     def selected_threads():
         return default_threads if cpu_choice.current()==0 else int(cpu_choice.get())
     field("source","Исходная речь (PCM16 WAV, 1–20 с)","open")
@@ -122,6 +124,25 @@ def main(qa=None):
     def publish_progress(value):
         nonlocal live_progress
         live_progress=value
+    def calibrate_cpu():
+        nonlocal busy,live_progress
+        if busy:return
+        if not voices:status.set("Для калибровки нужна встроенная синтетическая галерея");return
+        path=vals["models"].get().strip()
+        if not path:status.set("Укажите папку моделей");return
+        fixture=voices[0][2]
+        candidates=sorted({1,min(2,os.cpu_count() or 1),default_threads})
+        busy=True;cancelled.clear();live_progress=None;stop_audio()
+        for w in widgets:w.configure(state="disabled")
+        listen.configure(state="disabled");stop.configure(state="normal")
+        status.set("Калибровка CPU на встроенном образце, без микрофона…")
+        def work():
+            try:
+                ref=read_wav(fixture)
+                result=calibrate(lambda n:get_model(path,n),ref,candidates,cancelled.is_set,publish_progress)
+                results.put((True,("calibration",result)))
+            except Exception as e:results.put((False,str(e)))
+        threading.Thread(target=work,daemon=False).start()
     def check_reference():
         nonlocal busy
         if busy:return
@@ -345,7 +366,8 @@ def main(qa=None):
         except queue.Empty:
             if busy and live_progress and not cancelled.is_set():
                 p=live_progress
-                if p['phase']=='preflight':status.set('LIVE: подготовка модели / проверка процессора')
+                if p['phase']=='calibration':status.set(f"Калибровка CPU: {p['threads']} потока, микрофон выключен")
+                elif p['phase']=='preflight':status.set('LIVE: подготовка модели / проверка процессора')
                 elif not p.get('hops'):status.set('LIVE: накопление первых аудиоблоков')
                 else:
                     phase='LIVE активен' if p['phase']=='playing' else 'LIVE: буферизация'
@@ -356,6 +378,11 @@ def main(qa=None):
             voice_choice.configure(state="readonly");cpu_choice.configure(state="readonly")
             stop.configure(state="disabled")
             if ok and data is None:status.set("Модели проверены. Выберите исходник и образец.")
+            elif ok and len(data)==2 and data[0]=="calibration":
+                _,m=data
+                cpu_choice.set(str(m["threads"]))
+                timings="; ".join(f"{p['threads']} пот.: {p['max_ms']:.0f} мс" for p in m["profiles"])
+                status.set(f"Выбрано CPU {m['threads']} пот. • {timings}. Замер вычислений, не задержка LIVE.")
             elif ok and len(data)==2 and data[0]=="quality":
                 _,m=data
                 hints={"very_quiet":"слишком тихо","clipping":"перегрузка","dc_offset":"смещение сигнала","short_active":"мало активного звука","mostly_quiet":"много тишины","stereo_cancellation":"каналы взаимно гасятся"}

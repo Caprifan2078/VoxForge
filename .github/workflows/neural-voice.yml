@@ -23,6 +23,7 @@ jobs:
       - run: python neural-voice/test_level.py
       - run: python neural-voice/test_record.py
       - run: python neural-voice/test_reference_quality.py
+      - run: python neural-voice/test_cpu_calibration.py
       - run: python neural-voice/test_streaming.py
       - run: python -m py_compile neural-voice/studio.py neural-voice/install_models.py
       - uses: actions/cache@v4
