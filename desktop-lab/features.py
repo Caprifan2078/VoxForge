@@ -125,3 +125,48 @@ def discord_output(rows,input_id):
 def live_voice_choice(current,target):
     """The active native engine mode is fixed. Other parameters may change at block boundaries."""
     return validate_preset(current)[1]==validate_preset(target)[1]
+
+def route_key(row):
+    # Stable identity, never an old PortAudio index.
+    _,name,_,host,inc,out=row
+    return (name,host,inc,out)
+
+def validate_route(value):
+    if not isinstance(value,dict) or set(value)!={"input","output"}:raise ValueError("Invalid saved route")
+    result={}
+    for side in ("input","output"):
+        key=value[side]
+        if not isinstance(key,(list,tuple)) or len(key)!=4:raise ValueError("Invalid audio device identity")
+        name,host,inc,out=key
+        if not all(isinstance(s,str) and 0<len(s)<=512 and not any(ord(c)<32 for c in s) for s in (name,host)):raise ValueError("Invalid device name")
+        if not all(type(n)==int and 0<=n<=1024 for n in (inc,out)):raise ValueError("Invalid device channels")
+        if (inc if side=="input" else out)<=0:raise ValueError("Invalid device direction")
+        result[side]=tuple(key)
+    if result["input"][1]!=result["output"][1] or result["input"]==result["output"]:raise ValueError("Incompatible route")
+    return result
+
+def resolve_route(rows,value):
+    if value is None:return None
+    keys=validate_route(value)
+    matches=[[r[0] for r in rows if route_key(r)==keys[side]] for side in ("input","output")]
+    if any(len(m)!=1 for m in matches) or matches[0][0]==matches[1][0]:return None
+    a,b=(next(r for r in rows if r[0]==m[0]) for m in matches)
+    return (a[0],b[0]) if a[2]==b[2] else None
+
+def route_path():
+    return preset_path().with_name("audio-route.json")
+
+def load_route(path):
+    path=Path(path)
+    if not path.exists():return None
+    if path.stat().st_size>8192:raise ValueError("Saved route too large")
+    return validate_route(json.loads(path.read_text(encoding="utf-8")))
+
+def save_route(path,value):
+    values=validate_route(value);path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(prefix=".route-",dir=path.parent)
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8") as out:json.dump(values,out,ensure_ascii=False)
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
