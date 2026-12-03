@@ -10,7 +10,7 @@ import sys
 import subprocess
 from voice_converter import run, VoiceConverter, read_wav
 from install_models import install
-from voice_gallery import available, gallery_root
+from voice_gallery import available, gallery_root, VOICES
 import voice_bank
 from record_audio import microphone_wav
 from reference_quality import inspect_reference,trim_reference_edges
@@ -191,6 +191,8 @@ def main(qa=None):
     volume_btn=ttk.Checkbutton(frame,text="Согласовать громкость результата с исходником (до 3 дБ)",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
     trim_ref=tk.BooleanVar(value=False)
     trim_cb=ttk.Checkbutton(frame,text="Убрать тишину по краям эталона (эксперимент)",variable=trim_ref);trim_cb.pack(anchor="w");widgets.append(trim_cb)
+    pooled_ref=tk.BooleanVar(value=False)
+    pooled_cb=ttk.Checkbutton(frame,text="Усреднить 3 фрагмента эталона (эксперимент, 15–20 с)",variable=pooled_ref);pooled_cb.pack(anchor="w");widgets.append(pooled_cb)
     status=tk.StringVar(value="Выберите готовый голос или свой образец")
     consent=tk.BooleanVar(value=False)
     # A permission confirmation applies to the selected reference, not every future file.
@@ -201,13 +203,14 @@ def main(qa=None):
     results=queue.Queue();busy=False
     cached_key=None;cached_model=None;last_output=None
     auto_threads=AutoThreads()
-    def get_model(path,threads):
+    def get_model(path,threads,pooled=False):
         nonlocal cached_key,cached_model
         key=(Path(path).resolve(),threads)
         if cached_key!=key or cached_model is None:
             # Release the previous sessions before allocating a new thread pool.
             cached_model=None;cached_key=None
             cached_model=VoiceConverter(key[0],threads=threads);cached_key=key
+        cached_model.reference_mode="pooled" if pooled else "whole"
         return cached_model
     cancelled=threading.Event()
     live_progress=None
@@ -297,7 +300,7 @@ def main(qa=None):
         if busy:return
         if not consent.get() or not all(v.get() for v in vals.values()):status.set("Укажите все файлы и подтвердите разрешение");return
         args={k:v.get() for k,v in vals.items()}
-        amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads()
+        amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();pooled=pooled_ref.get()
         if Path(args["output"]).exists() and not messagebox.askyesno("Сохранить","Заменить существующий выходной файл?"):return
         busy=True;cancelled.clear();stop_audio()
         for w in widgets:w.configure(state="disabled")
@@ -306,7 +309,7 @@ def main(qa=None):
         def work():
             try:
                 path=Path(args["models"]).resolve()
-                model=get_model(path,threads)
+                model=get_model(path,threads,pooled)
                 stats=run(args["source"],args["reference"],args["output"],path,model=model,cancel=cancelled.is_set,strength=amount,match_volume=level_match,trim_reference=trim)
                 results.put((True,(stats,args["output"])))
             except Exception as e:results.put((False,str(e)))
@@ -352,7 +355,7 @@ def main(qa=None):
             except RuntimeError:
                 route=None;discord_input=None;route_status.set("Выход изменился — настройте заново");raise
             profile=(None,STABLE,FAST,RAPID,SHORT)[profile_choice.current()]
-            amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();automatic_cpu=cpu_choice.current()==0
+            amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();automatic_cpu=cpu_choice.current()==0;pooled=pooled_ref.get()
             if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
             path=Path(vals["models"].get()).resolve();reference_path=vals["reference"].get()
         except Exception as e:status.set(str(e));return
@@ -372,7 +375,7 @@ def main(qa=None):
                     # No personal recordings or calibration results written to disk.
                     chosen_threads=auto_threads.select((path,tuple(candidates)),lambda:calibrate(lambda n:get_model(path,n),ref,candidates,cancelled.is_set,publish_progress),cancelled.is_set)
                 if cancelled.is_set():raise InterruptedError("LIVE cancelled before microphone opened")
-                model=get_model(path,chosen_threads)
+                model=get_model(path,chosen_threads,pooled)
                 devices=current_devices()
                 input_id=confirm_device(input_device,devices);output_id=confirm_device(output_device,devices)
                 stats=live_session(model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match,progress=publish_progress,output_level=live_level)
@@ -477,7 +480,7 @@ def main(qa=None):
                 canvas.yview_moveto(pos);check_footer()
             status.set("Проверка длинного сообщения: "+"Обработка аудио и проверка состояния. "*5)
             check_footer()
-            if len(voices)!=8:raise AssertionError("Bundled gallery incomplete")
+            if len(voices)!=len(VOICES):raise AssertionError("Bundled gallery incomplete")
             if root.cget("background")!="#111827" or canvas.cget("background")!="#111827":raise AssertionError("Dark theme not applied")
             canvas.yview_moveto(0.);root.update_idletasks()
             if not live_btn.winfo_ismapped() or live_btn.winfo_rooty()+live_btn.winfo_height()>footer.winfo_rooty():raise AssertionError("LIVE action not visible above footer at minimum size")
