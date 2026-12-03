@@ -90,3 +90,33 @@ class Soundboard:
                 j=i*channels+c
                 out[j]=max(-32768,min(32767,out[j]+value))
         self.position+=count
+
+def device_catalog(devices,hosts,defaults=(-1,-1)):
+    """Readable audio labels. Never select or open a device implicitly."""
+    rows=[];inputs={};outputs={}
+    for i,d in enumerate(devices):
+        api=int(d["hostapi"])
+        if not 0<=api<len(hosts):raise ValueError("Invalid host API")
+        name=str(d["name"]);host=str(hosts[api]["name"])
+        inc=int(d["max_input_channels"]);out=int(d["max_output_channels"])
+        rows.append((i,name,api,host,inc,out))
+        label=f"{name} · {host} · #{i}"
+        if inc>0:inputs[("Системный · " if i==defaults[0] else "")+label]=i
+        if out>0:outputs[("Системный · " if i==defaults[1] else "")+label]=i
+    return rows,inputs,outputs
+
+def discord_output(rows,input_id):
+    """Offer exactly one matched VB-CABLE pair on the selected input API."""
+    import re
+    def endpoint(name):
+        m=re.match(r"^\s*(CABLE(?:-[A-D])?)\s+(Input|Output)(?:\s|\(|$)",name,re.I)
+        return (m.group(1).upper(),m.group(2).lower()) if m else None
+    source=next((x for x in rows if x[0]==input_id and x[4]>0),None)
+    if source is None or endpoint(source[1]):return None
+    pairs=[]
+    for row in rows:
+        match=endpoint(row[1])
+        if row[0]==input_id or row[2]!=source[2] or row[5]<=0 or not match or match[1]!="input":continue
+        peers=[x for x in rows if x[2]==row[2] and x[4]>0 and x[0]!=row[0] and endpoint(x[1])==(match[0],"output")]
+        if len(peers)==1:pairs.append((row[0],peers[0][1]))
+    return pairs[0] if len(pairs)==1 else None

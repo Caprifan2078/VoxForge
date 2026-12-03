@@ -13,3 +13,6 @@ CI now also attempts to package a directory-based portable Windows EXE via PyIns
 Custom voices: create a named preset from pitch, formants, noise mix and the selected preset effect; uses the fixed hybrid DSP engine. Saved atomically in local user config. Soundboard: one imported PCM16 48 kHz WAV mono/stereo up to 10 seconds; mixed into the selected LIVE output with bounded volume, edge fades and saturation. No direct playback through an unrelated device; no physical routing test yet. Four feature tests include 2,000 start/mix/stop cycles on both desktop CI platforms.
 
 Master output volume controls microphone and Soundboard together. At zero, clip playback advances silently; the clip gain remains a separate relative control. Verify both mono and stereo outputs on real hardware before deployment.
+
+## LIVE Studio layout experiment
+Visible voice library, separate physical microphone/output selectors with system default labels, explicit Discord cable pairing, mic activity and input peak meter, master volume percentage, and compact Soundboard. The microphone remains closed until explicit Start and safe output confirmation. The packaged self-test now opens the real window and checks controls at 820×610 and 940×650. Physical audio routing and end-to-end delay still require device tests.
