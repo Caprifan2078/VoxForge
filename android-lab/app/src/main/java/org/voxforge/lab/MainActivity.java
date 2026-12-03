@@ -133,16 +133,26 @@ public final class MainActivity extends Activity {
             if(minIn<=0||minOut<=0)throw new IllegalStateException("Устройство не поддерживает 48 кГц PCM16");
             AudioFormat inf=new AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build();
             AudioFormat outf=new AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build();
+            if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
+                throw new SecurityException("Разрешение микрофона отозвано");
             rec=new AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION).setAudioFormat(inf).setBufferSizeInBytes(Math.max(minIn,FRAME*4)).build();
             out=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(outf).setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(Math.max(minOut,FRAME*4)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build();
             if(rec.getState()!=AudioRecord.STATE_INITIALIZED||out.getState()!=AudioTrack.STATE_INITIALIZED||!out.setPreferredDevice(target))throw new IllegalStateException("Не удалось открыть выбранное аудиоустройство");
-            activeOutput=out;out.setVolume(0);out.play();rec.startRecording();
+            activeOutput=out;out.setVolume(0);out.play();
+            if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
+                throw new SecurityException("Разрешение микрофона отозвано");
+            rec.startRecording();
             short[] in=new short[FRAME], wet=new short[FRAME], zeros=new short[FRAME];
             int pos=0,blocks=0,over=0,routeMiss=0;long sum=0;float lastGain=0;boolean hadRoute=false;
+            long lastInput=System.nanoTime();
             while(running){
                 int n=rec.read(in,pos,FRAME-pos,AudioRecord.READ_NON_BLOCKING);
                 if(n<0)throw new IllegalStateException("Ошибка микрофона: "+n);
-                if(n==0){Thread.sleep(1);continue;}
+                if(n==0){
+                    if(System.nanoTime()-lastInput>3_000_000_000L)throw new IllegalStateException("Нет данных микрофона");
+                    Thread.sleep(1);continue;
+                }
+                lastInput=System.nanoTime();
                 pos+=n;if(pos<FRAME)continue;pos=0;
                 long a=System.nanoTime();
                 if(!process(h,in,wet,pitch))throw new IllegalStateException("Ошибка DSP");
@@ -152,14 +162,17 @@ public final class MainActivity extends Activity {
                 else {hadRoute=true;routeMiss=0;}
                 float desired=route&&running?gain:0;
                 if(desired!=lastGain){out.setVolume(desired);lastGain=desired;}
-                int offset=0;
+                int offset=0;long lastWrite=System.nanoTime();
                 while(running&&offset<FRAME){
                     boolean allowed=safeRoute(out,target)&&running;
                     if(!allowed&&lastGain!=0){out.setVolume(0);lastGain=0;}
                     int w=out.write(allowed?wet:zeros,offset,FRAME-offset,AudioTrack.WRITE_NON_BLOCKING);
                     if(w<0)throw new IllegalStateException("Ошибка выхода: "+w);
-                    if(w==0){Thread.sleep(1);continue;}
-                    offset+=w;
+                    if(w==0){
+                        if(System.nanoTime()-lastWrite>1_000_000_000L)throw new IllegalStateException("Выход не принимает аудио");
+                        Thread.sleep(1);continue;
+                    }
+                    lastWrite=System.nanoTime();offset+=w;
                 }
                 if(++blocks==50){
                     final String label=String.format(java.util.Locale.ROOT,"DSP %.2f мс / 10 мс • просрочено %d • алгоритм %.1f мс",sum/50e6,over,alg/48.0);
@@ -168,7 +181,7 @@ public final class MainActivity extends Activity {
                     blocks=0;sum=0;over=0;
                 }
             }
-        }catch(Exception e){end="Ошибка: "+e.getMessage();}
+        }catch(SecurityException e){end="Нет разрешения на микрофон";}catch(Exception e){end="Ошибка: "+e.getMessage();}
         finally{
             running=false;
             if(out!=null){try{out.setVolume(0);out.pause();out.flush();}catch(RuntimeException ignored){}try{out.release();}catch(RuntimeException ignored){}}
