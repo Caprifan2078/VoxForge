@@ -70,6 +70,8 @@ jobs:
           apk=android-lab/app/build/outputs/apk/debug/app-debug.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
           unzip -l "$apk" | grep 'lib/.*/libvoxlab.so'
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$apk"
+          python3 android-lab/qa/check_elf_alignment.py "$apk"
           for abi in arm64-v8a armeabi-v7a x86_64; do unzip -p "$apk" "lib/$abi/libvoxlab.so" > /dev/null; done
           sha256sum "$apk" | tee android-lab/app/build/outputs/apk/debug/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
@@ -132,7 +134,7 @@ jobs:
             adb shell uiautomator dump /sdcard/voxlab-after.xml
             adb pull /sdcard/voxlab-after.xml emulator-qa/no-headphones.xml
             python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/no-headphones.xml'); assert any('Нужны' in n.get('text','') and 'наушники' in n.get('text','').lower() for n in x.iter('node'))"
-            python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/no-headphones.xml'); n=next(n for n in x.iter('node') if 'СТУДИЯ' in n.get('text','').upper() and n.get('clickable')=='true'); a,b,c,d=map(int,re.findall(r'\\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-studio
+            python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/no-headphones.xml'); n=next(n for n in x.iter('node') if 'СТУДИЯ' in n.get('text','').upper() and n.get('clickable')=='true'); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-studio
             adb shell input tap $(cat /tmp/voxlab-studio)
             adb shell uiautomator dump /sdcard/voxlab-studio.xml
             adb pull /sdcard/voxlab-studio.xml emulator-qa/studio.xml

@@ -25,3 +25,5 @@ QA: synthetic Russian speech plus fixed noise and hum is rendered by the actual 
 0.5: separate Studio Activity, maximum 30-second local recording, no simultaneous playback and microphone capture, offline DSP render with declared delay compensation, original/result playback and explicit WAV export. Temporary files in app cache, deleted on orderly activity destruction. No claim of physical capture verification.
 
 Android instrumentation tests the actual packaged JNI library on the emulator (six modes, 1500 frames, exact dry PCM and WAV render), plus Studio navigation screenshot. This test deliberately does not access the microphone or speakers.
+
+0.5.1: Android 64-bit native load segments must be 16 KiB aligned; CI checks ELF headers and APK zip alignment. This is a package compatibility check, not a physical 16 KiB device test.
