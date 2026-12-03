@@ -85,6 +85,10 @@ def main():
     results=queue.Queue();busy=False
     cached_path=None;cached_model=None;last_output=None
     cancelled=threading.Event()
+    live_progress=None
+    def publish_progress(value):
+        nonlocal live_progress
+        live_progress=value
     def record_now(kind):
         nonlocal busy
         if busy:return
@@ -157,7 +161,7 @@ def main():
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
     def begin_live():
-        nonlocal busy
+        nonlocal busy,live_progress
         if busy:return
         if not consent.get() or not vals["reference"].get() or not vals["models"].get():
             status.set("Выберите эталон и подтвердите разрешение");return
@@ -182,6 +186,7 @@ def main():
         busy=True;cancelled.clear();stop_audio()
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled");stop.configure(state="normal")
+        live_progress=None
         status.set(f"LIVE: загрузка модели; быстрый режим проверяет CPU. Выход {live_gain*100:.0f}%.")
         def work():
             nonlocal cached_path,cached_model
@@ -189,7 +194,7 @@ def main():
                 ref=read_wav(reference_path)
                 if cached_path!=path or cached_model is None:
                     cached_model=VoiceConverter(path);cached_path=path
-                stats=live_session(cached_model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match)
+                stats=live_session(cached_model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match,progress=publish_progress)
                 results.put((True,("live",stats)))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
@@ -224,11 +229,18 @@ def main():
     status_label=ttk.Label(footer,textvariable=status,wraplength=480);status_label.pack(side="left",fill="x",expand=True)
     footer.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-220)))
     def poll():
-        nonlocal busy,last_output
+        nonlocal busy,last_output,live_progress
         try:ok,data=results.get_nowait()
-        except queue.Empty:pass
+        except queue.Empty:
+            if busy and live_progress and not cancelled.is_set():
+                p=live_progress
+                if p['phase']=='preflight':status.set('LIVE: подготовка модели / проверка процессора')
+                elif not p.get('hops'):status.set('LIVE: накопление первых аудиоблоков')
+                else:
+                    phase='LIVE активен' if p['phase']=='playing' else 'LIVE: буферизация'
+                    status.set(f"{phase} • блоки {p['hops']} • CPU {p['compute_ms']:.0f}/{p['budget_ms']} мс • очередь {p['queued_input_ms']} мс")
         else:
-            busy=False
+            busy=False;live_progress=None
             for w in widgets:w.configure(state="normal")
             voice_choice.configure(state="readonly")
             stop.configure(state="disabled")

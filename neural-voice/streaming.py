@@ -77,6 +77,23 @@ class Stitcher:
     def reset(self):
         self.tail=None;self.count=0
 
+class CaptureAssembler:
+    """Collect exact 20 ms PCM blocks, retaining only the required overlap/context."""
+    def __init__(self,config=STABLE):
+        self.config=config
+        self.pending=bytearray(config.device_context*2)
+    def push(self,pcm):
+        if len(pcm)!=BLOCK*2:raise ValueError("Invalid capture block")
+        self.pending.extend(pcm)
+        c=self.config
+        if len(self.pending)<c.device_window*2:return None
+        if len(self.pending)!=c.device_window*2:raise ValueError("Capture framing drift")
+        window=np.frombuffer(self.pending[:c.device_window*2],dtype="<i2").astype(np.float32)/32768
+        del self.pending[:c.device_hop*2]
+        x=resample_poly(window,147,320).astype(np.float32)
+        if x.shape!=(c.window,):raise ValueError("Capture resampling length")
+        return x
+
 class AudioBuffers:
     """Bounded duplex transport; callback never runs inference or waits for worker."""
     def __init__(self,channels,config=STABLE):
@@ -87,6 +104,7 @@ class AudioBuffers:
         self.current=b"";self.offset=0;self.started=False
         self.silence=bytes(BLOCK*channels*2)
         self.error=None
+        self.captured_blocks=0;self.played_blocks=0
     def exchange(self,indata,outdata,frames):
         if frames!=BLOCK or len(indata)!=BLOCK*2 or len(outdata)!=len(self.silence):
             self.error="Unexpected audio block size"
@@ -94,7 +112,7 @@ class AudioBuffers:
             return False
         outdata[:]=self.silence
         if self.error:return False
-        try:self.input.put_nowait(bytes(indata))
+        try:self.input.put_nowait(bytes(indata));self.captured_blocks+=1
         except queue.Full:
             self.error="Capture backlog; neural CPU too slow";return False
         if not self.started:
@@ -106,7 +124,7 @@ class AudioBuffers:
             except queue.Empty:
                 self.error="Neural output underrun; stopped instead of sending dry voice";return False
         end=self.offset+len(self.silence)
-        outdata[:]=self.current[self.offset:end];self.offset=end
+        outdata[:]=self.current[self.offset:end];self.offset=end;self.played_blocks+=1
         return True
     def publish(self,mono,gain=.25):
         if not math.isfinite(gain) or not 0<=gain<=.5:raise ValueError("Unsafe output gain")
@@ -146,7 +164,7 @@ def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_c
     limit=config.hop_ms*.8/1000
     return {"max_seconds":max(times),"limit_seconds":limit,"eligible":max(times)<=limit}
 
-def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False):
+def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None):
     """Actual mic -> selected output. Delayed prototype; requires physical testing."""
     import sounddevice as sd
     if not 0<strength<=1:raise ValueError("LIVE neural strength must be positive")
@@ -159,6 +177,7 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     try:sd.check_output_settings(device=output_id,channels=1,dtype="int16",samplerate=DEVICE_RATE)
     except sd.PortAudioError:
         channels=2;sd.check_output_settings(device=output_id,channels=2,dtype="int16",samplerate=DEVICE_RATE)
+    if progress:progress({"phase":"preflight","hops":0})
     model.reference_embedding(reference)
     if cancel():return {"hops":0,"max_compute_seconds":0.}
     if config==FAST:
@@ -176,7 +195,8 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
             outdata[:]=bytes(len(outdata));raise sd.CallbackAbort
         if not buffers.exchange(indata,outdata,frames):raise sd.CallbackAbort
     # Worker holds at most one window plus a capture block. No unbounded queue.
-    pending=bytearray(config.device_context*2);max_compute=0.
+    assembler=CaptureAssembler(config);max_compute=0.
+    if progress:progress({"phase":"buffering","hops":0})
     with sd.RawStream(device=(input_id,output_id),channels=(1,channels),
                       dtype="int16",samplerate=DEVICE_RATE,blocksize=BLOCK,
                       latency="high",callback=callback) as stream:
@@ -184,18 +204,22 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
             while not cancel():
                 if buffers.error:raise RuntimeError(buffers.error)
                 if not stream.active:raise RuntimeError("Audio stream stopped")
-                try:pending.extend(buffers.input.get(timeout=.1))
+                try:pcm=buffers.input.get(timeout=.1)
                 except queue.Empty:continue
-                if len(pending)<config.device_window*2:continue
                 begin=time.perf_counter()
-                window=np.frombuffer(pending[:config.device_window*2],dtype="<i2").astype(np.float32)/32768
-                del pending[:config.device_hop*2]
-                source=resample_poly(window,147,320).astype(np.float32)
+                source=assembler.push(pcm)
+                if source is None:continue
                 out=stitch.push(source)
-                max_compute=max(max_compute,time.perf_counter()-begin)
+                compute=time.perf_counter()-begin
+                max_compute=max(max_compute,compute)
                 if cancel():break
                 if buffers.error:raise RuntimeError(buffers.error)
                 buffers.publish(out,gain)
+                if progress:
+                    progress({"phase":"playing" if buffers.started else "buffering","hops":stitch.count,
+                              "compute_ms":compute*1000,"budget_ms":config.hop_ms,
+                              "queued_input_ms":buffers.input.qsize()*20,
+                              "played_seconds":buffers.played_blocks*.02})
         finally:
             # Never drain buffered transformed speech after Stop/error.
             stream.abort()

@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,STABLE,StreamConfig,probe_profile
+from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,STABLE,StreamConfig,probe_profile,CaptureAssembler
 class StreamingTests(unittest.TestCase):
     def test_identity(self):
         x=np.sin(np.arange(HOP*4+OVERLAP)*.03).astype(np.float32)*.2
@@ -73,6 +73,44 @@ class StreamingTests(unittest.TestCase):
         w=np.zeros(FAST.window,dtype=np.float32);w[:FAST.context]=.5
         stitch=Stitcher(forbidden,FAST)
         self.assertFalse(np.any(stitch.push(w)))
+    def test_assembler_alignment(self):
+        for c in (STABLE,FAST):
+            a=CaptureAssembler(c)
+            count=0
+            for i in range(6000):
+                raw=(np.arange(BLOCK,dtype=np.int32)+i*BLOCK)%1000-500
+                x=a.push(raw.astype("<i2").tobytes())
+                self.assertLess(len(a.pending),c.device_window*2)
+                if x is not None:
+                    self.assertEqual(x.shape,(c.window,));count+=1
+            expected=(6000*BLOCK+c.device_context-c.device_window)//c.device_hop+1
+            self.assertEqual(count,expected)
+            with self.assertRaises(ValueError):a.push(b"x")
+    def test_virtual_clock_jitter(self):
+        # 60 s per profile/channel, deterministic 20 ms callback clock.
+        # This is simulated scheduling, not a physical audio latency test.
+        for c in (STABLE,FAST):
+            for channels in (1,2):
+                b=AudioBuffers(channels,c);a=CaptureAssembler(c)
+                s=Stitcher(lambda x,i:x,c);pending=None;ready=0;submitted=0
+                inp=np.full(BLOCK,3000,dtype="<i2").tobytes()
+                out=bytearray(BLOCK*channels*2)
+                for tick in range(3000):
+                    if pending is not None and tick>=ready:
+                        b.publish(pending);pending=None
+                    self.assertTrue(b.exchange(inp,out,BLOCK),b.error)
+                    if pending is None:
+                        while not b.input.empty():
+                            x=a.push(b.input.get_nowait())
+                            if x is not None:
+                                pending=s.push(x);submitted+=1
+                                # Deterministic compute jitter up to 440 ms.
+                                ready=tick+5+(submitted*7)%18
+                                break
+                self.assertGreater(b.played_blocks,2700)
+                self.assertIsNone(b.error)
+                self.assertLessEqual(b.output.qsize(),3)
+                self.assertGreater(submitted,50)
     def test_capture_bound(self):
         b=AudioBuffers(1);out=bytearray(BLOCK*2)
         for _ in range(150):self.assertTrue(b.exchange(bytes(BLOCK*2),out,BLOCK))
