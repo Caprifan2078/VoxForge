@@ -20,3 +20,5 @@ Visible voice library, separate physical microphone/output selectors with system
 Audio route memory: the last successfully started microphone/output pair is stored locally by exact name, API and capabilities. If a device is missing or ambiguous, select it again. The safe-output confirmation always resets; microphone never starts automatically.
 
 In the full portable Windows package, the header mode button opens the other bundled application only when idle and then closes this window. Standalone packages require the sibling application; no microphone starts automatically.
+
+F1–F12 select the first twelve built-in processed voices while the LIVE Studio window has focus. Keys are shown in the catalog. No global hotkeys and no automatic microphone start; modal dialogs and incompatible active modes are guarded.
