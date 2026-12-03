@@ -18,6 +18,18 @@ jobs:
       - run: cmake -S android-lab/native -B build-lab -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build-lab --parallel 2
       - run: ctest --test-dir build-lab --output-on-failure -V
+      - name: Reproducible Russian speech evaluation
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y espeak-ng ffmpeg
+          espeak-ng -v ru -s 150 -w /tmp/speech.wav 'Проверяем качество изменения голоса. Тихая речь и звонкие согласные должны оставаться разборчивыми. Это синтетический тест, а не живой микрофон.'
+          ffmpeg -hide_banner -loglevel error -y -i /tmp/speech.wav -ar 48000 -ac 1 -c:a pcm_s16le /tmp/voxlab-48.wav
+          python3 android-lab/qa/speech_eval.py build-lab/voxlab_render /tmp/voxlab-48.wav speech-eval
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Lab-Speech-Evaluation
+          path: speech-eval/
+          if-no-files-found: error
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -56,4 +68,42 @@ jobs:
         with:
           name: VoxForge-Lab-Lint
           path: android-lab/app/build/reports/
+          if-no-files-found: ignore
+  emulator-smoke:
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Lab-Android-debug
+          path: apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb install apk/app-debug.apk
+            adb shell am start -W -n org.voxforge.lab/.MainActivity
+            adb shell pidof org.voxforge.lab
+            adb shell uiautomator dump /sdcard/voxlab.xml
+            mkdir -p emulator-qa
+            adb pull /sdcard/voxlab.xml emulator-qa/ui.xml
+            adb exec-out screencap -p > emulator-qa/screen.png
+            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/ui.xml'); assert any('VOXFORGE / LAB' in n.get('text','') for n in x.iter('node'))"
+            adb shell am force-stop org.voxforge.lab
+            adb shell am start -W -n org.voxforge.lab/.MainActivity
+            adb shell pidof org.voxforge.lab
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VoxForge-Lab-Emulator-Smoke
+          path: emulator-qa/
           if-no-files-found: ignore

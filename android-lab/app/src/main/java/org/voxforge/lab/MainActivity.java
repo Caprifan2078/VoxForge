@@ -20,6 +20,7 @@ public final class MainActivity extends Activity {
     private static native boolean process(long h,short[] in,short[] out,float pitch,float formants,float noiseMix);
     private static native void destroy(long h);
     private static native long openOboe();
+    private static native boolean startOboe(long h);
     private static native int readOboe(long h,short[] dst,int offset,int count);
     private static native void closeOboe(long h);
     private volatile boolean running;
@@ -170,6 +171,7 @@ public final class MainActivity extends Activity {
             if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
                 throw new SecurityException("Разрешение микрофона отозвано");
             if(rec!=null)rec.startRecording();
+            else if(!startOboe(capture))throw new IllegalStateException("Oboe: микрофон не запустился");
             short[] in=new short[FRAME], wet=new short[FRAME], zeros=new short[FRAME];
             int pos=0,blocks=0,over=0,routeMiss=0;long sum=0;float lastGain=0;boolean hadRoute=false;
             long lastInput=System.nanoTime();

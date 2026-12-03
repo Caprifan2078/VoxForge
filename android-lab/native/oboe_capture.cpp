@@ -38,7 +38,7 @@ struct Capture {
          ->setErrorCallback(state);
         if(b.openStream(stream)!=oboe::Result::OK||!stream)return false;
         if(stream->getSampleRate()!=voxlab::rate||stream->getChannelCount()!=1||stream->getFormat()!=oboe::AudioFormat::I16)return false;
-        return stream->requestStart()==oboe::Result::OK;
+        return true;
     }
 };
 }
@@ -54,3 +54,8 @@ extern "C" JNIEXPORT jint JNICALL Java_org_voxforge_lab_MainActivity_readOboe(JN
     return env->ExceptionCheck()?-1:static_cast<jint>(n);
 }
 extern "C" JNIEXPORT void JNICALL Java_org_voxforge_lab_MainActivity_closeOboe(JNIEnv*,jclass,jlong h){delete reinterpret_cast<Capture*>(h);}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_org_voxforge_lab_MainActivity_startOboe(JNIEnv*,jclass,jlong h){
+    auto* c=reinterpret_cast<Capture*>(h);
+    return c&&c->stream&&c->stream->requestStart()==oboe::Result::OK?JNI_TRUE:JNI_FALSE;
+}

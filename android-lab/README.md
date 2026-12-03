@@ -15,3 +15,5 @@ Third-party licenses copied into app assets by prepare_deps.sh. The host test ch
 0.2: independent formant control and an aligned dry/wet RNNoise mix. No new voice presets. The host test includes zero-mix alignment and an audible-signal difference for formant parameters.
 
 0.3: optional Oboe microphone capture (output remains AudioTrack), 4096-sample SPSC ring, concurrent million-sample FIFO test, explicit overflow failure, no background capture.
+
+QA: synthetic Russian speech plus fixed noise and hum is rendered by the actual C++ processor; artifacts include aligned WAV comparisons and scale-invariant SDR for noise-only modes. Android emulator smoke checks activity launch/relaunch and captures UI; it does not measure live microphone behavior.
