@@ -54,3 +54,26 @@ jobs:
           name: VoxForge-Desktop-Test
           path: VoxForge-Desktop-Test.zip
           if-no-files-found: error
+      - name: Package portable Windows application
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check -r desktop-lab/requirements.txt pyinstaller==6.22.3
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name VoxForge-LIVE --collect-all sounddevice --collect-all _sounddevice_data --add-binary "build-desktop/voxdesktop.dll;." --add-binary "build-desktop/libwinpthread-1.dll;." desktop-lab/app.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report = Join-Path (Get-Location) "desktop-selftest.txt"
+          $p = Start-Process -FilePath "dist/VoxForge-LIVE/VoxForge-LIVE.exe" -ArgumentList @("--self-test","--report",('"' + $report + '"')) -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "Packaged self-test timed out" }
+          if ($p.ExitCode -ne 0 -or -not (Test-Path $report)) { throw "Packaged self-test failed" }
+          Get-Content $report
+          if ((Get-Content $report -Raw).Trim() -ne "VOXFORGE_DESKTOP_SELFTEST_PASS") { throw "Bad self-test result" }
+          Copy-Item desktop-lab/README.md dist/VoxForge-LIVE/
+          Copy-Item android-lab/app/src/main/assets/licenses dist/VoxForge-LIVE/licenses -Recurse
+          Compress-Archive -Path dist/VoxForge-LIVE -DestinationPath VoxForge-LIVE-Windows-x64.zip
+          Get-FileHash VoxForge-LIVE-Windows-x64.zip -Algorithm SHA256 | Format-List | Out-File SHA256-Windows.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-LIVE-Windows-x64
+          path: |
+            VoxForge-LIVE-Windows-x64.zip
+            SHA256-Windows.txt
+          if-no-files-found: error

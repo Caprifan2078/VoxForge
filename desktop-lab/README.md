@@ -6,3 +6,6 @@ Independent experimental Windows/Linux frontend using the existing C++ RNNoise a
 - Eight presets, local 48 kHz mono capture, mono/stereo output, smooth volume, DSP latency and callback error counters. Stop before changing presets or devices.
 - CI tests 10 native DSP modes through the C ABI, 200 blocks per mode, bounds, stereo, gain and invalid inputs. Physical audio routing, callback latency, real microphone, GUI interaction and compatibility with Discord/OBS still require real hardware.
 - The prototype uses Python/PortAudio callback transport and is not guaranteed hard real-time. No RVC conversion in this frontend. No packaged standalone EXE yet.
+
+## Portable Windows build
+CI now also attempts to package a directory-based portable Windows EXE via PyInstaller, with native DSP and PortAudio. Extract the entire ZIP (including `_internal`) and run `VoxForge-LIVE.exe`; no separate Python installation should be needed. The packaged self-test exercises the DLL, host API discovery and Tk initialization without microphone capture. The EXE remains unsigned and hardware routing is not yet verified.

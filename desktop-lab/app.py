@@ -148,7 +148,28 @@ class App:
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--library",default=str(default_library()))
+    parser.add_argument("--self-test",action="store_true",help="Check bundled runtime without microphone access")
+    parser.add_argument("--report",help="Write self-test result to a file")
     args=parser.parse_args()
+    if args.self_test:
+        # Exercise bundled DLL, PortAudio and Tcl/Tk, without opening a stream.
+        try:
+            with Engine(args.library,0) as engine:
+                data=bytearray(FRAME*2)
+                engine.process(bytes(FRAME*2),data,1,gain=1)
+                if any(data):raise RuntimeError("Silent input changed")
+            sd.query_hostapis()
+            root=tk.Tk();root.withdraw();root.update();root.destroy()
+            report="VOXFORGE_DESKTOP_SELFTEST_PASS"
+            code=0
+        except Exception as e:
+            report="VOXFORGE_DESKTOP_SELFTEST_FAIL: "+str(e)
+            code=1
+        if args.report:
+            from pathlib import Path
+            Path(args.report).write_text(report,encoding="utf-8")
+        if not args.report: print(report)
+        raise SystemExit(code)
     root=tk.Tk();App(root,args.library);root.mainloop()
 
 if __name__=="__main__":main()
