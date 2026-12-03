@@ -1,0 +1,40 @@
+name: Independent speaker similarity on public speech
+on:
+  push:
+    branches: [qa/independent-speaker-similarity-20261203]
+    paths:
+      - 'research/voice-quality/**'
+      - '.github/workflows/voice-human-similarity.yml'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check -r neural-voice/requirements.txt pyarrow==19.0.1 soundfile==0.13.1 sherpa-onnx==1.12.40
+      - uses: actions/cache@v4
+        with:
+          path: model-cache
+          key: vox-openvoice-int8-2e8b8b34-17c254cb-v1
+      - run: python neural-voice/install_models.py model-cache
+      - name: Fetch exact public test shard and independent verifier
+        run: |
+          set -euo pipefail
+          mkdir -p work reports
+          curl --fail --location --retry 2 --max-time 300 --proto '=https' --proto-redir '=https' --max-filesize 360000000 -o work/test.parquet https://huggingface.co/datasets/openslr/librispeech_asr/resolve/fed4943ea9bdc207dc01b65e0928dd100e18a2a1/clean/test/0000.parquet
+          printf '%s  %s\n' 7113aa4c3cf963fb54697145719a7725f984c8836d1c494a554cbb9f1a017df0 work/test.parquet | sha256sum -c -
+          curl --fail --location --retry 2 --max-time 120 --proto '=https' --proto-redir '=https' --max-filesize 27000000 -o work/wespeaker.onnx https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/70503b6968275c19ba5bdcba8da82023ee73d9d8/wespeaker_en_voxceleb_resnet34.onnx
+          test "$(stat -c %s work/wespeaker.onnx)" = 26534365
+          printf '%s  %s\n' 5ef208a9da1453335308a6b6f4e6dfbd7e183a38b604de0a57664f45d257fe94 work/wespeaker.onnx | sha256sum -c -
+      - name: Compare reference duration and strength on held-out human speech
+        run: python research/voice-quality/independent_similarity.py --data work/test.parquet --models model-cache --verifier work/wespeaker.onnx --report reports/independent-human-qa.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Independent-Human-Similarity-Report
+          path: reports/independent-human-qa.json
+          if-no-files-found: error
