@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from cpu_calibration import choose_threads,calibrate
+from cpu_calibration import choose_threads,calibrate,AutoThreads
 class Model:
     def convert(self,x,ref,**kwargs):return x.copy(),{}
 class CpuTests(unittest.TestCase):
@@ -15,6 +15,19 @@ class CpuTests(unittest.TestCase):
         result=calibrate(lambda n:Model(),ref,[1,2],lambda:False,clock=lambda:next(clock))
         self.assertEqual(result["threads"],2)
         self.assertEqual(len(result["profiles"]),2)
+    def test_session_cache(self):
+        cache=AutoThreads();calls=[]
+        def measure():
+            calls.append(1);return {"threads":2}
+        self.assertEqual(cache.select("a",measure,lambda:False),2)
+        self.assertEqual(cache.select("a",measure,lambda:False),2)
+        self.assertEqual(len(calls),1)
+        self.assertEqual(cache.select("b",measure,lambda:False),2)
+        self.assertEqual(len(calls),2)
+        with self.assertRaises(InterruptedError):cache.select("b",measure,lambda:True)
+        with self.assertRaises(ValueError):cache.select("c",lambda:{"threads":0},lambda:False)
+        self.assertEqual(cache.select("b",measure,lambda:False),2)
+        self.assertEqual(len(calls),2)
     def test_cancel_and_silent(self):
         with self.assertRaises(InterruptedError):calibrate(lambda n:Model(),np.ones(22050,dtype=np.float32)*.1,[1],lambda:True)
         with self.assertRaises(ValueError):calibrate(lambda n:Model(),np.zeros(22050,dtype=np.float32),[1],lambda:False)
