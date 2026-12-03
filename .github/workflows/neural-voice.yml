@@ -93,7 +93,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item model-cache dist/VoxForge-Neural/models -Recurse
           Copy-Item voice-gallery dist/VoxForge-Neural/voice-gallery -Recurse
-          if ((Get-ChildItem dist/VoxForge-Neural/voice-gallery/*-reference.wav).Count -ne 8 -or (Get-ChildItem dist/VoxForge-Neural/voice-gallery/*-preview.wav).Count -ne 8) { throw "Incomplete bundled gallery" }
+          if ((Get-ChildItem dist/VoxForge-Neural/voice-gallery/*-reference.wav).Count -ne 14 -or (Get-ChildItem dist/VoxForge-Neural/voice-gallery/*-preview.wav).Count -ne 14) { throw "Incomplete bundled gallery" }
           Copy-Item neural-voice/README.md dist/VoxForge-Neural/
           $p = Start-Process -FilePath dist/VoxForge-Neural/VoxForge-Neural.exe -ArgumentList @("--self-test","--models","dist/VoxForge-Neural/models","--source","neural-results/source.wav","--reference","neural-results/reference.wav","--output","neural-results/windows-converted.wav","--report","neural-results/windows-test.json","--strength","0.5") -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "Neural packaged self-test timed out" }

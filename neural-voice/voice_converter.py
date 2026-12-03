@@ -68,6 +68,7 @@ class VoiceConverter:
         self.threads=min(4,os.cpu_count() or 1) if threads is None else threads
         root=Path(model_dir)
         self.hashes={k:verify_model(root/k,v) for k,v in MODELS.items()}
+        self.reference_mode="whole"
         self._reference_key=None
         self._reference_embedding=None
         options=ort.SessionOptions()
@@ -85,10 +86,18 @@ class VoiceConverter:
         ref=np.asarray(reference,dtype=np.float32)
         # Cache only the embedding and exact audio digest in RAM. No voice
         # samples or embeddings are persisted or sent to external services.
-        key=hashlib.sha256(ref.tobytes()).digest()
+        mode=self.reference_mode
+        if mode not in ("whole","pooled"):raise ValueError("Invalid reference mode")
+        if ref.ndim!=1 or not RATE<=len(ref)<=RATE*MAX_SECONDS+1 or not np.isfinite(ref).all():raise ValueError("Invalid reference")
+        if mode=="pooled" and len(ref)<15*RATE:raise ValueError("Для усреднения нужен эталон 15–20 с после обрезки тишины")
+        key=(mode,hashlib.sha256(ref.tobytes()).digest())
         if key==self._reference_key and self._reference_embedding is not None:
             return self._reference_embedding,True
-        tgt=self.embed(spectrogram(ref))
+        if mode=="pooled":
+            parts=np.array_split(ref,3)
+            if any(float(np.sqrt(np.mean(p*p)))<.003 for p in parts):raise ValueError("Один из фрагментов слишком тихий")
+            tgt=np.mean(np.stack([self.embed(spectrogram(p)) for p in parts]),axis=0,dtype=np.float32)
+        else:tgt=self.embed(spectrogram(ref))
         self._reference_key=key;self._reference_embedding=tgt
         return tgt,False
     def convert(self,source,reference,seed=0,strength=1.0,match_volume=False):
@@ -101,7 +110,7 @@ class VoiceConverter:
         after_embed=time.perf_counter()
         similarity=float(np.sum(src*tgt)/max(1e-9,np.linalg.norm(src)*np.linalg.norm(tgt)))
         stats={"seconds":len(source)/RATE,"source_reference_cosine":similarity,"model_sha256":self.hashes,
-               "strength":strength,"reference_cache_hit":cache_hit,"cpu_threads":self.threads,
+               "strength":strength,"reference_mode":self.reference_mode,"reference_cache_hit":cache_hit,"cpu_threads":self.threads,
                "spectrogram_seconds":after_spec-start,"embedding_seconds":after_embed-after_spec}
         if strength==0:
             stats["inference_seconds"]=time.perf_counter()-start
