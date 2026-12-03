@@ -23,7 +23,7 @@ public final class StudioActivity extends Activity {
     private String renderedVoice="";
     private Spinner mode, voice;
     private int effect;
-    private SeekBar pitch,formant,mix;
+    private SeekBar pitch,formant,mix,neuralDepth;
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private TextView label(String t,int size){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);v.setTextColor(Color.WHITE);return v;}
     private Button button(LinearLayout root,String t,Runnable run){Button b=new Button(this);b.setText(t);UiStyle.action(b,t.startsWith("Обработать")||t.startsWith("● Записать"),t.startsWith("■"));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(3),0,dp(3));root.addView(b,lp);b.setOnClickListener(v->run.run());return b;}
@@ -68,6 +68,7 @@ public final class StudioActivity extends Activity {
         render=button(root,"Обработать запись",this::render);
         neural=button(root,"ИИ: приглушить шум в паузах",this::neuralRender);
         root.addView(label("Эксперимент: Silero VAD, локальная модель. Не меняет личность голоса; оригинал сохраняется.",13));
+        neuralDepth=slider(root,"Приглушение пауз, дБ",0,30,18);
         resultInfo=label("Результат ещё не создан",14);root.addView(resultInfo);
         playDry=button(root,"▶ Оригинал",()->play(original));
         playWet=button(root,"▶ Результат",()->play(processed));
@@ -83,7 +84,7 @@ public final class StudioActivity extends Activity {
     private void refresh(){
         if(dead||record==null)return;
         boolean idle=worker==null&&player==null, has=samples>0&&original.isFile(),wet=processed.isFile();
-        record.setEnabled(idle);importWav.setEnabled(idle);tryDemo.setEnabled(idle);stop.setEnabled(!idle);render.setEnabled(idle&&has);neural.setEnabled(idle&&has);
+        record.setEnabled(idle);importWav.setEnabled(idle);tryDemo.setEnabled(idle);stop.setEnabled(!idle);render.setEnabled(idle&&has);neural.setEnabled(idle&&has);neuralDepth.setEnabled(idle);
         playDry.setEnabled(idle&&has);playWet.setEnabled(idle&&wet);export.setEnabled(idle&&wet);erase.setEnabled(idle&&has);
         voice.setEnabled(idle);mode.setEnabled(idle);pitch.setEnabled(idle);formant.setEnabled(idle);mix.setEnabled(idle);
         if(resultInfo!=null)resultInfo.setText(wet?"Сохранённый результат: "+renderedVoice:"Результат ещё не создан");
@@ -168,19 +169,21 @@ public final class StudioActivity extends Activity {
     }
     private void neuralRender(){
         if(worker!=null||samples<=0||player!=null||!visible)return;
-        final int count=samples;cancel=false;status.setText("ИИ анализирует речь…");
+        final int count=samples,depth=neuralDepth.getProgress();cancel=false;status.setText("ИИ анализирует речь…");
         worker=new Thread(()->{
-            File tmp=new File(directory,"neural.tmp");String message;
+            File tmp=new File(directory,"neural.tmp");String message;String details="";
             try{
                 byte[] model;
                 try(InputStream in=getAssets().open("models/silero_vad.onnx")){model=NeuralSpeech.readModel(in);}
-                NeuralSpeech.render(model,raw,tmp,count,()->cancel||dead);
+                SpeechMask.Result stats=NeuralSpeech.render(model,raw,tmp,count,depth,()->cancel||dead);
+                details=String.format(java.util.Locale.ROOT,"Silero • речь %.1f с • паузы %.1f с • −%d дБ",stats.speechSeconds(),stats.pauseSeconds(),depth);
                 if(cancel||dead)throw new InterruptedIOException("Отменено");
                 java.nio.file.Files.move(tmp.toPath(),processed.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 message="Готово: ИИ приглушил паузы";
             }catch(Exception|LinkageError e){tmp.delete();message="ИИ недоступен: "+e.getMessage();}
             final boolean ok=message.startsWith("Готово:");
-            finishWorker(message,()->{if(ok)renderedVoice="Silero VAD • приглушение пауз";});
+            final String resultDetails=details;
+            finishWorker(message,()->{if(ok)renderedVoice=resultDetails;});
         },"VoxStudioNeural");refresh();worker.start();
     }
     private void play(File file){

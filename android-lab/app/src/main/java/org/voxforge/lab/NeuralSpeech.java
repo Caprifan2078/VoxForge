@@ -65,23 +65,8 @@ final class NeuralSpeech implements AutoCloseable {
         for(int i=0;i<p.length;i++){check(cancel);p[i]=probability(pcm,i*WINDOW);}
         check(cancel);return p;
     }
-    // Keep 224 ms before/after detected speech. Use a gentle -18 dB floor and
-    // ramp transitions instead of chopping words or deleting timing.
     static void suppressPauses(short[] pcm,float[] p,StudioWav.Cancel cancel)throws IOException{
-        if(p.length!=(pcm.length+WINDOW-1)/WINDOW)throw new IOException("Invalid speech mask");
-        boolean[] keep=new boolean[p.length];
-        for(int i=0;i<p.length;i++){
-            if(!Float.isFinite(p[i]))throw new IOException("Invalid speech probability");
-            if(p[i]>=.35f)Arrays.fill(keep,Math.max(0,i-7),Math.min(keep.length,i+8),true);
-        }
-        float gain=keep[0]?1f:.126f;
-        for(int i=0;i<pcm.length;i++){
-            if((i&4095)==0)check(cancel);
-            float target=keep[i/WINDOW]?1f:.126f;
-            gain+=Math.max(-.001f,Math.min(.001f,target-gain));
-            pcm[i]=(short)Math.round(pcm[i]*gain);
-        }
-        check(cancel);
+        SpeechMask.apply(pcm,p,18,cancel);
     }
     static byte[] readModel(InputStream in)throws IOException{
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
@@ -91,23 +76,27 @@ final class NeuralSpeech implements AutoCloseable {
         return bytes.toByteArray();
     }
     static void render(byte[] model,File raw,File wav,int samples,StudioWav.Cancel cancel)throws IOException,OrtException{
+        render(model,raw,wav,samples,18,cancel);
+    }
+    static SpeechMask.Result render(byte[] model,File raw,File wav,int samples,int depthDb,StudioWav.Cancel cancel)throws IOException,OrtException{
         if(samples<=0||samples>StudioWav.LIMIT||raw.length()!=2L*samples)throw new IOException("Invalid recording");
         short[] pcm=new short[samples];
         try(DataInputStream d=new DataInputStream(new BufferedInputStream(new FileInputStream(raw)))){
             for(int i=0;i<samples;i++){if((i&4095)==0)check(cancel);pcm[i]=StudioWav.readSample(d);}
         }
+        SpeechMask.Result stats;
         try(NeuralSpeech engine=new NeuralSpeech(model)){
             float[] p=engine.analyze(pcm,cancel);
             // No confident speech: leave the current result untouched rather than silently attenuating an entire clip.
             boolean speech=false;for(float v:p)speech|=v>=.5f;
             if(!speech)throw new IOException("Речь не обнаружена — результат сохранён без изменений");
-            suppressPauses(pcm,p,cancel);
+            stats=SpeechMask.apply(pcm,p,depthDb,cancel);
         }
         try(DataOutputStream d=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(wav)))){
             StudioWav.header(d,samples);
             for(int i=0;i<samples;i+=4096){check(cancel);StudioWav.writeSamples(d,pcm,i,Math.min(4096,samples-i));}
         }
-        check(cancel);
+        check(cancel);return stats;
     }
     @Override public void close()throws OrtException{session.close();}
 }
