@@ -10,6 +10,18 @@ import os
 
 REPO="moonbox-dev/OpenVoiceV2-ONNX"
 FILES={"int8/ref_encoder.onnx":"2e8b8b34c880b6f5759b31e7a8ee4ac0a5eeeca2362ec5d1270c10793703ad02","int8/converter.onnx":"17c254cb33ca437f192d80e3bdc9cfdde39620aeb995a472345352e393955b64"}
+def validate_license(notice):
+    # The upstream MyShell license has no 'MIT License' heading.
+    # Require the actual grant, retention condition and disclaimer.
+    if not isinstance(notice,bytes) or not 0<len(notice)<=65536:
+        raise RuntimeError("Unexpected model license size")
+    normalized=b" ".join(notice.lower().split())
+    required=(b"copyright",b"permission is hereby granted",b"without restriction",
+              b"copyright notice and this permission notice",b"without warranty",
+              b"in no event shall the authors or copyright holders be liable")
+    if not all(token in normalized for token in required):
+        raise RuntimeError("Unexpected model license text")
+
 def install(dest):
     dest=Path(dest);dest.mkdir(parents=True,exist_ok=True)
     with urllib.request.urlopen("https://huggingface.co/api/models/"+REPO+"?blobs=true",timeout=60) as response:
@@ -53,7 +65,7 @@ def install(dest):
         license_url="https://raw.githubusercontent.com/myshell-ai/OpenVoice/main/LICENSE"
     with urllib.request.urlopen(license_url,timeout=30) as src:
         notice=src.read(65537)
-    if len(notice)>65536 or b"MIT License" not in notice or b"Permission is hereby granted" not in notice:raise RuntimeError("Unexpected model license")
+    validate_license(notice)
     (dest/"LICENSE.txt").write_bytes(notice)
     (dest/"provenance.json").write_text(json.dumps({"repository":REPO,"revision":revision,"license_url":license_url,"files":{k:siblings[k].get("lfs",{}).get("sha256") for k in FILES}},indent=2))
 if __name__=="__main__":install(sys.argv[1] if len(sys.argv)>1 else "models/openvoice")

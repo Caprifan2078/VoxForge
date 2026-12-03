@@ -22,3 +22,19 @@ except OSError:pass
 else:raise AssertionError("Missing file accepted")
 print("REAL OPENVOICE PASS",json.dumps(stats))
 print("Reference-dependent waveform RMS difference",float(np.sqrt(np.mean((a-c)**2))))
+# Export the self-reference control and objective, limited diagnostics.
+write_wav(out.with_name("self-reference.wav"),c)
+def dbfs(z):
+    return float(20*np.log10(max(1e-10,np.sqrt(np.mean(z*z)))))
+def cos(u,w):
+    return float(np.sum(u*w)/max(1e-9,np.linalg.norm(u)*np.linalg.norm(w)))
+src=v.embed(spectrogram(x));target=v.embed(spectrogram(y));converted=v.embed(spectrogram(a));control=v.embed(spectrogram(c))
+metrics={"input_rms_dbfs":dbfs(x),"output_rms_dbfs":dbfs(a),
+         "output_peak":float(np.max(np.abs(a))),
+         "source_target_cosine":cos(src,target),
+         "converted_target_cosine":cos(converted,target),
+         "self_reference_target_cosine":cos(control,target),
+         "rtf":stats["inference_seconds"]/stats["seconds"],
+         "note":"Same-model embedding diagnostic, not independent speaker similarity or intelligibility."}
+out.with_name("metrics.json").write_text(json.dumps(metrics,indent=2))
+print("OPENVOICE DIAGNOSTICS",json.dumps(metrics))
