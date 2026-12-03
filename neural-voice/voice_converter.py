@@ -40,7 +40,7 @@ def read_wav(path):
     x=np.frombuffer(data,dtype="<i2").astype(np.float32).reshape(n,ch).mean(axis=1)/32768
     if sr!=RATE:
         d=gcd(sr,RATE);x=resample_poly(x,RATE//d,sr//d).astype(np.float32)
-    if np.sqrt(np.mean(x*x))<0.003:raise ValueError("Audio too quiet or silent")
+    if not np.isfinite(x).all() or np.sqrt(np.mean(x*x))<0.003:raise ValueError("Audio too quiet, silent or invalid")
     return x
 
 def spectrogram(x):
@@ -86,6 +86,8 @@ class VoiceConverter:
         return wav,{"seconds":len(wav)/RATE,"inference_seconds":time.perf_counter()-start,"source_reference_cosine":float(np.sum(src*tgt)/max(1e-9,np.linalg.norm(src)*np.linalg.norm(tgt))),"model_sha256":self.hashes}
 
 def write_wav(path,x):
+    x=np.asarray(x,dtype=np.float32)
+    if x.ndim!=1 or not 1<=len(x)<=RATE*MAX_SECONDS+1 or not np.isfinite(x).all():raise ValueError("Invalid output audio")
     path=Path(path)
     if path.suffix.lower()!=".wav":raise ValueError("Choose .wav output")
     if not path.parent.is_dir():raise ValueError("Output directory missing")
@@ -98,12 +100,16 @@ def write_wav(path,x):
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
 
-def run(source,reference,output,model_dir,seed=0):
+def run(source,reference,output,model_dir,seed=0,model=None,cancel=None):
     out=Path(output).resolve()
     if out in (Path(source).resolve(),Path(reference).resolve()):raise ValueError("Output must not overwrite original or reference")
+    if cancel is not None and cancel():raise InterruptedError("Cancelled")
     x=read_wav(source);ref=read_wav(reference)
-    model=VoiceConverter(model_dir)
+    if cancel is not None and cancel():raise InterruptedError("Cancelled")
+    if model is None:model=VoiceConverter(model_dir)
+    if cancel is not None and cancel():raise InterruptedError("Cancelled")
     result,stats=model.convert(x,ref,seed)
+    if cancel is not None and cancel():raise InterruptedError("Cancelled")
     write_wav(out,result)
     return stats
 
