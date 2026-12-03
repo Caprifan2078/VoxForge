@@ -91,13 +91,15 @@ class VoiceConverter:
         tgt=self.embed(spectrogram(ref))
         self._reference_key=key;self._reference_embedding=tgt
         return tgt,False
+    def source_embedding(self,spec):
+        return self.embed(spec)
     def convert(self,source,reference,seed=0,strength=1.0,match_volume=False):
         if not isinstance(strength,(int,float)) or not np.isfinite(strength) or not 0<=strength<=1:
             raise ValueError("Strength must be 0..1")
         start=time.perf_counter()
         s=spectrogram(source)
         after_spec=time.perf_counter()
-        src=self.embed(s);tgt,cache_hit=self.reference_embedding(reference)
+        src=self.source_embedding(s);tgt,cache_hit=self.reference_embedding(reference)
         after_embed=time.perf_counter()
         similarity=float(np.sum(src*tgt)/max(1e-9,np.linalg.norm(src)*np.linalg.norm(tgt)))
         stats={"seconds":len(source)/RATE,"source_reference_cosine":similarity,"model_sha256":self.hashes,

@@ -18,7 +18,8 @@ import sherpa_onnx
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"neural-voice"))
 from voice_converter import VoiceConverter,RATE,spectrogram
 from streaming import FAST,RAPID,StreamConfig
-from phase_join import join, self_test
+from phase_join import join
+from source_stability import SourceStability, self_test
 
 def decode(payload):
     if not isinstance(payload,bytes) or not 0<len(payload)<=4_000_000:
@@ -74,7 +75,12 @@ def main():
     different=[float(anchors[i]@refs[15][j]) for i in range(4) for j in range(4) if i!=j]
     baseline_wins=sum(float(anchors[i]@refs[15][i])>max(float(anchors[i]@refs[15][j]) for j in range(4) if j!=i) for i in range(4))
     self_test()
-    vc=VoiceConverter(args.models,threads=2)
+    class ExperimentConverter(VoiceConverter):
+        smoother=None
+        def source_embedding(self,spec):
+            current=super().source_embedding(spec)
+            return current if self.smoother is None else self.smoother.push(current)
+    vc=ExperimentConverter(args.models,threads=2)
     rows=[]
     for i,sample in enumerate(samples):
         j=(i+1)%4
@@ -84,38 +90,43 @@ def main():
             count=RATE*24//10//c.hop
             padded=np.pad(x[:count*c.hop+c.overlap],(c.context,0))
             assert len(padded)>=count*c.hop+c.overlap+c.context
-            windows=[];silent_windows=0
-            for k in range(count):
-                v=padded[k*c.hop:k*c.hop+c.window]
-                # Mirror the production Stitcher silence guard exactly. Never
-                # suppress a converter failure on an active input window.
-                silent=float(np.sqrt(np.mean(v[c.context:]*v[c.context:])))<.003
-                silent_windows+=int(silent)
-                z=np.zeros(c.window,dtype=np.float32) if silent else vc.convert(v,ref,seed=42+k,strength=1.)[0]
-                windows.append(z[c.context:].copy())
-            for method in ("fixed","aligned"):
-                start=time.perf_counter()
-                wet,stats=join(windows,c.hop,c.overlap,RATE,method)
-                elapsed=time.perf_counter()-start
+            for method in ("baseline","smoothed"):
+                vc.smoother=SourceStability(.35) if method=="smoothed" else None
+                windows=[];times=[];silent_windows=0
+                for k in range(count):
+                    v=padded[k*c.hop:k*c.hop+c.window]
+                    silent=float(np.sqrt(np.mean(v[c.context:]*v[c.context:])))<.003
+                    silent_windows+=int(silent)
+                    start=time.perf_counter()
+                    if silent:
+                        z=np.zeros(c.window,dtype=np.float32)
+                        if vc.smoother is not None:vc.smoother.reset()
+                    else:z=vc.convert(v,ref,seed=42+k,strength=1.)[0]
+                    times.append(time.perf_counter()-start)
+                    windows.append(z[c.context:].copy())
+                wet,stats=join(windows,c.hop,c.overlap,RATE,"fixed")
                 assert wet.shape==(count*c.hop,) and np.isfinite(wet).all() and np.max(np.abs(wet))<=.981
                 e=embed(wet)
                 rows.append({"pair":i,"profile":label,"method":method,"target_cosine":float(e@anchors[j]),
-                    "source_cosine":float(e@anchors[i]),"join_ms":elapsed*1000,"silent_input_windows":silent_windows,"output_rms":float(np.sqrt(np.mean(wet*wet))),**stats})
+                    "source_cosine":float(e@anchors[i]),"p95_compute_ms":float(np.percentile(times,95))*1000,
+                    "max_compute_ms":max(times)*1000,"silent_windows":silent_windows,
+                    "output_rms":float(np.sqrt(np.mean(wet*wet))),**stats})
+            vc.smoother=None
     summary=[]
     for name in ("fast","rapid","short600"):
-        a=[r for r in rows if r["profile"]==name and r["method"]=="fixed"]
-        b=[r for r in rows if r["profile"]==name and r["method"]=="aligned"]
+        a=[r for r in rows if r["profile"]==name and r["method"]=="baseline"]
+        b=[r for r in rows if r["profile"]==name and r["method"]=="smoothed"]
         assert [r["pair"] for r in a]==[r["pair"] for r in b]==list(range(4))
         summary.append({"profile":name,"pairs":4,
-          "fixed_target_mean":float(np.mean([r["target_cosine"] for r in a])),
-          "aligned_target_mean":float(np.mean([r["target_cosine"] for r in b])),
+          "baseline_target_mean":float(np.mean([r["target_cosine"] for r in a])),
+          "smoothed_target_mean":float(np.mean([r["target_cosine"] for r in b])),
           "paired_cosine_delta":float(np.mean([y["target_cosine"]-x["target_cosine"] for x,y in zip(a,b)])),
-          "fixed_overlap_rms_ratio":float(np.mean([r["overlap_rms_ratio"] for r in a])),
-          "aligned_overlap_rms_ratio":float(np.mean([r["overlap_rms_ratio"] for r in b])),
-          "fixed_max_boundary_jump":max(r["max_boundary_jump"] for r in a),
-          "aligned_max_boundary_jump":max(r["max_boundary_jump"] for r in b),
-          "aligned_seams":sum(r["aligned_seams"] for r in b),
-          "aligned_join_ms":float(np.mean([r["join_ms"] for r in b]))})
+          "baseline_overlap_rms_ratio":float(np.mean([r["overlap_rms_ratio"] for r in a])),
+          "smoothed_overlap_rms_ratio":float(np.mean([r["overlap_rms_ratio"] for r in b])),
+          "baseline_max_boundary_jump":max(r["max_boundary_jump"] for r in a),
+          "smoothed_max_boundary_jump":max(r["max_boundary_jump"] for r in b),
+          "baseline_worst_compute_ms":max(r["max_compute_ms"] for r in a),
+          "smoothed_worst_compute_ms":max(r["max_compute_ms"] for r in b)})
     report={"dataset":"openslr/librispeech_asr clean/test first shard, CC BY 4.0",
       "dataset_revision":"fed4943ea9bdc207dc01b65e0928dd100e18a2a1",
       "verifier":"WeSpeaker ResNet34 via sherpa-onnx (independent of OpenVoice)",
@@ -123,7 +134,7 @@ def main():
       "baseline_same_mean":float(np.mean(same)),"baseline_different_mean":float(np.mean(different)),
       "baseline_same_top1":baseline_wins,"baseline_reliable":baseline_wins>=3,
       "summary":summary,"rows":rows,
-      "limitations":"Same rendered ONNX blocks for both joins, four additional previously used English public speakers, fixed 2.4 second intervals. Overlap RMS ratio is not perceptual naturalness. No actual hardware latency, Russian speech or listening test. No recordings or embeddings exported."}
+      "limitations":"Experimental source embedding smoothing with reset on silent windows. Same four previously used English public speakers, same reference and seed, fixed overlap, 2.4-second intervals. No perceptual, Russian, intelligibility or physical latency validation. No recordings or embeddings exported."}
     Path(args.report).write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     print("INDEPENDENT HUMAN QA",json.dumps({k:v for k,v in report.items() if k!="rows"}))
 if __name__=="__main__":main()
