@@ -60,7 +60,7 @@ jobs:
         run: |
           set -o pipefail
           for attempt in 1 2 3; do
-            if gradle -p android-lab :app:assembleDebug :app:lintDebug --stacktrace 2>&1 | tee /tmp/vox-gradle.log; then exit 0; fi
+            if gradle -p android-lab :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug --stacktrace 2>&1 | tee /tmp/vox-gradle.log; then exit 0; fi
             if ! grep -Eq 'status code (429|50[0234])|Read timed out|Connection reset|Temporary failure' /tmp/vox-gradle.log; then exit 1; fi
             if [[ "$attempt" == 3 ]]; then exit 1; fi
             sleep "$((attempt * 15))"
@@ -80,6 +80,11 @@ jobs:
             android-lab/app/build/outputs/apk/debug/SHA256SUMS.txt
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Lab-Instrumentation
+          path: android-lab/app/build/outputs/apk/androidTest/debug/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: VoxForge-Lab-Lint
@@ -94,6 +99,10 @@ jobs:
         with:
           name: VoxForge-Lab-Android-debug
           path: apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Lab-Instrumentation
+          path: apk-test
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -107,6 +116,10 @@ jobs:
           disable-animations: true
           script: |
             adb install apk/app-debug.apk
+            adb install apk-test/app-debug-androidTest.apk
+            mkdir -p emulator-qa
+            adb shell am instrument -w org.voxforge.lab.test/org.voxforge.lab.DspInstrumentation | tee emulator-qa/jni.txt
+            grep -q VOXLAB_ANDROID_JNI_PASS emulator-qa/jni.txt
             adb shell am start -W -n org.voxforge.lab/.MainActivity
             adb shell pidof org.voxforge.lab
             adb shell uiautomator dump /sdcard/voxlab.xml
@@ -119,6 +132,12 @@ jobs:
             adb shell uiautomator dump /sdcard/voxlab-after.xml
             adb pull /sdcard/voxlab-after.xml emulator-qa/no-headphones.xml
             python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/no-headphones.xml'); assert any('Нужны' in n.get('text','') and 'наушники' in n.get('text','').lower() for n in x.iter('node'))"
+            python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/no-headphones.xml'); n=next(n for n in x.iter('node') if 'СТУДИЯ' in n.get('text','').upper() and n.get('clickable')=='true'); a,b,c,d=map(int,re.findall(r'\\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-studio
+            adb shell input tap $(cat /tmp/voxlab-studio)
+            adb shell uiautomator dump /sdcard/voxlab-studio.xml
+            adb pull /sdcard/voxlab-studio.xml emulator-qa/studio.xml
+            adb exec-out screencap -p > emulator-qa/studio.png
+            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/studio.xml'); assert any('VOXFORGE / STUDIO' in n.get('text','') for n in x.iter('node'))"
             adb shell am force-stop org.voxforge.lab
             adb shell am start -W -n org.voxforge.lab/.MainActivity
             adb shell pidof org.voxforge.lab

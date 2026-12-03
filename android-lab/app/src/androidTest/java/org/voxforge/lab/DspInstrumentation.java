@@ -1,0 +1,64 @@
+package org.voxforge.lab;
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.os.Bundle;
+import java.io.*;
+import java.util.Arrays;
+
+/** On-device JNI/PCM/WAV smoke test; no actual microphone or output is used. */
+public final class DspInstrumentation extends Instrumentation {
+    @Override public void onCreate(Bundle args){super.onCreate(args);start();}
+    static void req(boolean ok,String msg){if(!ok)throw new AssertionError(msg);}
+    @Override public void onStart(){
+        Bundle result=new Bundle();
+        File dir=null;
+        try{
+            short[] in=new short[480],out=new short[480];
+            for(int i=0;i<in.length;i++)in[i]=(short)(i*133-31920);
+            long h=MainActivity.create(0);req(h!=0,"dry JNI create");
+            try{req(MainActivity.delay(h)==0,"dry delay");req(MainActivity.process(h,in,out,0,0,0),"dry JNI process");req(Arrays.equals(in,out),"dry PCM exact");}
+            finally{MainActivity.destroy(h);}
+            for(int mode=1;mode<=5;mode++){
+                h=MainActivity.create(mode);req(h!=0,"mode create "+mode);
+                double energy=0, re=0,im=0, baseRe=0,baseIm=0;
+                try{
+                    int delay=MainActivity.delay(h);req(delay>=0&&delay<=48000,"delay");
+                    for(int b=0;b<300;b++){
+                        for(int i=0;i<480;i++)in[i]=(short)Math.round(7000*Math.sin(2*Math.PI*220*(b*480+i)/48000.));
+                        req(MainActivity.process(h,in,out,7,0,1),"JNI process mode "+mode);
+                        if(b>=200)for(int i=0;i<480;i++){
+                            int j=b*480+i;double s=out[i],a=2*Math.PI*220*Math.pow(2,7./12)*j/48000.,c=2*Math.PI*220*j/48000.;
+                            req(Math.abs(s)<=32114,"clipping");
+                            energy+=s*s;re+=s*Math.cos(a);im+=s*Math.sin(a);baseRe+=s*Math.cos(c);baseIm+=s*Math.sin(c);
+                        }
+                    }
+                    req(energy>1,"silent mode "+mode);
+                    if(mode==2||mode==4)req(re*re+im*im>10*(baseRe*baseRe+baseIm*baseIm),"target pitch");
+                }finally{MainActivity.destroy(h);}
+            }
+            dir=java.nio.file.Files.createTempDirectory(getTargetContext().getCacheDir().toPath(),"instrument-").toFile();
+            File raw=new File(dir,"raw"),wav=new File(dir,"result.wav");
+            int count=48123;
+            try(DataOutputStream d=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(raw)))){
+                for(int i=0;i<count;i++)StudioWav.le16(d,i%20000-10000);
+            }
+            h=MainActivity.create(0);req(h!=0,"render JNI create");
+            try{
+                final long engine=h;
+                StudioWav.render(raw,wav,count,MainActivity.delay(h),(a,b)->{
+                    if(!MainActivity.process(engine,a,b,0,0,0))throw new IOException("JNI render");
+                },()->false);
+            }finally{MainActivity.destroy(h);}
+            req(wav.length()==44L+count*2,"WAV exact length");
+            try(DataInputStream d=new DataInputStream(new BufferedInputStream(new FileInputStream(wav)))){
+                req(d.readInt()==0x52494646,"RIFF signature");d.skipBytes(40);
+                for(int i=0;i<count;i++)req(StudioWav.readSample(d)==(short)(i%20000-10000),"PCM exact");
+            }
+            result.putString("stream","\nVOXLAB_ANDROID_JNI_PASS: 1500 frames; six modes; aligned WAV export\n");
+            finish(Activity.RESULT_OK,result);
+        }catch(Throwable e){
+            result.putString("stream","\nVOXLAB_ANDROID_JNI_FAIL: "+e+"\n");
+            finish(Activity.RESULT_CANCELED,result);
+        }finally{if(dir!=null){File[] files=dir.listFiles();if(files!=null)for(File f:files)f.delete();dir.delete();}}
+    }
+}

@@ -23,3 +23,5 @@ QA: synthetic Russian speech plus fixed noise and hum is rendered by the actual 
 0.4 follow-up: transport controls moved above the sliders, inactive parameters disabled, accessibility labels added. Native test checks the actual sample-by-sample wet/dry ramp. Hardware volume updates are serialized against route loss and manual stop. Emulator test also checks the no-headphone start path; no claim of physical audio routing.
 
 0.5: separate Studio Activity, maximum 30-second local recording, no simultaneous playback and microphone capture, offline DSP render with declared delay compensation, original/result playback and explicit WAV export. Temporary files in app cache, deleted on orderly activity destruction. No claim of physical capture verification.
+
+Android instrumentation tests the actual packaged JNI library on the emulator (six modes, 1500 frames, exact dry PCM and WAV render), plus Studio navigation screenshot. This test deliberately does not access the microphone or speakers.
