@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,RAPID,STABLE,StreamConfig,probe_profile,CaptureAssembler,auto_profile
+from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,RAPID,STABLE,StreamConfig,probe_profile,CaptureAssembler,auto_profile,OutputLevel
 class StreamingTests(unittest.TestCase):
     def test_identity(self):
         x=np.sin(np.arange(HOP*4+OVERLAP)*.03).astype(np.float32)*.2
@@ -128,6 +128,24 @@ class StreamingTests(unittest.TestCase):
                 self.assertIsNone(b.error)
                 self.assertLessEqual(b.output.qsize(),3)
                 self.assertGreater(submitted,50)
+    def test_buffered_volume_changes(self):
+        for channels in (1,2):
+            level=OutputLevel(.25);b=AudioBuffers(channels,FAST,level)
+            out=bytearray(BLOCK*channels*2);inp=bytes(BLOCK*2)
+            b.publish(np.full(FAST.hop,.4,dtype=np.float32),1.)
+            b.publish(np.full(FAST.hop,-.4,dtype=np.float32),1.)
+            self.assertTrue(b.exchange(inp,out,BLOCK));b.input.get_nowait()
+            self.assertGreater(max(np.frombuffer(out,dtype="<i2")),2500)
+            level.set(0)
+            # Mute consumes the queued first hop, never delays it until unmute.
+            for _ in range(FAST.device_hop//BLOCK-1):
+                self.assertTrue(b.exchange(inp,out,BLOCK));b.input.get_nowait();self.assertFalse(any(out))
+            level.set(.5)
+            self.assertTrue(b.exchange(inp,out,BLOCK));b.input.get_nowait()
+            self.assertLess(float(np.mean(np.frombuffer(out,dtype="<i2"))),-5000)
+            with self.assertRaises(ValueError):level.set(.51)
+            with self.assertRaises(ValueError):level.set(float("nan"))
+            self.assertEqual(level.gain,.5)
     def test_capture_bound(self):
         b=AudioBuffers(1);out=bytearray(BLOCK*2)
         for _ in range(150):self.assertTrue(b.exchange(bytes(BLOCK*2),out,BLOCK))
