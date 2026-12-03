@@ -73,3 +73,20 @@ trim_report={**trim_meta,"padded_target_cosine":cos(v.embed(spectrogram(padded_w
              "original_target_cosine":cos(converted,target),"note":"Same-model diagnostic, no universal improvement asserted."}
 out.with_name("reference-trim-report.json").write_text(json.dumps(trim_report,indent=2))
 print("REFERENCE TRIM QA",json.dumps(trim_report))
+
+# Actual ONNX pooled reference mode: cache must invalidate when method changes.
+long_ref=np.tile(y,int(np.ceil(15*RATE/len(y))))[:15*RATE]
+v.reference_mode="whole"
+whole,hit=v.reference_embedding(long_ref);assert not hit
+v.reference_mode="pooled"
+pooled,hit=v.reference_embedding(long_ref);assert not hit
+expected=np.mean(np.stack([v.embed(spectrogram(p)) for p in np.array_split(long_ref,3)]),axis=0,dtype=np.float32)
+assert np.allclose(pooled,expected) and pooled.shape==(1,256,1)
+_,hit=v.reference_embedding(long_ref);assert hit
+z,stats=v.convert(x,long_ref,seed=0,strength=.8);assert z.shape==x.shape and np.isfinite(z).all() and stats["reference_mode"]=="pooled"
+v.reference_mode="whole";_,hit=v.reference_embedding(long_ref);assert not hit
+v.reference_mode="pooled"
+try:v.reference_embedding(long_ref[:RATE*10])
+except ValueError:pass
+else:raise AssertionError("Short pooled reference accepted")
+print("POOLED REFERENCE PASS")
