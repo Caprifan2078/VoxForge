@@ -1,5 +1,6 @@
 """Explicit audio device selection with snapshots; no automatic output fallback."""
 from dataclasses import dataclass
+import re
 @dataclass(frozen=True)
 class AudioDevice:
     index:int
@@ -24,6 +25,23 @@ def choices(devices,direction,source=None):
                 (d.index!=source.index and d.hostapi==source.hostapi))]
     raise ValueError("Invalid audio direction")
 
+def cable_endpoint(name):
+    """Recognize known VB-CABLE endpoint names, including A/B/C/D."""
+    m=re.match(r'^\s*(CABLE(?:-[A-D])?)\s+(Input|Output)(?:\s|\(|$)',name,re.I)
+    return (m.group(1).upper(),m.group(2).lower()) if m else None
+
+def discord_pairs(devices,source):
+    """Do not guess a cable by generic device name or permit a cable feedback loop."""
+    if cable_endpoint(source.name):return []
+    result=[]
+    for destination in devices:
+        match=cable_endpoint(destination.name)
+        if destination.index==source.index or destination.hostapi!=source.hostapi or destination.outputs<=0 or not match or match[1]!='input':continue
+        peers=[d for d in devices if d.hostapi==destination.hostapi and d.inputs>0 and cable_endpoint(d.name)==(match[0],'output')]
+        if len(peers)==1 and peers[0].index!=source.index and peers[0].index!=destination.index:
+            result.append((destination,peers[0]))
+    return result
+
 def confirm_device(snapshot,current):
     if snapshot.index>=len(current) or snapshot.index<0 or current[snapshot.index]!=snapshot:
         raise RuntimeError("Аудиоустройство изменилось. Выберите его заново.")
@@ -38,7 +56,7 @@ def choose_device(parent,title,entries):
         def body(self,master):
             ttk.Label(master,text="Выберите устройство из списка").pack(anchor="w",pady=4)
             row=ttk.Frame(master);row.pack(fill="both",expand=True)
-            self.listbox=tk.Listbox(row,height=min(12,len(entries)),width=62,exportselection=False)
+            self.listbox=tk.Listbox(row,height=min(12,len(entries)),width=62,exportselection=False,background="#202b3b",foreground="#e5edf8",selectbackground="#16734e",selectforeground="#ffffff")
             bar=ttk.Scrollbar(row,orient="vertical",command=self.listbox.yview)
             self.listbox.configure(yscrollcommand=bar.set)
             bar.pack(side="right",fill="y");self.listbox.pack(side="left",fill="both",expand=True)
