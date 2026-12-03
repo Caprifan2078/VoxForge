@@ -33,6 +33,16 @@ jobs:
           espeak-ng -v ru -s 150 -w /tmp/speech.wav 'Проверяем качество изменения голоса. Тихая речь и звонкие согласные должны оставаться разборчивыми. Это синтетический тест, а не живой микрофон.'
           ffmpeg -hide_banner -loglevel error -y -i /tmp/speech.wav -ar 48000 -ac 1 -c:a pcm_s16le /tmp/voxlab-48.wav
           python3 android-lab/qa/speech_eval.py build-lab/voxlab_render /tmp/voxlab-48.wav speech-eval
+      - name: Generate compressed audio test fixtures
+        run: |
+          mkdir -p codec-fixtures
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'sine=frequency=1000:sample_rate=44100:duration=3' -ac 2 -c:a libmp3lame -b:a 128k codec-fixtures/tone.mp3
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'sine=frequency=1000:sample_rate=48000:duration=3' -ac 1 -c:a aac -b:a 128k codec-fixtures/tone.m4a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Codec-Fixtures
+          path: codec-fixtures/
+          if-no-files-found: error
       - name: Generate bundled voice previews
         run: |
           espeak-ng -v ru -s 150 -w /tmp/demo.wav 'Привет! Это пример голоса в приложении Воксфордж.'
@@ -67,6 +77,10 @@ jobs:
         with:
           name: VoxForge-Voice-Demos
           path: android-lab/app/src/main/assets/voices
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Codec-Fixtures
+          path: android-lab/app/src/androidTest/assets
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools

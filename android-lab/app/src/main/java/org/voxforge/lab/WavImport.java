@@ -39,16 +39,21 @@ final class WavImport {
                 skip(in,padded-len);left-=padded;
                 while(left>=8){in.readInt();long k=u32(in);left-=8;long pad=k+(k&1);if(pad>left)throw new EOFException("Повреждённый WAV");skip(in,pad);left-=pad;}
                 if(left!=0)throw new EOFException("Неверная граница RIFF");
-                int outCount=rate==48000?n:(int)Math.round(n*160.0/147);
-                try(DataOutputStream out=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(raw)))){
-                    if(rate==48000)StudioWav.writeSamples(out,mono,0,n);
-                    else resample(mono,out,outCount,cancel);
-                }
-                return outCount;
+                return writeMono(mono,n,rate,raw,cancel);
             }else skip(in,padded);
             left-=padded;
         }
         throw new IOException("Нет PCM-данных");
+    }
+    static int writeMono(short[] mono,int n,int rate,File raw,StudioWav.Cancel cancel)throws IOException{
+        if(n<=0||n>mono.length||(rate!=44100&&rate!=48000)||n>rate*30L)throw new IOException("Неверная длительность или частота");
+        if(cancel.cancelled())throw new InterruptedIOException("Импорт отменён");
+        int outCount=rate==48000?n:(int)Math.round(n*160.0/147);
+        try(DataOutputStream out=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(raw)))){
+            if(rate==48000)StudioWav.writeSamples(out,mono,0,n);
+            else resample(java.util.Arrays.copyOf(mono,n),out,outCount,cancel);
+        }
+        return outCount;
     }
     // Rational 160/147 upsampling, 48-tap Blackman-windowed sinc, precomputed phase kernels.
     private static void resample(short[] a,DataOutput out,int count,StudioWav.Cancel cancel)throws IOException{

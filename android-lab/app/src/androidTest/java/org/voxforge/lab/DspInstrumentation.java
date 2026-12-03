@@ -9,6 +9,7 @@ import java.util.Arrays;
 public final class DspInstrumentation extends Instrumentation {
     @Override public void onCreate(Bundle args){super.onCreate(args);start();}
     static void req(boolean ok,String msg){if(!ok)throw new AssertionError(msg);}
+    static double doubleSquare(double x){return x*x;}
     @Override public void onStart(){
         Bundle result=new Bundle();
         File dir=null;
@@ -18,7 +19,7 @@ public final class DspInstrumentation extends Instrumentation {
             long h=MainActivity.create(0);req(h!=0,"dry JNI create");
             try{req(MainActivity.delay(h)==0,"dry delay");req(MainActivity.process(h,in,out,0,0,0),"dry JNI process");req(Arrays.equals(in,out),"dry PCM exact");}
             finally{MainActivity.destroy(h);}
-            for(int mode=1;mode<=5;mode++){
+            for(int mode=1;mode<=7;mode++){
                 h=MainActivity.create(mode);req(h!=0,"mode create "+mode);
                 double energy=0, re=0,im=0, baseRe=0,baseIm=0;
                 try{
@@ -33,7 +34,7 @@ public final class DspInstrumentation extends Instrumentation {
                         }
                     }
                     req(energy>1,"silent mode "+mode);
-                    if(mode==2||mode==4)req(re*re+im*im>10*(baseRe*baseRe+baseIm*baseIm),"target pitch");
+                    if(mode==2||mode==4||mode==6)req(re*re+im*im>10*(baseRe*baseRe+baseIm*baseIm),"target pitch");
                 }finally{MainActivity.destroy(h);}
             }
             for(VoiceCatalog.Voice v:VoiceCatalog.ALL){
@@ -45,6 +46,21 @@ public final class DspInstrumentation extends Instrumentation {
             }
             dir=java.nio.file.Files.createTempDirectory(getTargetContext().getCacheDir().toPath(),"instrument-").toFile();
             File raw=new File(dir,"raw"),wav=new File(dir,"result.wav");
+            for(String fixture:new String[]{"tone.mp3","tone.m4a"}){
+                int decoded;
+                try(InputStream source=getContext().getAssets().open(fixture)){decoded=AudioImport.convert(source,raw,()->false);}
+                req(Math.abs(decoded-144000)<6000,"decoded duration "+fixture+": "+decoded);
+                req(raw.length()==2L*decoded,"decoded length");
+                double energy=0,re=0,im=0;
+                try(DataInputStream d=new DataInputStream(new BufferedInputStream(new FileInputStream(raw)))){
+                    for(int i=0;i<decoded;i++){
+                        short x=StudioWav.readSample(d);
+                        if(i>=4800&&i<decoded-4800){energy+=doubleSquare(x);double a=2*Math.PI*1000*i/48000.;re+=x*Math.cos(a);im+=x*Math.sin(a);}
+                    }
+                }
+                req(energy>1e8&&(re*re+im*im)/(energy*(decoded-9600))>.35,"decoded 1kHz tone "+fixture);
+                result.putString(fixture,"decoded "+decoded+" samples");
+            }
             int count=48123;
             try(DataOutputStream d=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(raw)))){
                 for(int i=0;i<count;i++)StudioWav.le16(d,i%20000-10000);
@@ -61,7 +77,7 @@ public final class DspInstrumentation extends Instrumentation {
                 req(d.readInt()==0x52494646,"RIFF signature");d.skipBytes(40);
                 for(int i=0;i<count;i++)req(StudioWav.readSample(d)==(short)(i%20000-10000),"PCM exact");
             }
-            result.putString("stream","\nVOXLAB_ANDROID_JNI_PASS: 1500 frames; six modes; all previews decoded; aligned WAV export\n");
+            result.putString("stream","\nVOXLAB_ANDROID_JNI_PASS: 2100 frames; eight modes; all previews decoded; aligned WAV export\n");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable e){
             result.putString("stream","\nVOXLAB_ANDROID_JNI_FAIL: "+e+"\n");

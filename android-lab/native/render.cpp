@@ -9,7 +9,7 @@ int main(int argc,char** argv){
     try{
         if(argc!=7&&argc!=8)throw std::runtime_error("usage: render mode pitch formants noiseMix input.pcm output.pcm");
         int mode=std::stoi(argv[1]);
-        if(mode<0||mode>5)throw std::runtime_error("bad mode");
+        if(mode<0||mode>7)throw std::runtime_error("bad mode");
         float pitch=std::stof(argv[2]),formants=std::stof(argv[3]),mix=std::stof(argv[4]);
         if(!std::isfinite(pitch)||!std::isfinite(formants)||!std::isfinite(mix))throw std::runtime_error("nonfinite parameters");
         std::ifstream in(argv[5],std::ios::binary);

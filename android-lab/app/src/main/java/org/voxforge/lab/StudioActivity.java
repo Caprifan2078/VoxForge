@@ -46,17 +46,17 @@ public final class StudioActivity extends Activity {
         root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(20)+i.getSystemWindowInsetLeft(),dp(20)+i.getSystemWindowInsetTop(),dp(20)+i.getSystemWindowInsetRight(),dp(20)+i.getSystemWindowInsetBottom());return i;});
         scroll.addView(root);setContentView(scroll);
         root.addView(label("VOXFORGE / STUDIO",28));
-        root.addView(label("1. Запиши или открой WAV.  2. Выбери голос.  3. Нажми «Обработать» и послушай результат.",14));
+        root.addView(label("1. Запиши или открой аудио.  2. Выбери голос.  3. Нажми «Обработать» и послушай результат.",14));
         status=label("Нет записи",16);root.addView(status);
         record=button(root,"● Записать голос",this::askRecord);
-        importWav=button(root,"Открыть WAV • до 30 с",this::requestImport);
+        importWav=button(root,"Открыть аудио • до 30 с",this::requestImport);
         tryDemo=button(root,"Попробовать на примере",()->importSource(()->getAssets().open("voices/original.wav"),true));
         stop=button(root,"■ Стоп",()->{recording=false;cancel=true;stopPlayback();});
         root.addView(label("Выбери готовый голос",18));
         voice=new Spinner(this);voice.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,VoiceCatalog.labels()));root.addView(voice);
         LinearLayout advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);advanced.setVisibility(android.view.View.GONE);
         Button settings=button(root,"Ручные настройки",()->advanced.setVisibility(advanced.getVisibility()==android.view.View.VISIBLE?android.view.View.GONE:android.view.View.VISIBLE));
-        mode=new Spinner(this);mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Оригинал","RNNoise","Signalsmith — студия","Гибрид — студия","Signalsmith — LIVE","Гибрид — LIVE"}));mode.setSelection(3);advanced.addView(mode);
+        mode=new Spinner(this);mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Оригинал","RNNoise","Signalsmith — студия","Гибрид — студия","Signalsmith — LIVE","Гибрид — LIVE","Адаптивные форманты","Адаптивные форманты + очистка"}));mode.setSelection(3);advanced.addView(mode);
         pitch=slider(advanced,"Высота", -12,12,0);formant=slider(advanced,"Тембр",-6,6,0);mix=slider(advanced,"Очистка, %",0,100,100);
         voice.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             public void onItemSelected(AdapterView<?> parent,android.view.View view,int n,long id){
@@ -134,7 +134,7 @@ public final class StudioActivity extends Activity {
         final int count=nTotal;finishWorker(result,()->samples=count);
     }
     private void finishWorker(String message,Runnable update){
-        runOnUiThread(()->{worker=null;if(dead){cleanup();return;}update.run();status.setText(message);refresh();});
+        runOnUiThread(()->{worker=null;if(dead){cleanup();return;}status.setText(message);update.run();refresh();});
     }
     private void render(){
         if(worker!=null||samples<=0||player!=null||!visible)return;
@@ -180,7 +180,7 @@ public final class StudioActivity extends Activity {
     private void importAudio(android.net.Uri uri){importSource(()->getContentResolver().openInputStream(uri),false);}
     private void importSource(Source source,boolean autoRender){
         if(worker!=null||player!=null)return;
-        cancel=false;status.setText("Импорт WAV…");
+        cancel=false;status.setText("Импорт аудио…");
         worker=new Thread(()->{
             File newRaw=null,newWav=null;String msg;
             try{
@@ -189,7 +189,7 @@ public final class StudioActivity extends Activity {
                 int n;
                 try(InputStream in=source.open()){
                     if(in==null)throw new IOException("Файл недоступен");
-                    n=WavImport.convert(in,newRaw,()->cancel||dead);
+                    n=AudioImport.convert(in,newRaw,()->cancel||dead);
                 }
                 StudioWav.finishRaw(newRaw,newWav,n);
                 if(cancel||dead)throw new InterruptedIOException("Импорт отменён");

@@ -84,7 +84,7 @@ public final class MainActivity extends Activity {
         advancedToggle.setOnClickListener(v->advanced.setVisibility(advanced.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
         mode=new Spinner(this);
         mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,
-            new String[]{"Оригинал (контроль)","RNNoise: очистка","Signalsmith: тон","Гибрид: очистка + тон","Signalsmith LIVE: быстрый","Гибрид LIVE: быстрый"}));
+            new String[]{"Оригинал (контроль)","RNNoise: очистка","Signalsmith: тон","Гибрид: очистка + тон","Signalsmith LIVE: быстрый","Гибрид LIVE: быстрый","Адаптивный тембр","Адаптивный тембр + очистка"}));
         mode.setSelection(5);advanced.addView(mode);
         oboeInput=new CheckBox(this);oboeInput.setText("Oboe: экспериментальный захват микрофона");oboeInput.setTextColor(Color.WHITE);
         advanced.addView(oboeInput);
@@ -114,7 +114,7 @@ public final class MainActivity extends Activity {
         });
         mode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             public void onItemSelected(AdapterView<?> parent,View view,int n,long id){
-                boolean pitchEnabled=n>=2, noiseEnabled=n==1||n==3||n==5;
+                boolean pitchEnabled=n>=2, noiseEnabled=n==1||n==3||n==5||n==7;
                 p.setEnabled(pitchEnabled);f.setEnabled(pitchEnabled);mix.setEnabled(noiseEnabled);
             }
             public void onNothingSelected(AdapterView<?> parent){}

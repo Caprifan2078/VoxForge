@@ -16,24 +16,24 @@ struct Processor::Impl {
     float lastPitch = 1000, lastFormants = 1000, lastMix = -1;
     float hp=0, prevFx=0, lp=0, held=0; unsigned phase=0, ticks=0; float envelope=0;
     explicit Impl(Mode m) : mode(m) {
-        if (m < Mode::Dry || m > Mode::BothFast) throw std::invalid_argument("mode");
+        if (m < Mode::Dry || m > Mode::BothAdaptive) throw std::invalid_argument("mode");
         if (usesNoise()) {
             if (rnnoise_get_frame_size() != frame) throw std::runtime_error("RNNoise frame size");
             noise.reset(rnnoise_create(nullptr));
             if (!noise) throw std::runtime_error("RNNoise init");
         }
         if (usesPitch()) {
-            if (mode == Mode::PitchFast || mode == Mode::BothFast) {
+            if (mode == Mode::PitchFast || mode == Mode::BothFast || mode == Mode::PitchAdaptive || mode == Mode::BothAdaptive) {
                 stretch.configure(1, 1920, 480, true);
             } else {
                 stretch.presetCheaper(1, rate, true);
             }
-            stretch.setFormantBase(160.f/rate);
+            stretch.setFormantBase((mode==Mode::PitchAdaptive||mode==Mode::BothAdaptive)?0.f:160.f/rate);
             stretch.setFormantFactor(1.f, true);
         }
     }
-    bool usesNoise() const { return mode == Mode::Clean || mode == Mode::Both || mode == Mode::BothFast; }
-    bool usesPitch() const { return mode == Mode::Pitch || mode == Mode::Both || mode == Mode::PitchFast || mode == Mode::BothFast; }
+    bool usesNoise() const { return mode == Mode::Clean || mode == Mode::Both || mode == Mode::BothFast || mode==Mode::BothAdaptive; }
+    bool usesPitch() const { return mode == Mode::Pitch || mode == Mode::Both || mode == Mode::PitchFast || mode == Mode::BothFast || mode==Mode::PitchAdaptive || mode==Mode::BothAdaptive; }
 };
 Processor::Processor(Mode mode) : p(std::make_unique<Impl>(mode)) {}
 Processor::~Processor() = default;
