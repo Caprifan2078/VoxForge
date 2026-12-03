@@ -75,7 +75,7 @@ def main():
     baseline_wins=sum(float(anchors[i]@refs[15][i])>max(float(anchors[i]@refs[15][j]) for j in range(4) if j!=i) for i in range(4))
     self_test()
     vc=VoiceConverter(args.models,threads=2)
-    rows=[]
+    rows=[];failures=[]
     for i,sample in enumerate(samples):
         j=(i+1)%4
         x=sample["heldout"];ref=samples[j]["reference"][:15*RATE]
@@ -91,8 +91,14 @@ def main():
                 # suppress a converter failure on an active input window.
                 silent=float(np.sqrt(np.mean(v[c.context:]*v[c.context:])))<.003
                 silent_windows+=int(silent)
-                z=np.zeros(c.window,dtype=np.float32) if silent else vc.convert(v,ref,seed=42+k,strength=1.)[0]
+                try:
+                    z=np.zeros(c.window,dtype=np.float32) if silent else vc.convert(v,ref,seed=42+k,strength=1.)[0]
+                except ValueError as exc:
+                    if str(exc)!="Silent converted voice":raise
+                    failures.append({"pair":i,"profile":label,"window":k,"active_rms":float(np.sqrt(np.mean(v[c.context:]**2))),"full_rms":float(np.sqrt(np.mean(v*v))),"reason":str(exc)})
+                    break
                 windows.append(z[c.context:].copy())
+            if len(windows)!=count:continue
             for method in ("fixed","aligned"):
                 start=time.perf_counter()
                 wet,stats=join(windows,c.hop,c.overlap,RATE,method)
@@ -105,8 +111,10 @@ def main():
     for name in ("fast","rapid","short600"):
         a=[r for r in rows if r["profile"]==name and r["method"]=="fixed"]
         b=[r for r in rows if r["profile"]==name and r["method"]=="aligned"]
-        assert [r["pair"] for r in a]==[r["pair"] for r in b]==list(range(4))
-        summary.append({"profile":name,"pairs":4,
+        assert [r["pair"] for r in a]==[r["pair"] for r in b]
+        if not a:
+            summary.append({"profile":name,"valid_pairs":0,"expected_pairs":4});continue
+        summary.append({"profile":name,"valid_pairs":len(a),"expected_pairs":4,
           "fixed_target_mean":float(np.mean([r["target_cosine"] for r in a])),
           "aligned_target_mean":float(np.mean([r["target_cosine"] for r in b])),
           "paired_cosine_delta":float(np.mean([y["target_cosine"]-x["target_cosine"] for x,y in zip(a,b)])),
@@ -122,8 +130,9 @@ def main():
       "speakers":4,"pairs":4,"comparisons":len(rows),
       "baseline_same_mean":float(np.mean(same)),"baseline_different_mean":float(np.mean(different)),
       "baseline_same_top1":baseline_wins,"baseline_reliable":baseline_wins>=3,
-      "summary":summary,"rows":rows,
+      "summary":summary,"rows":rows,"active_model_failures":failures,"quality_gate_pass":not failures,
       "limitations":"Same rendered ONNX blocks for both joins, four additional previously used English public speakers, fixed 2.4 second intervals. Overlap RMS ratio is not perceptual naturalness. No actual hardware latency, Russian speech or listening test. No recordings or embeddings exported."}
     Path(args.report).write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     print("INDEPENDENT HUMAN QA",json.dumps({k:v for k,v in report.items() if k!="rows"}))
+    if failures:raise RuntimeError("Active model output failures: "+str(len(failures)))
 if __name__=="__main__":main()
