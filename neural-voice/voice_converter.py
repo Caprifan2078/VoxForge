@@ -11,6 +11,7 @@ import time
 import wave
 import numpy as np
 from scipy.signal import resample_poly
+from scipy.fft import rfft
 import onnxruntime as ort
 from math import gcd
 from level import match_level
@@ -18,6 +19,8 @@ from level import match_level
 RATE=22050
 HOP=256
 FFT=1024
+_HANN=(.5-.5*np.cos(2*np.pi*np.arange(FFT)/FFT)).astype(np.float32)
+_HANN.setflags(write=False)
 MAX_SECONDS=20
 MODELS={"ref_encoder.onnx":"2e8b8b34c880b6f5759b31e7a8ee4ac0a5eeeca2362ec5d1270c10793703ad02","converter.onnx":"17c254cb33ca437f192d80e3bdc9cfdde39620aeb995a472345352e393955b64"}
 
@@ -50,9 +53,13 @@ def spectrogram(x):
         raise ValueError("Invalid signal")
     padded=np.pad(x,(384,384),mode="reflect")
     frames=np.lib.stride_tricks.sliding_window_view(padded,FFT)[::HOP]
-    win=(.5-.5*np.cos(2*np.pi*np.arange(FFT)/FFT)).astype(np.float32)
-    z=np.fft.rfft(frames*win,axis=-1)
-    return np.sqrt(z.real*z.real+z.imag*z.imag+1e-6).astype(np.float32)
+    # scipy.fft keeps float32 -> complex64; avoid a double-precision
+    # temporary and reuse the immutable analysis window.
+    z=rfft(frames*_HANN,axis=-1,workers=1)
+    power=z.real*z.real+z.imag*z.imag
+    power+=np.float32(1e-6)
+    np.sqrt(power,out=power)
+    return power
 
 class VoiceConverter:
     def __init__(self,model_dir):

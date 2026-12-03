@@ -23,6 +23,21 @@ class AudioTests(unittest.TestCase):
                     s=spectrogram(x)
                     self.assertEqual(s.shape,(len(x)//256,513))
                     self.assertTrue(np.isfinite(s).all())
+    def test_spectrogram_float32_equivalence(self):
+        rng=np.random.default_rng(42)
+        for seconds in (1,2,20):
+            n=RATE*seconds
+            time=np.arange(n,dtype=np.float64)/RATE
+            for x in (np.zeros(n,dtype=np.float32),(.4*np.sin(2*np.pi*123*time)).astype(np.float32),rng.normal(0,.1,n).astype(np.float32)):
+                padded=np.pad(x,(384,384),mode="reflect")
+                frames=np.lib.stride_tricks.sliding_window_view(padded,1024)[::256]
+                win=(.5-.5*np.cos(2*np.pi*np.arange(1024)/1024)).astype(np.float32)
+                z=np.fft.rfft(frames*win,axis=-1)
+                expected=np.sqrt(z.real*z.real+z.imag*z.imag+1e-6).astype(np.float32)
+                result=spectrogram(x)
+                self.assertEqual(result.dtype,np.float32)
+                self.assertEqual(result.shape,expected.shape)
+                np.testing.assert_allclose(result,expected,rtol=3e-4,atol=5e-5)
     def test_bad_audio(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"a.wav"
