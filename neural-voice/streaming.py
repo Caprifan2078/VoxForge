@@ -96,11 +96,18 @@ class CaptureAssembler:
         if x.shape!=(c.window,):raise ValueError("Capture resampling length")
         return x
 
+class OutputLevel:
+    """UI writes one validated scalar; audio callback reads it at each block."""
+    def __init__(self,gain=.25):self.set(gain)
+    def set(self,gain):
+        if type(gain) not in (int,float) or not math.isfinite(gain) or not 0<=gain<=.5:raise ValueError("Unsafe output gain")
+        self.gain=float(gain)
+
 class AudioBuffers:
     """Bounded duplex transport; callback never runs inference or waits for worker."""
-    def __init__(self,channels,config=STABLE):
+    def __init__(self,channels,config=STABLE,output_level=None):
         if channels not in (1,2):raise ValueError("Expected mono or stereo")
-        self.channels=channels;self.config=config
+        self.channels=channels;self.config=config;self.output_level=output_level
         self.input=queue.Queue(maxsize=150)
         self.output=queue.Queue(maxsize=3)
         self.current=b"";self.offset=0;self.started=False
@@ -126,10 +133,16 @@ class AudioBuffers:
             except queue.Empty:
                 self.error="Neural output underrun; stopped instead of sending dry voice";return False
         end=self.offset+len(self.silence)
-        outdata[:]=self.current[self.offset:end];self.offset=end;self.played_blocks+=1
+        block=self.current[self.offset:end];self.offset=end;self.played_blocks+=1
+        if self.output_level is None:outdata[:]=block
+        else:
+            gain=self.output_level.gain
+            if gain>0:
+                pcm=np.frombuffer(block,dtype="<i2")
+                outdata[:]=np.rint(pcm.astype(np.float32)*gain).astype("<i2").tobytes()
         return True
     def publish(self,mono,gain=.25):
-        if not math.isfinite(gain) or not 0<=gain<=.5:raise ValueError("Unsafe output gain")
+        if not math.isfinite(gain) or not 0<=gain<=(1. if self.output_level is not None else .5):raise ValueError("Unsafe output gain")
         mono=np.asarray(mono,dtype=np.float32)
         if mono.shape!=(self.config.hop,) or not np.isfinite(mono).all():raise ValueError("Invalid output hop")
         x=resample_poly(mono,320,147)
@@ -182,7 +195,7 @@ def auto_profile(probe,cancel=lambda:False):
     if elapsed<=STABLE.hop_ms*.8/1000:return STABLE
     raise RuntimeError(f"CPU не успевает даже в стабильном режиме ({elapsed*1000:.0f} мс). Микрофон не открыт. Используйте быстрый DSP LIVE или другой CPU/GPU.")
 
-def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None):
+def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None,output_level=None):
     """Actual mic -> selected output. Delayed prototype; requires physical testing."""
     import sounddevice as sd
     if not 0<strength<=1:raise ValueError("LIVE neural strength must be positive")
@@ -207,7 +220,9 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
         if not probe["eligible"]:
             raise RuntimeError(f"CPU не успевает: {probe['max_seconds']*1000:.0f} мс; бюджет {probe['limit_seconds']*1000:.0f} мс. Выберите авто или более стабильный режим. Микрофон не открыт.")
     if cancel():return {"hops":0,"max_compute_seconds":0.}
-    buffers=AudioBuffers(channels,config)
+    level=OutputLevel(gain) if output_level is None else output_level
+    if not isinstance(level,OutputLevel):raise ValueError("Invalid output control")
+    buffers=AudioBuffers(channels,config,level)
     stitch=Stitcher(lambda x,i:model.convert(x,reference,seed=i,strength=strength,match_volume=match_volume)[0],config)
     def callback(indata,outdata,frames,timing,status):
         if cancel():
@@ -236,7 +251,7 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
                 max_compute=max(max_compute,compute)
                 if cancel():break
                 if buffers.error:raise RuntimeError(buffers.error)
-                buffers.publish(out,gain)
+                buffers.publish(out,1.)
                 if progress:
                     progress({"phase":"playing" if buffers.started else "buffering","hops":stitch.count,
                               "compute_ms":compute*1000,"budget_ms":config.hop_ms,
