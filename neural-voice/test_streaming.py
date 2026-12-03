@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,RAPID,SHORT,STABLE,StreamConfig,probe_profile,CaptureAssembler,auto_profile,OutputLevel
+from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,RAPID,SHORT,STABLE,StreamConfig,probe_profile,CaptureAssembler,auto_profile,OutputLevel,LiveStrength
 class StreamingTests(unittest.TestCase):
     def test_identity(self):
         x=np.sin(np.arange(HOP*4+OVERLAP)*.03).astype(np.float32)*.2
@@ -154,6 +154,19 @@ class StreamingTests(unittest.TestCase):
             with self.assertRaises(ValueError):level.set(.51)
             with self.assertRaises(ValueError):level.set(float("nan"))
             self.assertEqual(level.gain,.5)
+    def test_live_strength_slew(self):
+        control=LiveStrength(.65)
+        control.set(1.)
+        up=[control.advance() for _ in range(4)]
+        self.assertTrue(np.allclose(up,[.8,.95,1.,1.]))
+        control.set(.01)
+        down=[control.advance() for _ in range(10)]
+        self.assertTrue(all(.01-1e-12<=x<=1 for x in down))
+        self.assertTrue(all(abs(a-b)<=.150000001 for a,b in zip([1.]+down,down)))
+        self.assertAlmostEqual(down[-1],.01)
+        for bad in (0,-1,1.01,float("nan"),float("inf"),True,"0.5"):
+            with self.assertRaises(ValueError):control.set(bad)
+        self.assertEqual(control.target,.01)
     def test_capture_bound(self):
         b=AudioBuffers(1);out=bytearray(BLOCK*2)
         for _ in range(150):self.assertTrue(b.exchange(bytes(BLOCK*2),out,BLOCK))
