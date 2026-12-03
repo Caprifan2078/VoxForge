@@ -1,0 +1,304 @@
+package org.voxforge.lab;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.media.*;
+import android.os.Bundle;
+import android.os.Process;
+import android.view.View;
+import android.widget.*;
+import java.util.Arrays;
+
+public final class MainActivity extends Activity {
+    private static final int RATE=48000, FRAME=480, PERMISSION=12;
+    static { System.loadLibrary("voxlab"); }
+    static native long create(int mode);
+    static native int delay(long h);
+    static native boolean process(long h,short[] in,short[] out,float pitch,float formants,float noiseMix);
+    static native void destroy(long h);
+    static native boolean processStyled(long h,short[] in,short[] out,float pitch,float formants,float noiseMix,int effect);
+    private static native long openOboe();
+    private static native boolean startOboe(long h);
+    private static native int readOboe(long h,short[] dst,int offset,int count);
+    private static native void closeOboe(long h);
+    private volatile boolean running;
+    private volatile float pitch=0, gain=0.25f, formants=0, noiseMix=1;
+    private volatile AudioTrack activeOutput;
+    private final RouteGuard routeGuard=new RouteGuard();
+    private final Object outputGate=new Object();
+    private Thread worker;
+    private boolean visible;
+    private Spinner mode;
+    private CheckBox oboeInput;
+    private Button start, stop, studio, demo, favorite;
+    private VoicePicker picker;
+    private MediaPlayer preview;
+    private int voiceIndex=0, effect=0;
+    private TextView status, meter;
+    private int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
+    private TextView text(String s,int size,int color){
+        TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;
+    }
+    @Override public void onCreate(Bundle state){
+        super.onCreate(state);
+        LinearLayout shell=new LinearLayout(this);shell.setOrientation(LinearLayout.VERTICAL);shell.setBackgroundColor(0xff101923);
+        shell.setPadding(dp(12),dp(8),dp(12),dp(8));setContentView(shell);
+        shell.setOnApplyWindowInsetsListener((v,i)->{
+            v.setPadding(dp(12)+i.getSystemWindowInsetLeft(),dp(8)+i.getSystemWindowInsetTop(),
+                dp(12)+i.getSystemWindowInsetRight(),dp(8)+i.getSystemWindowInsetBottom());return i;
+        });
+        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
+        shell.addView(root);
+        shell.setFocusableInTouchMode(true);shell.requestFocus();
+        root.addView(text("VOXFORGE / LAB",24,0xff69e4d7));
+        root.addView(text("Выбери голос · послушай · попробуй",13,0xffb7c8d8));
+        status=text("Готов к запуску",14,Color.WHITE);root.addView(status);
+        LinearLayout transport=new LinearLayout(this);transport.setOrientation(LinearLayout.HORIZONTAL);
+        start=new Button(this);start.setText("▶ LIVE");UiStyle.action(start,true,false);
+        stop=new Button(this);stop.setText("■ Стоп");UiStyle.action(stop,false,true);stop.setEnabled(false);
+        studio=new Button(this);studio.setText("Студия");UiStyle.action(studio,false,false);
+        for(Button b:new Button[]{start,stop,studio}){
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(46),1);lp.setMargins(dp(2),dp(3),dp(2),dp(3));transport.addView(b,lp);
+        }
+        root.addView(transport);
+        studio.setOnClickListener(v->{if(worker==null){stopDemo();startActivity(new android.content.Intent(this,StudioActivity.class).putExtra("voice",voiceIndex));}});
+        start.setOnClickListener(v->requestStart());stop.setOnClickListener(v->halt());
+        meter=text("DSP: —",12,0xffb7c8d8);
+        TextView selectedVoice=text("Выбран: Оригинал",18,0xff69e4d7);root.addView(selectedVoice);
+        LinearLayout audition=new LinearLayout(this);root.addView(audition);
+        demo=new Button(this);demo.setAllCaps(false);demo.setId(R.id.preview_voice);demo.setText("▶ Послушать пример");audition.addView(demo,new LinearLayout.LayoutParams(0,dp(48),3));demo.setOnClickListener(v->playDemo());UiStyle.action(demo,false,false);
+        favorite=new Button(this);favorite.setAllCaps(false);favorite.setId(R.id.favorite_voice);favorite.setText("☆");audition.addView(favorite,new LinearLayout.LayoutParams(0,dp(48),1));
+        UiStyle.action(favorite,false,false);
+        favorite.setOnClickListener(v->{picker.toggleFavorite(voiceIndex);updateFavorite();});
+        LinearLayout filters=new LinearLayout(this);filters.setGravity(android.view.Gravity.CENTER_VERTICAL);root.addView(filters);
+        EditText search=new EditText(this);search.setId(R.id.voice_search);search.setSingleLine(true);search.setTextSize(14);search.setHint("Поиск голоса");filters.addView(search,new LinearLayout.LayoutParams(0,dp(46),3));
+        CheckBox favorites=new CheckBox(this);favorites.setText("★");favorites.setContentDescription("Только избранные");filters.addView(favorites,new LinearLayout.LayoutParams(0,dp(46),1));
+        ScrollView scroll=new ScrollView(this);shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout library=new LinearLayout(this);library.setOrientation(LinearLayout.VERTICAL);scroll.addView(library);
+        library.addView(text("ГОТОВЫЕ ГОЛОСА • "+VoiceCatalog.ALL.length,15,0xffb7c8d8));
+        library.addView(text("Стили и эффекты. LIVE требует наушники.",13,0xffb7c8d8));
+        LinearLayout catalog=new LinearLayout(this);catalog.setOrientation(LinearLayout.VERTICAL);library.addView(catalog);
+        Button advancedToggle=new Button(this);advancedToggle.setText("⚙ Ручные настройки");library.addView(advancedToggle);
+        LinearLayout advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);advanced.setVisibility(View.GONE);library.addView(advanced);advanced.addView(meter);
+        advancedToggle.setOnClickListener(v->advanced.setVisibility(advanced.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
+        mode=new Spinner(this);
+        mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"Оригинал (контроль)","RNNoise: очистка","Signalsmith: тон","Гибрид: очистка + тон","Signalsmith LIVE: быстрый","Гибрид LIVE: быстрый","Адаптивный тембр","Адаптивный тембр + очистка","Отслеживание F0","Отслеживание F0 + очистка"}));
+        mode.setSelection(5);advanced.addView(mode);
+        oboeInput=new CheckBox(this);oboeInput.setText("Oboe: экспериментальный захват микрофона");oboeInput.setTextColor(Color.WHITE);
+        advanced.addView(oboeInput);
+        TextView pitchLabel=text("Высота: 0 полутонов",16,Color.WHITE);advanced.addView(pitchLabel);
+        SeekBar p=new SeekBar(this);p.setMax(24);p.setProgress(12);advanced.addView(p);
+        p.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar s,int n,boolean user){pitch=n-12;pitchLabel.setText("Высота: "+(n-12)+" полутонов");}
+            public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
+        });
+        TextView timbre=text("Тембр: 0 полутонов",16,Color.WHITE);advanced.addView(timbre);
+        SeekBar f=new SeekBar(this);f.setMax(12);f.setProgress(6);advanced.addView(f);
+        f.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar s,int n,boolean user){formants=n-6;timbre.setText("Тембр: "+(n-6)+" полутонов");}
+            public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
+        });
+        TextView strength=text("Очистка: 100%",16,Color.WHITE);advanced.addView(strength);
+        SeekBar mix=new SeekBar(this);mix.setMax(100);mix.setProgress(100);advanced.addView(mix);
+        mix.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar s,int n,boolean user){noiseMix=n/100f;strength.setText("Очистка: "+n+"%");}
+            public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
+        });
+        TextView volume=text("Громкость: 25%",16,Color.WHITE);advanced.addView(volume);
+        SeekBar g=new SeekBar(this);g.setMax(100);g.setProgress(25);advanced.addView(g);
+        g.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar s,int n,boolean user){gain=n/100f;volume.setText("Громкость: "+n+"%");}
+            public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
+        });
+        mode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> parent,View view,int n,long id){
+                boolean pitchEnabled=n>=2, noiseEnabled=n==1||n==3||n==5||n==7||n==9;
+                p.setEnabled(pitchEnabled);f.setEnabled(pitchEnabled);mix.setEnabled(noiseEnabled);
+            }
+            public void onNothingSelected(AdapterView<?> parent){}
+        });
+        p.setContentDescription("Высота голоса");f.setContentDescription("Форманты");
+        mix.setContentDescription("Интенсивность шумоподавления");g.setContentDescription("Громкость мониторинга");
+        Button reset=new Button(this);reset.setText("Сброс настроек звука");advanced.addView(reset);
+        reset.setOnClickListener(v->{p.setProgress(12);f.setProgress(6);mix.setProgress(100);g.setProgress(25);});
+        advanced.addView(text("48 кГц • кадры 10 мс • локально, без записи и Интернета. Не системный микрофон. Быстрые режимы экспериментальные. Смена движка требует остановки.",14,0xffb7c8d8));
+        picker=new VoicePicker(this,index->{
+            if(worker!=null)return;
+            stopDemo();voiceIndex=index;VoiceCatalog.Voice v=VoiceCatalog.ALL[index];effect=v.effect;
+            mode.setSelection(v.mode);p.setProgress(v.pitch+12);f.setProgress(v.formant+6);mix.setProgress(v.mix);
+            selectedVoice.setText("Выбран: "+v.name);updateFavorite();
+            getPreferences(MODE_PRIVATE).edit().putInt("voice",index).apply();
+        });catalog.addView(picker);picker.select(getPreferences(MODE_PRIVATE).getInt("voice",0));
+        search.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){picker.filter(s.toString(),favorites.isChecked());}
+            public void afterTextChanged(android.text.Editable e){}
+        });
+        favorites.setOnCheckedChangeListener((b,on)->picker.filter(search.getText().toString(),on));
+        Button licenses=new Button(this);licenses.setText("Лицензии библиотек");library.addView(licenses);
+        licenses.setOnClickListener(v->{
+            StringBuilder b=new StringBuilder();
+            for(String name:new String[]{"RNNoise.txt","Signalsmith-Stretch.txt","Signalsmith-Linear.txt","Oboe.txt","Silero-VAD.txt","ONNX-Runtime.txt"}){
+                try(java.io.InputStream in=getAssets().open("licenses/"+name)){
+                    java.io.ByteArrayOutputStream data=new java.io.ByteArrayOutputStream();
+                    byte[] buf=new byte[4096];int count;while((count=in.read(buf))!=-1)data.write(buf,0,count);
+                    b.append(name).append("\n").append(new String(data.toByteArray(),java.nio.charset.StandardCharsets.UTF_8)).append("\n\n");
+                }catch(Exception e){b.append(name).append(": недоступно\n");}
+            }
+            new android.app.AlertDialog.Builder(this).setTitle("Открытые лицензии").setMessage(b.toString()).setPositiveButton("Закрыть",null).show();
+        });
+    }
+    private void updateFavorite(){if(picker==null)return;boolean saved=picker.favorite(voiceIndex);favorite.setText(saved?"★":"☆");favorite.setContentDescription(saved?"Убрать из избранного":"Добавить в избранное");}
+    @Override protected void onStart(){super.onStart();visible=true;}
+    @Override protected void onStop(){visible=false;stopDemo();halt();super.onStop();}
+    private void stopDemo(){MediaPlayer m=preview;preview=null;if(m!=null)m.release();if(demo!=null)demo.setText("▶ Послушать пример");}
+    private void playDemo(){
+        if(worker!=null||!visible)return;
+        if(preview!=null){stopDemo();return;}
+        try(android.content.res.AssetFileDescriptor fd=getAssets().openFd("voices/"+VoiceCatalog.ALL[voiceIndex].id+".wav")){
+            MediaPlayer m=new MediaPlayer();preview=m;m.setDataSource(fd.getFileDescriptor(),fd.getStartOffset(),fd.getLength());m.setVolume(.45f,.45f);
+            m.setOnPreparedListener(x->{if(preview==x&&visible)x.start();});m.setOnCompletionListener(x->{if(preview==x)stopDemo();});
+            m.setOnErrorListener((x,a,b)->{if(preview==x)stopDemo();status.setText("Не удалось воспроизвести пример");return true;});
+            m.prepareAsync();demo.setText("■ Остановить пример");
+        }catch(Exception e){stopDemo();status.setText("Пример недоступен: "+e.getMessage());}
+    }
+    private AudioDeviceInfo headphones(){
+        AudioManager m=(AudioManager)getSystemService(Context.AUDIO_SERVICE);
+        for(AudioDeviceInfo d:m.getDevices(AudioManager.GET_DEVICES_OUTPUTS)){
+            int t=d.getType();
+            if(t==AudioDeviceInfo.TYPE_WIRED_HEADPHONES||t==AudioDeviceInfo.TYPE_WIRED_HEADSET||t==AudioDeviceInfo.TYPE_USB_HEADSET||t==AudioDeviceInfo.TYPE_BLUETOOTH_A2DP||t==AudioDeviceInfo.TYPE_BLE_HEADSET)return d;
+        }
+        return null;
+    }
+    private void requestStart(){
+        if(worker!=null)return;
+        if(headphones()==null){status.setText("Нужны наушники для LIVE. Без них попробуй Студию или пример голоса.");return;}
+        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},PERMISSION);return;
+        }
+        begin();
+    }
+    @Override public void onRequestPermissionsResult(int r,String[] p,int[] a){
+        super.onRequestPermissionsResult(r,p,a);
+        if(r==PERMISSION&&visible&&a.length>0&&a[0]==PackageManager.PERMISSION_GRANTED)begin();
+        else if(r==PERMISSION)status.setText("Нет разрешения на микрофон.");
+    }
+    private void begin(){
+        if(!visible||worker!=null)return;
+        AudioDeviceInfo d=headphones();
+        if(d==null){status.setText("Подключи наушники.");return;}
+        int selected=mode.getSelectedItemPosition();
+        boolean useOboe=oboeInput.isChecked();oboeInput.setEnabled(false);
+        stopDemo();picker.setEnabled(false);demo.setEnabled(false);favorite.setEnabled(false);routeGuard.reset();running=true;studio.setEnabled(false);start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);
+        status.setText("Запуск…");
+        worker=new Thread(()->loop(selected,d,useOboe),"VoxLabAudio");worker.start();
+    }
+    private void halt(){
+        routeGuard.stop();running=false;
+        synchronized(outputGate){
+            AudioTrack t=activeOutput;
+            if(t!=null)try{t.setVolume(0);}catch(RuntimeException ignored){}
+        }
+        if(worker!=null){stop.setEnabled(false);status.setText("Остановка…");}
+    }
+    private boolean safeRoute(AudioTrack t,AudioDeviceInfo target){
+        AudioDeviceInfo d=t.getRoutedDevice();return d!=null&&d.getId()==target.getId();
+    }
+    private void loop(int selected,AudioDeviceInfo target,boolean useOboe){
+        AudioRecord rec=null;AudioTrack out=null;long h=0, capture=0;
+        String end="Остановлено";
+        try{
+            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+            h=create(selected);if(h==0)throw new IllegalStateException("Движок не запустился");
+            final int alg=delay(h);
+            int minIn=AudioRecord.getMinBufferSize(RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
+            int minOut=AudioTrack.getMinBufferSize(RATE,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT);
+            if(minIn<=0||minOut<=0)throw new IllegalStateException("Устройство не поддерживает 48 кГц PCM16");
+            AudioFormat inf=new AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build();
+            AudioFormat outf=new AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build();
+            if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
+                throw new SecurityException("Разрешение микрофона отозвано");
+            if(useOboe)capture=openOboe();
+            if(capture==0)rec=new AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION).setAudioFormat(inf).setBufferSizeInBytes(Math.max(minIn,FRAME*4)).build();
+            final String backend=capture!=0?"Oboe":useOboe?"AudioRecord (резерв)":"AudioRecord";
+            out=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(outf).setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(Math.max(minOut,FRAME*4)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build();
+            if((rec!=null&&rec.getState()!=AudioRecord.STATE_INITIALIZED)||out.getState()!=AudioTrack.STATE_INITIALIZED||!out.setPreferredDevice(target))throw new IllegalStateException("Не удалось открыть выбранное аудиоустройство");
+            activeOutput=out;out.setVolume(0);
+            final AudioTrack tracked=out;
+            out.addOnRoutingChangedListener((router)->{
+                synchronized(outputGate){
+                    if(activeOutput==tracked&&!routeGuard.observe(safeRoute(tracked,target))){
+                        try{tracked.setVolume(0);}catch(RuntimeException ignored){}
+                    }
+                }
+            },new android.os.Handler(getMainLooper()));
+            out.play();
+            if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
+                throw new SecurityException("Разрешение микрофона отозвано");
+            if(rec!=null)rec.startRecording();
+            else if(!startOboe(capture))throw new IllegalStateException("Oboe: микрофон не запустился");
+            short[] in=new short[FRAME], wet=new short[FRAME], zeros=new short[FRAME];
+            int pos=0,blocks=0,over=0,routeMiss=0;long sum=0;float lastGain=0;
+            GainRamp ramp=new GainRamp();
+            long lastInput=System.nanoTime();
+            while(running){
+                int n=capture!=0?readOboe(capture,in,pos,FRAME-pos):rec.read(in,pos,FRAME-pos,AudioRecord.READ_NON_BLOCKING);
+                if(n<0)throw new IllegalStateException("Ошибка микрофона: "+n);
+                if(n==0){
+                    if(System.nanoTime()-lastInput>3_000_000_000L)throw new IllegalStateException("Нет данных микрофона");
+                    Thread.sleep(1);continue;
+                }
+                lastInput=System.nanoTime();
+                pos+=n;if(pos<FRAME)continue;pos=0;
+                long a=System.nanoTime();
+                if(!processStyled(h,in,wet,pitch,formants,noiseMix,effect))throw new IllegalStateException("Ошибка DSP");
+                long dt=System.nanoTime()-a;sum+=dt;if(dt>10_000_000L)over++;
+                boolean route=routeGuard.observe(safeRoute(out,target));
+                if(!route){if(routeGuard.isStopped()||++routeMiss>100)throw new IllegalStateException("Маршрут в наушники потерян");}
+                else routeMiss=0;
+                // Software gain ramps across the frame. Hardware stays muted unless the route is verified.
+                ramp.apply(wet,route&&running?gain:0);
+                synchronized(outputGate){
+                    float desired=routeGuard.observe(safeRoute(out,target))&&running?1:0;
+                    if(desired!=lastGain){out.setVolume(desired);lastGain=desired;}
+                }
+                int offset=0;long lastWrite=System.nanoTime();
+                while(running&&offset<FRAME){
+                    boolean allowed=routeGuard.observe(safeRoute(out,target))&&running;
+                    if(!allowed&&lastGain!=0){
+                        synchronized(outputGate){out.setVolume(0);lastGain=0;}
+                    }
+                    int w=out.write(allowed?wet:zeros,offset,FRAME-offset,AudioTrack.WRITE_NON_BLOCKING);
+                    if(w<0)throw new IllegalStateException("Ошибка выхода: "+w);
+                    if(w==0){
+                        if(System.nanoTime()-lastWrite>1_000_000_000L)throw new IllegalStateException("Выход не принимает аудио");
+                        Thread.sleep(1);continue;
+                    }
+                    lastWrite=System.nanoTime();offset+=w;
+                }
+                if(++blocks==50){
+                    final String label=String.format(java.util.Locale.ROOT,"DSP %.2f мс / 10 мс • просрочено %d • алгоритм %.1f мс",sum/50e6,over,alg/48.0);
+                    final boolean active=route;
+                    runOnUiThread(()->{if(running){status.setText(active?"LIVE: наушники":"Ожидание маршрута…");meter.setText(backend+" • "+label);}});
+                    blocks=0;sum=0;over=0;
+                }
+            }
+        }catch(SecurityException e){end="Нет разрешения на микрофон";}catch(Exception e){end="Ошибка: "+e.getMessage();}
+        finally{
+            routeGuard.stop();running=false;
+            synchronized(outputGate){
+                activeOutput=null;
+                if(out!=null){try{out.setVolume(0);}catch(RuntimeException ignored){}}
+            }
+            if(out!=null){try{out.pause();out.flush();}catch(RuntimeException ignored){}try{out.release();}catch(RuntimeException ignored){}}
+            if(rec!=null){try{rec.stop();}catch(RuntimeException ignored){}try{rec.release();}catch(RuntimeException ignored){}}
+            if(capture!=0)closeOboe(capture);
+            if(h!=0)destroy(h);
+            String msg=end;runOnUiThread(()->{worker=null;picker.setEnabled(true);demo.setEnabled(true);favorite.setEnabled(true);studio.setEnabled(true);mode.setEnabled(true);oboeInput.setEnabled(true);start.setEnabled(true);stop.setEnabled(false);status.setText(msg);});
+        }
+    }
+}

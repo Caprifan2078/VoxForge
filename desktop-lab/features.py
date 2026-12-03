@@ -1,0 +1,89 @@
+"""Local custom presets and bounded soundboard. No audio devices or third-party imports."""
+import array
+import json
+import math
+import os
+from pathlib import Path
+import tempfile
+import wave
+
+FRAME=480
+RATE=48000
+MAX_CLIP=RATE*10
+MAX_PRESETS=64
+
+def validate_preset(p):
+    if not isinstance(p,(list,tuple)) or len(p)!=6:raise ValueError("Invalid preset")
+    name,mode,pitch,formant,mix,effect=p
+    if not isinstance(name,str) or not name.strip() or len(name)>48 or any(ord(c)<32 for c in name):raise ValueError("Invalid name")
+    if type(mode)!=int or not 0<=mode<=9 or type(effect)!=int or not 0<=effect<=7:raise ValueError("Invalid engine/effect")
+    for x,lo,hi in ((pitch,-12,12),(formant,-6,6),(mix,0,1)):
+        if type(x) not in (int,float) or not math.isfinite(x) or not lo<=x<=hi:raise ValueError("Invalid DSP parameter")
+    return (name.strip(),mode,float(pitch),float(formant),float(mix),effect)
+
+def preset_path():
+    root=Path(os.environ.get("LOCALAPPDATA",Path.home()/".config"))/"VoxForge"
+    return root/"presets.json"
+
+def load_presets(path):
+    path=Path(path)
+    if not path.exists():return []
+    if path.stat().st_size>65536:raise ValueError("Preset file too large")
+    data=json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data,list) or len(data)>MAX_PRESETS:raise ValueError("Invalid preset list")
+    result=[validate_preset(p) for p in data]
+    if len({p[0].casefold() for p in result})!=len(result):raise ValueError("Duplicate preset names")
+    return result
+
+def save_presets(path,presets):
+    path=Path(path)
+    values=[validate_preset(p) for p in presets]
+    if len(values)>MAX_PRESETS or len({p[0].casefold() for p in values})!=len(values):raise ValueError("Too many or duplicate presets")
+    path.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(prefix=".preset-",dir=path.parent)
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8") as f:
+            json.dump(values,f,ensure_ascii=False,indent=2,allow_nan=False)
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+
+def load_clip(path):
+    with wave.open(str(path),"rb") as w:
+        ch,n,rate=w.getnchannels(),w.getnframes(),w.getframerate()
+        if w.getsampwidth()!=2 or ch not in (1,2) or rate!=RATE or not 0<n<=MAX_CLIP:
+            raise ValueError("WAV PCM16, 48 kHz, mono/stereo, up to 10 seconds")
+        data=w.readframes(n)
+        if len(data)!=n*ch*2:raise ValueError("Truncated WAV")
+    samples=array.array("h");samples.frombytes(data)
+    if __import__("sys").byteorder!="little":samples.byteswap()
+    if ch==2:samples=array.array("h",((samples[i]+samples[i+1])//2 for i in range(0,len(samples),2)))
+    return samples.tobytes()
+
+class Soundboard:
+    """UI publishes immutable bytes; only callback thread advances playback."""
+    def __init__(self):
+        self.command=(None,0.)
+        self.active=None;self.position=0
+    def play(self,clip,volume=.25):
+        if not isinstance(clip,bytes) or not 0<len(clip)<=MAX_CLIP*2 or len(clip)%2:raise ValueError("Invalid clip")
+        if type(volume) not in (int,float) or not math.isfinite(volume) or not 0<=volume<=.5:raise ValueError("Invalid volume")
+        self.command=(clip,float(volume))
+    def stop(self):self.command=(None,0.)
+    def mix(self,dest,channels):
+        command=self.command
+        if command is not self.active:self.active=command;self.position=0
+        clip,volume=command
+        if clip is None or self.position>=len(clip)//2:return
+        if channels not in (1,2) or len(dest)!=FRAME*channels*2:raise ValueError("Invalid output buffer")
+        source=memoryview(clip).cast("h")
+        out=memoryview(dest).cast("h")
+        count=min(FRAME,len(source)-self.position)
+        for i in range(count):
+            pos=self.position+i
+            fade=min(1.,(pos+1)/240,(len(source)-pos)/240)
+            value=round(source[pos]*volume*fade)
+            for c in range(channels):
+                j=i*channels+c
+                out[j]=max(-32768,min(32767,out[j]+value))
+        self.position+=count

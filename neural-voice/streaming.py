@@ -1,0 +1,226 @@
+"""Experimental buffered neural voice streaming. No audio I/O in the model worker."""
+import math
+from dataclasses import dataclass
+import queue
+import time
+import numpy as np
+from scipy.signal import resample_poly
+
+RATE=22050
+DEVICE_RATE=48000
+HOP=RATE
+OVERLAP=RATE//5
+WINDOW=HOP+OVERLAP
+DEVICE_HOP=DEVICE_RATE
+DEVICE_OVERLAP=DEVICE_RATE//5
+DEVICE_WINDOW=DEVICE_HOP+DEVICE_OVERLAP
+BLOCK=960
+BLOCKS_PER_HOP=DEVICE_HOP//BLOCK
+
+@dataclass(frozen=True)
+class StreamConfig:
+    hop_ms:int=1000
+    overlap_ms:int=200
+    context_ms:int=0
+    def __post_init__(self):
+        if any(type(n)!=int or n<0 or n%20 for n in (self.hop_ms,self.overlap_ms,self.context_ms)):
+            raise ValueError("Invalid stream timing")
+        if not 200<=self.hop_ms<=1000 or not 20<=self.overlap_ms<=self.hop_ms or not 1000<=self.hop_ms+self.overlap_ms+self.context_ms<=1400:
+            raise ValueError("Invalid neural context")
+    @property
+    def hop(self):return RATE*self.hop_ms//1000
+    @property
+    def overlap(self):return RATE*self.overlap_ms//1000
+    @property
+    def context(self):return RATE*self.context_ms//1000
+    @property
+    def window(self):return self.hop+self.overlap+self.context
+    @property
+    def device_hop(self):return DEVICE_RATE*self.hop_ms//1000
+    @property
+    def device_window(self):return DEVICE_RATE*(self.hop_ms+self.overlap_ms+self.context_ms)//1000
+    @property
+    def device_context(self):return DEVICE_RATE*self.context_ms//1000
+
+STABLE=StreamConfig()
+FAST=StreamConfig(600,120,280)
+
+
+class Stitcher:
+    """One second hop, 200 ms overlap. Fixed crossfade, not phase-aligned SOLA."""
+    def __init__(self,convert,config=STABLE):
+        self.convert=convert;self.config=config
+        self.tail=None
+        self.count=0
+        # Complementary raised-cosine weights preserve a constant or identical signal.
+        self.fade=(.5-.5*np.cos(np.linspace(0,np.pi,config.overlap,dtype=np.float32))).astype(np.float32)
+    def push(self,window):
+        window=np.asarray(window,dtype=np.float32)
+        c=self.config
+        if window.shape!=(c.window,) or not np.isfinite(window).all():
+            raise ValueError("Invalid neural window")
+        # Old voiced context alone must not trigger synthesis of a silent hop.
+        if float(np.sqrt(np.mean(window[c.context:]*window[c.context:])))<.003:
+            z=np.zeros(c.window,dtype=np.float32)
+        else:
+            z=np.asarray(self.convert(window,self.count),dtype=np.float32)
+            if z.shape!=(c.window,) or not np.isfinite(z).all() or np.max(np.abs(z))>1.001:
+                raise ValueError("Invalid neural output")
+        # Drop left context before emitting the hop. The overlap belongs to
+        # the same absolute source interval in both consecutive windows.
+        out=z[c.context:c.context+c.hop].copy()
+        if self.tail is not None:
+            out[:c.overlap]=self.tail*(1-self.fade)+out[:c.overlap]*self.fade
+        self.tail=z[c.context+c.hop:].copy()
+        self.count+=1
+        return out
+    def reset(self):
+        self.tail=None;self.count=0
+
+class CaptureAssembler:
+    """Collect exact 20 ms PCM blocks, retaining only the required overlap/context."""
+    def __init__(self,config=STABLE):
+        self.config=config
+        self.pending=bytearray(config.device_context*2)
+    def push(self,pcm):
+        if len(pcm)!=BLOCK*2:raise ValueError("Invalid capture block")
+        self.pending.extend(pcm)
+        c=self.config
+        if len(self.pending)<c.device_window*2:return None
+        if len(self.pending)!=c.device_window*2:raise ValueError("Capture framing drift")
+        window=np.frombuffer(self.pending[:c.device_window*2],dtype="<i2").astype(np.float32)/32768
+        del self.pending[:c.device_hop*2]
+        x=resample_poly(window,147,320).astype(np.float32)
+        if x.shape!=(c.window,):raise ValueError("Capture resampling length")
+        return x
+
+class AudioBuffers:
+    """Bounded duplex transport; callback never runs inference or waits for worker."""
+    def __init__(self,channels,config=STABLE):
+        if channels not in (1,2):raise ValueError("Expected mono or stereo")
+        self.channels=channels;self.config=config
+        self.input=queue.Queue(maxsize=150)
+        self.output=queue.Queue(maxsize=3)
+        self.current=b"";self.offset=0;self.started=False
+        self.silence=bytes(BLOCK*channels*2)
+        self.error=None
+        self.captured_blocks=0;self.played_blocks=0
+    def exchange(self,indata,outdata,frames):
+        if frames!=BLOCK or len(indata)!=BLOCK*2 or len(outdata)!=len(self.silence):
+            self.error="Unexpected audio block size"
+            outdata[:]=bytes(len(outdata))
+            return False
+        outdata[:]=self.silence
+        if self.error:return False
+        try:self.input.put_nowait(bytes(indata));self.captured_blocks+=1
+        except queue.Full:
+            self.error="Capture backlog; neural CPU too slow";return False
+        if not self.started:
+            # Buffer two complete processed hops to absorb inference jitter.
+            if self.output.qsize()<2:return True
+            self.started=True
+        if self.offset==len(self.current):
+            try:self.current=self.output.get_nowait();self.offset=0
+            except queue.Empty:
+                self.error="Neural output underrun; stopped instead of sending dry voice";return False
+        end=self.offset+len(self.silence)
+        outdata[:]=self.current[self.offset:end];self.offset=end;self.played_blocks+=1
+        return True
+    def publish(self,mono,gain=.25):
+        if not math.isfinite(gain) or not 0<=gain<=.5:raise ValueError("Unsafe output gain")
+        mono=np.asarray(mono,dtype=np.float32)
+        if mono.shape!=(self.config.hop,) or not np.isfinite(mono).all():raise ValueError("Invalid output hop")
+        x=resample_poly(mono,320,147)
+        if x.shape!=(self.config.device_hop,):raise ValueError("Output resampling length")
+        pcm=np.rint(np.clip(x*gain,-.98,.98)*32767).astype("<i2")
+        if self.channels==2:pcm=np.repeat(pcm,2)
+        try:self.output.put_nowait(pcm.tobytes())
+        except queue.Full:raise RuntimeError("Output backlog; stopped")
+
+def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_counter):
+    """Warmup plus 3 timed calls on the selected reference, before mic opens.
+    This is a conservative screening test, not a hardware latency guarantee."""
+    x=np.asarray(reference,dtype=np.float32)
+    if x.ndim!=1 or not len(x) or not np.isfinite(x).all():
+        raise ValueError("Invalid reference for LIVE preflight")
+    if len(x)<config.window:
+        x=np.tile(x,int(np.ceil(config.window/len(x))))
+    # Find the loudest complete context window, even after leading silence.
+    # Cumulative energy avoids repeated scanning; bound input like the WAV loader.
+    if len(x)>RATE*20+1:raise ValueError("Reference too long")
+    energy=np.concatenate(([0.],np.cumsum(x.astype(np.float64)**2)))
+    start_index=int(np.argmax(energy[config.window:]-energy[:-config.window]))
+    sample=x[start_index:start_index+config.window].copy()
+    if float(np.sqrt(np.mean(sample*sample)))<.003:
+        raise ValueError("Reference is too quiet; choose a clear voice sample")
+    times=[]
+    for i in range(4):
+        if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
+        start=clock();z=np.asarray(convert(sample,i),dtype=np.float32);elapsed=clock()-start
+        if z.shape!=(config.window,) or not np.isfinite(z).all() or elapsed<0 or not math.isfinite(elapsed):
+            raise ValueError("Invalid preflight output")
+        if i:times.append(elapsed)
+    # Reserve 20% for OS scheduling, resampling, callbacks and variation.
+    limit=config.hop_ms*.8/1000
+    return {"max_seconds":max(times),"limit_seconds":limit,"eligible":max(times)<=limit}
+
+def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None):
+    """Actual mic -> selected output. Delayed prototype; requires physical testing."""
+    import sounddevice as sd
+    if not 0<strength<=1:raise ValueError("LIVE neural strength must be positive")
+    if not math.isfinite(gain) or not 0<=gain<=.5:raise ValueError("Unsafe output gain")
+    a=sd.query_devices(input_id);b=sd.query_devices(output_id)
+    if input_id==output_id or a["hostapi"]!=b["hostapi"]:
+        raise ValueError("Select distinct input/output on the same host API")
+    sd.check_input_settings(device=input_id,channels=1,dtype="int16",samplerate=DEVICE_RATE)
+    channels=1
+    try:sd.check_output_settings(device=output_id,channels=1,dtype="int16",samplerate=DEVICE_RATE)
+    except sd.PortAudioError:
+        channels=2;sd.check_output_settings(device=output_id,channels=2,dtype="int16",samplerate=DEVICE_RATE)
+    if progress:progress({"phase":"preflight","hops":0})
+    model.reference_embedding(reference)
+    if cancel():return {"hops":0,"max_compute_seconds":0.}
+    if config==FAST:
+        probe=probe_profile(lambda x,i:model.convert(x,reference,seed=i,strength=strength,match_volume=match_volume)[0],reference,config,cancel)
+        if not probe["eligible"]:
+            raise RuntimeError(f"Fast LIVE unavailable: preflight {probe['max_seconds']*1000:.0f} ms; safe budget {probe['limit_seconds']*1000:.0f} ms. Choose the standard profile.")
+    if cancel():return {"hops":0,"max_compute_seconds":0.}
+    buffers=AudioBuffers(channels,config)
+    stitch=Stitcher(lambda x,i:model.convert(x,reference,seed=i,strength=strength,match_volume=match_volume)[0],config)
+    def callback(indata,outdata,frames,timing,status):
+        if cancel():
+            outdata[:]=bytes(len(outdata));raise sd.CallbackAbort
+        if status.input_overflow or status.output_underflow or status.input_underflow or status.output_overflow:
+            buffers.error="Audio device overflow/underflow"
+            outdata[:]=bytes(len(outdata));raise sd.CallbackAbort
+        if not buffers.exchange(indata,outdata,frames):raise sd.CallbackAbort
+    # Worker holds at most one window plus a capture block. No unbounded queue.
+    assembler=CaptureAssembler(config);max_compute=0.
+    if progress:progress({"phase":"buffering","hops":0})
+    with sd.RawStream(device=(input_id,output_id),channels=(1,channels),
+                      dtype="int16",samplerate=DEVICE_RATE,blocksize=BLOCK,
+                      latency="high",callback=callback) as stream:
+        try:
+            while not cancel():
+                if buffers.error:raise RuntimeError(buffers.error)
+                if not stream.active:raise RuntimeError("Audio stream stopped")
+                try:pcm=buffers.input.get(timeout=.1)
+                except queue.Empty:continue
+                begin=time.perf_counter()
+                source=assembler.push(pcm)
+                if source is None:continue
+                out=stitch.push(source)
+                compute=time.perf_counter()-begin
+                max_compute=max(max_compute,compute)
+                if cancel():break
+                if buffers.error:raise RuntimeError(buffers.error)
+                buffers.publish(out,gain)
+                if progress:
+                    progress({"phase":"playing" if buffers.started else "buffering","hops":stitch.count,
+                              "compute_ms":compute*1000,"budget_ms":config.hop_ms,
+                              "queued_input_ms":buffers.input.qsize()*20,
+                              "played_seconds":buffers.played_blocks*.02})
+        finally:
+            # Never drain buffered transformed speech after Stop/error.
+            stream.abort()
+    return {"hops":stitch.count,"max_compute_seconds":max_compute,"hop_ms":config.hop_ms}

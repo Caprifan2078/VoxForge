@@ -1,0 +1,24 @@
+package org.voxforge.lab;
+public final class VoiceSearchTest {
+    static void req(boolean b,String s){if(!b)throw new AssertionError(s);}
+    static boolean match(int i,String q){return VoiceCatalog.matches(i,VoiceCatalog.queryTerms(q));}
+    public static void main(String[] args){
+        java.util.Set<String> ids=new java.util.HashSet<>();
+        for(int i=0;i<VoiceCatalog.ALL.length;i++){
+            VoiceCatalog.Voice v=VoiceCatalog.ALL[i];
+            req(ids.add(v.id),"duplicate voice ID");
+            req(match(i,v.id)&&match(i,v.name)&&match(i,""),"base search "+v.id);
+            req(!match(i,"zxq-not-a-real-voice"),"unrelated query");
+            req(v.mode>=0&&v.mode<=9&&Math.abs(v.pitch)<=12&&Math.abs(v.formant)<=6&&v.mix>=0&&v.mix<=100&&v.effect>=0&&v.effect<=7,"invalid DSP preset");
+        }
+        req(match(2,"deep НИЗКИЙ"),"mixed-language search");
+        req(match(15,"ТЕПЛЫЙ"),"Russian yo normalization");
+        req(match(11,"8-бит")&&match(11,"8bit retro"),"numeric and hyphen");
+        req(match(10,"  РАЦИЯ, radio  "),"punctuation and whitespace");
+        req(match(1,"RNNoise очистка"),"technical alias");
+        req(!match(0,"robot")&&!match(-1,""),"negative matching");
+        for(int k=0;k<10000;k++)for(int i=0;i<VoiceCatalog.ALL.length;i++)
+            req(match(i,VoiceCatalog.ALL[i].id),"repeat lookup");
+        System.out.println("Voice search: "+ids.size()+" unique presets, multilingual aliases and 160000 repeat lookups passed");
+    }
+}

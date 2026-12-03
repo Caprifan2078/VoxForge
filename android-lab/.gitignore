@@ -1,0 +1,6 @@
+/.gradle/
+/build/
+/app/build/
+/app/.cxx/
+/vendor/
+/app/src/main/assets/licenses/

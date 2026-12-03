@@ -1,0 +1,225 @@
+name: Neural voice conversion lab
+on:
+  push:
+    branches: ['lab/**']
+    paths:
+      - 'neural-voice/**'
+      - '.github/workflows/neural-voice.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check -r neural-voice/requirements.txt
+      - run: python neural-voice/test_license.py
+      - run: python neural-voice/test_audio.py
+      - run: python neural-voice/test_level.py
+      - run: python neural-voice/test_record.py
+      - run: python neural-voice/test_reference_quality.py
+      - run: python neural-voice/test_cpu_calibration.py
+      - run: python neural-voice/test_audio_devices.py
+      - run: python neural-voice/test_streaming.py
+      - run: python -m py_compile neural-voice/studio.py neural-voice/install_models.py
+      - uses: actions/cache@v4
+        with:
+          path: model-cache
+          key: vox-openvoice-int8-2e8b8b34-17c254cb-v1
+      - run: python neural-voice/install_models.py model-cache
+      - run: sudo apt-get update -q && sudo apt-get install -y espeak-ng
+      - run: |
+          set -o pipefail
+          mkdir -p neural-results
+          espeak-ng -v ru -s 150 -p 35 -w neural-results/source.wav 'Проверяем преобразование тембра голоса.'
+          espeak-ng -v ru+f3 -s 155 -p 65 -w neural-results/reference.wav 'Это другой синтетический голос для проверки.'
+          python neural-voice/test_real.py model-cache neural-results/source.wav neural-results/reference.wav neural-results/converted.wav | tee neural-results/test.txt
+          grep -q 'REAL OPENVOICE PASS' neural-results/test.txt
+          cp model-cache/LICENSE.txt model-cache/provenance.json neural-results/
+          python neural-voice/generate_gallery.py --models model-cache --source neural-results/source.wav --output voice-gallery | tee neural-results/gallery-test.txt
+          grep -q "GALLERY PASS" neural-results/gallery-test.txt
+          cp voice-gallery/gallery-report.json neural-results/
+          python neural-voice/benchmark_blocks.py --models model-cache --source neural-results/source.wav --reference neural-results/reference.wav --report neural-results/block-benchmark.json
+          python neural-voice/benchmark_threads.py --models model-cache --source neural-results/source.wav --reference neural-results/reference.wav --report neural-results/thread-benchmark.json
+          python neural-voice/test_real_streaming.py --models model-cache --source neural-results/source.wav --reference neural-results/reference.wav --output neural-results/streaming-preview.wav --report neural-results/streaming-report.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-OpenVoice-Audio-QA
+          path: neural-results/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Neural-Voice-Gallery
+          path: voice-gallery/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-OpenVoice-Models
+          path: model-cache/
+          if-no-files-found: error
+  windows-portable:
+    needs: real-model
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-OpenVoice-Models
+          path: model-cache
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-OpenVoice-Audio-QA
+          path: neural-results
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Neural-Voice-Gallery
+          path: voice-gallery
+      - run: python -m pip install --disable-pip-version-check -r neural-voice/requirements.txt pyinstaller==6.22.3
+      - name: Build and verify actual packaged neural conversion
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name VoxForge-Neural --collect-all onnxruntime --collect-all sounddevice --collect-all _sounddevice_data neural-voice/studio.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item model-cache dist/VoxForge-Neural/models -Recurse
+          Copy-Item voice-gallery dist/VoxForge-Neural/voice-gallery -Recurse
+          if ((Get-ChildItem dist/VoxForge-Neural/voice-gallery/*-reference.wav).Count -ne 8 -or (Get-ChildItem dist/VoxForge-Neural/voice-gallery/*-preview.wav).Count -ne 8) { throw "Incomplete bundled gallery" }
+          Copy-Item neural-voice/README.md dist/VoxForge-Neural/
+          $p = Start-Process -FilePath dist/VoxForge-Neural/VoxForge-Neural.exe -ArgumentList @("--self-test","--models","dist/VoxForge-Neural/models","--source","neural-results/source.wav","--reference","neural-results/reference.wav","--output","neural-results/windows-converted.wav","--report","neural-results/windows-test.json","--strength","0.5") -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "Neural packaged self-test timed out" }
+          if ($p.ExitCode -ne 0) { throw "Packaged inference failed" }
+          $r = Get-Content neural-results/windows-test.json -Raw | ConvertFrom-Json
+          if ($r.status -ne "PASS" -or -not (Test-Path neural-results/windows-converted.wav)) { throw "No neural result" }
+          Get-Content neural-results/windows-test.json
+          $g = Start-Process -FilePath dist/VoxForge-Neural/VoxForge-Neural.exe -ArgumentList @("--gui-test","--models","dist/VoxForge-Neural/models","--source","neural-results/source.wav","--reference","neural-results/reference.wav","--output","neural-results/windows-gui-converted.wav","--report","neural-results/windows-gui-test.json") -PassThru
+          if (-not $g.WaitForExit(120000)) { $g.Kill(); throw "GUI self-test timed out" }
+          if ($g.ExitCode -ne 0) { Get-Content neural-results/windows-gui-test.json -ErrorAction SilentlyContinue; throw "GUI self-test failed" }
+          $gr = Get-Content neural-results/windows-gui-test.json -Raw | ConvertFrom-Json
+          if ($gr.status -ne "PASS" -or -not (Test-Path neural-results/windows-gui-converted.wav)) { throw "No GUI conversion result" }
+          Get-Content neural-results/windows-gui-test.json
+          Compress-Archive -Path dist/VoxForge-Neural -DestinationPath VoxForge-Neural-Windows-x64.zip
+          Get-FileHash VoxForge-Neural-Windows-x64.zip -Algorithm SHA256 | Format-List | Out-File SHA256-Neural.txt
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: VoxForge-Windows-GUI-Failure
+          path: neural-results/windows-gui-test.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Neural-Windows-x64
+          path: |
+            VoxForge-Neural-Windows-x64.zip
+            SHA256-Neural.txt
+            neural-results/windows-test.json
+            neural-results/windows-converted.wav
+            neural-results/windows-gui-test.json
+            neural-results/windows-gui-converted.wav
+          if-no-files-found: error
+
+  independent-audio-qa:
+    needs: real-model
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Neural-Voice-Gallery
+          path: voice-gallery
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-OpenVoice-Audio-QA
+          path: neural-results
+      - run: python -m pip install --disable-pip-version-check numpy==2.2.6 scipy==1.15.3 praat-parselmouth==0.4.6 vosk==0.3.45
+      - uses: actions/cache@v4
+        with:
+          path: vosk-model-small-ru-0.22
+          key: vox-qa-vosk-small-ru-0.22-v1
+      - name: Fetch official Russian speech recognition model
+        run: |
+          set -euo pipefail
+          if [ ! -f vosk-model-small-ru-0.22/am/final.mdl ]; then
+            curl --fail --location --retry 3 --max-time 180 -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
+            sha256sum vosk.zip
+            python - <<'PY'
+          from pathlib import Path
+          import zipfile
+          with zipfile.ZipFile("vosk.zip") as z:
+              for f in z.infolist():
+                  p=Path(f.filename)
+                  if p.is_absolute() or ".." in p.parts or not p.parts or p.parts[0]!="vosk-model-small-ru-0.22":
+                      raise SystemExit("Unexpected model archive path")
+              if sum(f.file_size for f in z.infolist())>200_000_000:raise SystemExit("Oversized model archive")
+              z.extractall(".")
+          PY
+          fi
+          test -s vosk-model-small-ru-0.22/am/final.mdl
+      - run: python neural-voice/quality_eval.py --gallery voice-gallery --source neural-results/source.wav --asr vosk-model-small-ru-0.22 --report neural-results/independent-quality.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Independent-Audio-QA
+          path: neural-results/independent-quality.json
+          if-no-files-found: error
+
+  piper-quality-qa:
+    needs: real-model
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-OpenVoice-Models
+          path: model-cache
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Neural-Voice-Gallery
+          path: voice-gallery
+      - run: python -m pip install --disable-pip-version-check -r neural-voice/requirements.txt praat-parselmouth==0.4.6 vosk==0.3.45 piper-tts==1.8.0
+      - uses: actions/cache@v4
+        with:
+          path: vosk-model-small-ru-0.22
+          key: vox-qa-vosk-small-ru-0.22-v1
+      - uses: actions/cache@v4
+        with:
+          path: piper-qa-cache
+          key: vox-piper-dmitri-f073356e-v1
+      - name: Fetch official Russian ASR model if not cached
+        run: |
+          set -euo pipefail
+          if [ ! -s vosk-model-small-ru-0.22/am/final.mdl ]; then
+            curl --fail --location --retry 3 --max-time 180 -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
+            python - <<'PY'
+          from pathlib import Path
+          import zipfile
+          with zipfile.ZipFile("vosk.zip") as z:
+              for f in z.infolist():
+                  p=Path(f.filename)
+                  if p.is_absolute() or ".." in p.parts or not p.parts or p.parts[0]!="vosk-model-small-ru-0.22":
+                      raise SystemExit("Unexpected model archive path")
+              if sum(f.file_size for f in z.infolist())>200_000_000:raise SystemExit("Oversized model archive")
+              z.extractall(".")
+          PY
+          fi
+      - run: python neural-voice/piper_quality.py --models model-cache --gallery voice-gallery --asr vosk-model-small-ru-0.22 --cache piper-qa-cache --output piper-quality
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Piper-Quality-QA
+          path: piper-quality/
+          if-no-files-found: error

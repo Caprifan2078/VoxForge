@@ -1,0 +1,442 @@
+"""Small local GUI for the experimental OpenVoice voice converter."""
+import tkinter as tk
+from tkinter import ttk,filedialog,messagebox,simpledialog
+from pathlib import Path
+import threading
+import queue
+import json
+import os
+import sys
+from voice_converter import run, VoiceConverter, read_wav
+from install_models import install
+from voice_gallery import available, gallery_root
+from record_audio import microphone_wav
+from reference_quality import inspect_reference,trim_reference_edges
+from streaming import live_session, STABLE, FAST
+from cpu_calibration import calibrate
+from audio_devices import list_devices,choices,choose_device,confirm_device
+
+def default_models():
+    if getattr(sys,"frozen",False):
+        bundled=Path(sys.executable).parent/"models"
+        if (bundled/"ref_encoder.onnx").is_file() and (bundled/"converter.onnx").is_file():
+            return bundled
+    return Path(os.environ.get("LOCALAPPDATA",Path.home()/".local"/"share"))/"VoxForge"/"OpenVoice"
+
+def main(qa=None):
+    root=tk.Tk();root.title("VoxForge • Neural Voice Studio");root.minsize(650,500)
+    width=max(650,min(850,root.winfo_screenwidth()-80))
+    height=max(500,min(760,root.winfo_screenheight()-100))
+    root.geometry("650x500" if qa is not None else f"{width}x{height}")
+    root.columnconfigure(0,weight=1);root.rowconfigure(0,weight=1)
+    footer=ttk.Frame(root,padding=(12,8));footer.grid(row=1,column=0,sticky="ew")
+    footer.columnconfigure(0,weight=1)
+    body=ttk.Frame(root);body.grid(row=0,column=0,sticky="nsew")
+    canvas=tk.Canvas(body,highlightthickness=0)
+    scrollbar=ttk.Scrollbar(body,orient="vertical",command=canvas.yview)
+    canvas.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right",fill="y");canvas.pack(side="left",fill="both",expand=True)
+    frame=ttk.Frame(canvas,padding=20)
+    window=canvas.create_window((0,0),window=frame,anchor="nw")
+    frame.bind("<Configure>",lambda _:canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.bind("<Configure>",lambda e:canvas.itemconfigure(window,width=e.width))
+    root.bind_all("<MouseWheel>",lambda e:canvas.yview_scroll(-int(e.delta/120),"units"))
+    ttk.Label(frame,text="NEURAL VOICE STUDIO",font=("Segoe UI",22,"bold")).pack(anchor="w")
+    ttk.Label(frame,text="OpenVoice V2 ONNX • локальное изменение тембра • эксперимент").pack(anchor="w")
+    vals={};widgets=[]
+    def field(key,label,kind):
+        ttk.Label(frame,text=label).pack(anchor="w",pady=(12,0))
+        row=ttk.Frame(frame);row.pack(fill="x")
+        v=tk.StringVar();vals[key]=v
+        e=ttk.Entry(row,textvariable=v);e.pack(side="left",fill="x",expand=True);widgets.append(e)
+        def choose():
+            if kind=="dir":p=filedialog.askdirectory()
+            elif kind=="save":p=filedialog.asksaveasfilename(defaultextension=".wav",filetypes=[("WAV","*.wav")])
+            else:p=filedialog.askopenfilename(filetypes=[("WAV","*.wav")])
+            if p:v.set(p)
+        b=ttk.Button(row,text="Обзор",command=choose);b.pack(side="right");widgets.append(b)
+    field("models","Папка двух моделей ONNX","dir")
+    vals["models"].set(str(default_models()))
+    install_btn=ttk.Button(frame,text="Установить / проверить модели (≈34 МБ)",command=lambda:install_now());install_btn.pack(anchor="w",pady=4);widgets.append(install_btn)
+    cpu_row=ttk.Frame(frame);cpu_row.pack(fill="x",pady=4)
+    ttk.Label(cpu_row,text="Потоки CPU:").pack(side="left")
+    default_threads=min(4,os.cpu_count() or 1)
+    cpu_choice=ttk.Combobox(cpu_row,state="readonly",width=24,values=["По умолчанию"]+[str(n) for n in range(1,min(8,os.cpu_count() or 1)+1)])
+    cpu_choice.current(0);cpu_choice.pack(side="left",padx=6);widgets.append(cpu_choice)
+    calibrate_btn=ttk.Button(cpu_row,text="Подобрать CPU",command=lambda:calibrate_cpu());calibrate_btn.pack(side="left");widgets.append(calibrate_btn)
+    def selected_threads():
+        return default_threads if cpu_choice.current()==0 else int(cpu_choice.get())
+    field("source","Исходная речь (PCM16 WAV, 1–20 с)","open")
+    rec_source=ttk.Button(frame,text="● Записать свой голос",command=lambda:record_now("source"));rec_source.pack(anchor="w");widgets.append(rec_source)
+    field("reference","Образец собственного голоса или голоса с разрешением владельца","open")
+    rec_ref=ttk.Button(frame,text="● Записать эталон",command=lambda:record_now("reference"));rec_ref.pack(anchor="w");widgets.append(rec_ref)
+    check_ref=ttk.Button(frame,text="Проверить качество эталона",command=lambda:check_reference());check_ref.pack(anchor="w");widgets.append(check_ref)
+    voices=available(gallery_root())
+    gallery=ttk.LabelFrame(frame,text="Галерея синтетических голосов • эксперимент",padding=7);gallery.pack(fill="x",pady=6)
+    row=ttk.Frame(gallery);row.pack(fill="x")
+    voice_choice=ttk.Combobox(row,state="readonly",values=[v[1] for v in voices]);voice_choice.pack(side="left",fill="x",expand=True)
+    widgets.append(voice_choice)
+    def use_voice():
+        index=voice_choice.current()
+        if 0<=index<len(voices):
+            vals["reference"].set(str(voices[index][2]))
+            status.set("Выбран синтетический образец: "+voices[index][1])
+    def preview_voice():
+        index=voice_choice.current()
+        if 0<=index<len(voices):play_file(voices[index][3])
+    use_btn=ttk.Button(row,text="Выбрать",command=use_voice);use_btn.pack(side="left");widgets.append(use_btn)
+    preview_btn=ttk.Button(row,text="▶ Пример",command=preview_voice);preview_btn.pack(side="left");widgets.append(preview_btn)
+    if voices:voice_choice.current(0)
+    else:ttk.Label(gallery,text="Галерея не установлена. Можно выбрать собственный WAV.").pack(anchor="w")
+    field("output","Новый WAV-файл","save")
+    strength=tk.DoubleVar(value=65)
+    strength_label=tk.StringVar(value="Сила изменения тембра: 65%")
+    ttk.Label(frame,textvariable=strength_label).pack(anchor="w",pady=(8,0))
+    scale=ttk.Scale(frame,from_=0,to=100,variable=strength,command=lambda value:strength_label.set(f"Сила изменения тембра: {float(value):.0f}%"))
+    scale.pack(fill="x");widgets.append(scale)
+    strength_row=ttk.Frame(frame);strength_row.pack(fill="x",pady=4)
+    def set_strength(value):
+        strength.set(value);strength_label.set(f"Сила изменения тембра: {value}%")
+    strength_buttons=[]
+    for name,value in (("Разборчивость · 65%",65),("Баланс · 80%",80),("Тембр · 100%",100)):
+        btn=ttk.Button(strength_row,text=name,command=lambda v=value:set_strength(v));btn.pack(side="left",expand=True,fill="x",padx=2)
+        widgets.append(btn);strength_buttons.append(btn)
+    match_volume=tk.BooleanVar(value=True)
+    volume_btn=ttk.Checkbutton(frame,text="Согласовать громкость результата с исходником (до 3 дБ)",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
+    trim_ref=tk.BooleanVar(value=False)
+    trim_cb=ttk.Checkbutton(frame,text="Убрать тишину по краям эталона (эксперимент)",variable=trim_ref);trim_cb.pack(anchor="w");widgets.append(trim_cb)
+    status=tk.StringVar(value="Выберите файлы")
+    consent=tk.BooleanVar(value=False)
+    # A permission confirmation applies to the selected reference, not every future file.
+    vals["reference"].trace_add("write",lambda *_:consent.set(False))
+    c=ttk.Checkbutton(frame,text="Я имею разрешение на использование голоса-образца",variable=consent);c.pack(anchor="w",pady=8);widgets.append(c)
+    results=queue.Queue();busy=False
+    cached_key=None;cached_model=None;last_output=None
+    def get_model(path,threads):
+        nonlocal cached_key,cached_model
+        key=(Path(path).resolve(),threads)
+        if cached_key!=key or cached_model is None:
+            # Release the previous sessions before allocating a new thread pool.
+            cached_model=None;cached_key=None
+            cached_model=VoiceConverter(key[0],threads=threads);cached_key=key
+        return cached_model
+    cancelled=threading.Event()
+    live_progress=None
+    def publish_progress(value):
+        nonlocal live_progress
+        live_progress=value
+    def calibrate_cpu():
+        nonlocal busy,live_progress
+        if busy:return
+        if not voices:status.set("Для калибровки нужна встроенная синтетическая галерея");return
+        path=vals["models"].get().strip()
+        if not path:status.set("Укажите папку моделей");return
+        fixture=voices[0][2]
+        candidates=sorted({1,min(2,os.cpu_count() or 1),default_threads})
+        busy=True;cancelled.clear();live_progress=None;stop_audio()
+        for w in widgets:w.configure(state="disabled")
+        listen.configure(state="disabled");stop.configure(state="normal")
+        status.set("Калибровка CPU на встроенном образце, без микрофона…")
+        def work():
+            try:
+                ref=read_wav(fixture)
+                result=calibrate(lambda n:get_model(path,n),ref,candidates,cancelled.is_set,publish_progress)
+                results.put((True,("calibration",result)))
+            except Exception as e:results.put((False,str(e)))
+        threading.Thread(target=work,daemon=False).start()
+    def check_reference():
+        nonlocal busy
+        if busy:return
+        path=vals["reference"].get()
+        if not path:status.set("Выберите WAV-эталон");return
+        busy=True;cancelled.clear();stop_audio()
+        for w in widgets:w.configure(state="disabled")
+        listen.configure(state="disabled")
+        status.set("Проверка локального WAV…")
+        def work():
+            try:results.put((True,("quality",inspect_reference(path))))
+            except Exception as e:results.put((False,str(e)))
+        threading.Thread(target=work,daemon=False).start()
+    def current_devices():
+        import sounddevice as sd
+        return list_devices(sd.query_devices(),sd.query_hostapis())
+    def record_now(kind):
+        nonlocal busy
+        if busy:return
+        if kind=="reference" and not consent.get():
+            status.set("Подтвердите разрешение владельца голоса");return
+        if not messagebox.askyesno("Микрофон","Записать звук с выбранного микрофона в локальный WAV? Запись начнётся после выбора файла."):
+            return
+        try:
+            device=choose_device(root,"Микрофон",choices(current_devices(),"input"))
+            if device is None:return
+            seconds=simpledialog.askinteger("Длительность","Секунд записи (1–20)",initialvalue=8,minvalue=1,maxvalue=20,parent=root)
+            if seconds is None:return
+            dest=filedialog.asksaveasfilename(defaultextension=".wav",filetypes=[("WAV","*.wav")])
+            if not dest:return
+            if Path(dest).exists():raise ValueError("Выберите новое имя, существующая запись не заменяется")
+        except Exception as e:status.set(str(e));return
+        busy=True;cancelled.clear();stop_audio()
+        for w in widgets:w.configure(state="disabled")
+        listen.configure(state="disabled");stop.configure(state="normal")
+        status.set(f"● Запись {seconds} с…")
+        def work():
+            try:
+                microphone_wav(dest,seconds,confirm_device(device,current_devices()),cancelled.is_set)
+                results.put((True,("record",kind,dest)))
+            except Exception as e:results.put((False,str(e)))
+        threading.Thread(target=work,daemon=False).start()
+    def install_now():
+        nonlocal busy
+        if busy:return
+        folder=vals["models"].get().strip()
+        if not folder:status.set("Укажите папку моделей");return
+        if not messagebox.askyesno("Модели","Скачать или проверить модели OpenVoice с Hugging Face? Аудиозаписи не отправляются."):return
+        busy=True
+        for w in widgets:w.configure(state="disabled")
+        listen.configure(state="disabled")
+        status.set("Проверка моделей и лицензии…")
+        def work():
+            nonlocal cached_key,cached_model
+            try:
+                install(Path(folder))
+                cached_key=None;cached_model=None
+                results.put((True,None))
+            except Exception as e:results.put((False,str(e)))
+        threading.Thread(target=work,daemon=False).start()
+    def begin():
+        nonlocal busy
+        if busy:return
+        if not consent.get() or not all(v.get() for v in vals.values()):status.set("Укажите все файлы и подтвердите разрешение");return
+        args={k:v.get() for k,v in vals.items()}
+        amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads()
+        if Path(args["output"]).exists() and not messagebox.askyesno("Сохранить","Заменить существующий выходной файл?"):return
+        busy=True;cancelled.clear();stop_audio()
+        for w in widgets:w.configure(state="disabled")
+        stop.configure(state="normal");listen.configure(state="disabled")
+        status.set("Модель преобразует голос на CPU…")
+        def work():
+            try:
+                path=Path(args["models"]).resolve()
+                model=get_model(path,threads)
+                stats=run(args["source"],args["reference"],args["output"],path,model=model,cancel=cancelled.is_set,strength=amount,match_volume=level_match,trim_reference=trim)
+                results.put((True,(stats,args["output"])))
+            except Exception as e:results.put((False,str(e)))
+        threading.Thread(target=work,daemon=False).start()
+    def begin_live():
+        nonlocal busy,live_progress
+        if busy:return
+        if not consent.get() or not vals["reference"].get() or not vals["models"].get():
+            status.set("Выберите эталон и подтвердите разрешение");return
+        if not messagebox.askyesno("Экспериментальный LIVE","Задержка несколько секунд. Используйте наушники или отдельный виртуальный кабель, не динамики. При перегрузке поток остановится. Запустить выбор устройств?"):return
+        try:
+            devices=current_devices()
+            input_device=choose_device(root,"LIVE: микрофон",choices(devices,"input"))
+            if input_device is None:return
+            output_device=choose_device(root,"LIVE: наушники или виртуальный кабель",choices(devices,"output",input_device))
+            if output_device is None:return
+            profile=FAST if fast_live.get() else STABLE
+            amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads()
+            if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
+            if not messagebox.askyesno("Безопасный выход","Подтвердите: выбран безопасный выход (наушники или виртуальный кабель), не динамики. Микрофон будет активен до остановки."):return
+            path=Path(vals["models"].get()).resolve();reference_path=vals["reference"].get()
+        except Exception as e:status.set(str(e));return
+        busy=True;cancelled.clear();stop_audio()
+        for w in widgets:w.configure(state="disabled")
+        listen.configure(state="disabled");stop.configure(state="normal")
+        live_progress=None
+        status.set(f"LIVE: загрузка модели; быстрый режим проверяет CPU. Выход {live_gain*100:.0f}%.")
+        def work():
+            try:
+                ref=read_wav(reference_path)
+                if trim:ref,_=trim_reference_edges(ref)
+                model=get_model(path,threads)
+                devices=current_devices()
+                input_id=confirm_device(input_device,devices);output_id=confirm_device(output_device,devices)
+                stats=live_session(model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match,progress=publish_progress)
+                results.put((True,("live",stats)))
+            except Exception as e:results.put((False,str(e)))
+        threading.Thread(target=work,daemon=False).start()
+    convert_btn=ttk.Button(frame,text="Преобразовать голос",command=begin);convert_btn.pack(fill="x");widgets.append(convert_btn)
+    live_volume=tk.DoubleVar(value=25)
+    live_volume_label=tk.StringVar(value="Громкость LIVE: 25% (максимум 50%)")
+    ttk.Label(frame,textvariable=live_volume_label).pack(anchor="w")
+    live_scale=ttk.Scale(frame,from_=0,to=50,variable=live_volume,command=lambda v:live_volume_label.set(f"Громкость LIVE: {float(v):.0f}% (максимум 50%)"));live_scale.pack(fill="x");widgets.append(live_scale)
+    fast_live=tk.BooleanVar(value=False)
+    fast_cb=ttk.Checkbutton(frame,text="Ускоренный LIVE (600 мс, проверка CPU перед запуском)",variable=fast_live);fast_cb.pack(anchor="w");widgets.append(fast_cb)
+    live_btn=ttk.Button(frame,text="● Нейросетевой LIVE (эксперимент, с задержкой)",command=begin_live);live_btn.pack(fill="x",pady=4);widgets.append(live_btn)
+    actions=ttk.Frame(frame);actions.pack(fill="x",pady=4)
+    def request_cancel():
+        cancelled.set();status.set("Отмена запрошена; завершается текущий блок записи или вызов ONNX")
+    stop=ttk.Button(footer,text="■ Остановить / отменить",command=request_cancel,state="disabled");stop.grid(row=0,column=1,sticky="e",padx=(8,0))
+    def play_file(path):
+        if not path:return
+        try:
+            if sys.platform=="win32":
+                import winsound
+                winsound.PlaySound(str(Path(path).resolve()),winsound.SND_FILENAME|winsound.SND_ASYNC|winsound.SND_NODEFAULT)
+            else:status.set("Откройте WAV в системном плеере")
+        except Exception as e:status.set("Не удалось воспроизвести: "+str(e))
+    for title,key in (("Исходник","source"),("Образец","reference")):
+        b=ttk.Button(actions,text=title,command=lambda k=key:play_file(vals[k].get()));b.pack(side="left");widgets.append(b)
+    listen=ttk.Button(actions,text="Результат",command=lambda:play_file(last_output),state="disabled");listen.pack(side="left")
+    def stop_audio():
+        if sys.platform=="win32":
+            import winsound
+            winsound.PlaySound(None,0)
+    ttk.Button(actions,text="Стоп звука",command=stop_audio).pack(side="left")
+    status_label=ttk.Label(footer,textvariable=status,wraplength=480);status_label.grid(row=0,column=0,sticky="ew")
+    footer.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-220)))
+    qa_code=1;qa_layout=[];qa_threads=None
+    def check_footer():
+        # All dimensions use Tk client coordinates, not decorated screen origins.
+        # Windows can report a different root origin for a decorated toplevel.
+        root.update_idletasks()
+        if not stop.winfo_ismapped():raise AssertionError("Stop button not mapped")
+        x=stop.winfo_x()+footer.winfo_x();y=stop.winfo_y()+footer.winfo_y()
+        w=stop.winfo_width();h=stop.winfo_height()
+        record={"client":[root.winfo_width(),root.winfo_height()],"stop":[x,y,w,h],
+                "footer":[footer.winfo_x(),footer.winfo_y(),footer.winfo_width(),footer.winfo_height()],
+                "scroll":list(canvas.yview()),"screen_delta_y":stop.winfo_rooty()-root.winfo_rooty()}
+        qa_layout.append(record)
+        if min(x,y)<0 or w<2 or h<2 or x+w>root.winfo_width() or y+h>root.winfo_height():
+            raise AssertionError("Stop button outside client viewport: "+str(record))
+        if stop.winfo_x()+w>footer.winfo_width() or stop.winfo_y()+h>footer.winfo_height():
+            raise AssertionError("Stop clipped by footer: "+str(record))
+    def qa_finish(error=None):
+        nonlocal qa_code
+        if qa is None:return
+        report={"status":"FAIL" if error else "PASS","error":str(error) if error else None,
+                "gallery_count":len(voices),"window_size":[root.winfo_width(),root.winfo_height()],
+                "strength":strength.get(),"output":str(last_output) if last_output else None,"layout":qa_layout,"cpu_threads":qa_threads}
+        Path(qa.report).write_text(json.dumps(report,ensure_ascii=False),encoding="utf-8")
+        qa_code=1 if error else 0
+        root.destroy()
+    def qa_resize(width,height,continuation,attempt=0):
+        # A Windows Configure event can update the toplevel before Tk lays
+        # out descendants. Let the main loop complete real configure events.
+        # Fail after a bounded wait; do not skip the strict containment test.
+        if attempt==0:root.geometry(f"{width}x{height}")
+        root.update_idletasks()
+        if (root.winfo_width(),root.winfo_height())==(width,height) and footer.winfo_width()==width and body.winfo_height()+footer.winfo_height()==height:
+            continuation();return
+        if attempt>=40:
+            qa_finish(f"Layout did not settle: root {root.winfo_width()}x{root.winfo_height()}, footer {footer.winfo_width()}x{footer.winfo_height()}, body {body.winfo_height()}")
+            return
+        root.after(50,lambda:qa_resize(width,height,continuation,attempt+1))
+    def qa_large():
+        try:check_footer()
+        except Exception as e:qa_finish(e);return
+        qa_resize(650,500,qa_start)
+    def qa_initial():
+        try:check_footer()
+        except Exception as e:qa_finish(e);return
+        # Stay comfortably inside a standard 1024x768 CI desktop.
+        # The prior 850x760 request was clamped by the window manager to 850x749.
+        qa_resize(800,620,qa_large)
+    def qa_start():
+        try:
+            # Check both scroll ends and long status text, including during work.
+            for pos in (0.,1.):
+                canvas.yview_moveto(pos);check_footer()
+            status.set("Проверка длинного сообщения: "+"Обработка аудио и проверка состояния. "*5)
+            check_footer()
+            if len(voices)!=8:raise AssertionError("Bundled gallery incomplete")
+            voice_choice.current(3);use_btn.invoke()
+            if vals["reference"].get()!=str(voices[3][2]):raise AssertionError("Gallery selection did not update reference")
+            for button,value in zip(strength_buttons,(65,80,100)):
+                button.invoke()
+                if strength.get()!=value:raise AssertionError("Strength preset failed")
+            strength_buttons[0].invoke()
+            for k in ("models","source","reference","output"):vals[k].set(str(getattr(qa,k)))
+            if Path(qa.output).exists():raise AssertionError("QA needs a fresh output")
+            cpu_choice.current(1)
+            if selected_threads()!=1:raise AssertionError("CPU choice did not change")
+            consent.set(True);convert_btn.invoke()
+            if not busy or str(stop.cget("state"))!="normal":raise AssertionError("Conversion did not start")
+            check_footer()
+        except Exception as e:qa_finish(e)
+    def poll():
+        nonlocal busy,last_output,live_progress,qa_threads
+        try:ok,data=results.get_nowait()
+        except queue.Empty:
+            if busy and live_progress and not cancelled.is_set():
+                p=live_progress
+                if p['phase']=='calibration':status.set(f"Калибровка CPU: {p['threads']} потока, микрофон выключен")
+                elif p['phase']=='preflight':status.set('LIVE: подготовка модели / проверка процессора')
+                elif not p.get('hops'):status.set('LIVE: накопление первых аудиоблоков')
+                else:
+                    phase='LIVE активен' if p['phase']=='playing' else 'LIVE: буферизация'
+                    status.set(f"{phase} • блоки {p['hops']} • CPU {p['compute_ms']:.0f}/{p['budget_ms']} мс • очередь {p['queued_input_ms']} мс")
+        else:
+            busy=False;live_progress=None
+            for w in widgets:w.configure(state="normal")
+            voice_choice.configure(state="readonly");cpu_choice.configure(state="readonly")
+            stop.configure(state="disabled")
+            if ok and data is None:status.set("Модели проверены. Выберите исходник и образец.")
+            elif ok and len(data)==2 and data[0]=="calibration":
+                _,m=data
+                cpu_choice.set(str(m["threads"]))
+                timings="; ".join(f"{p['threads']} пот.: {p['max_ms']:.0f} мс" for p in m["profiles"])
+                status.set(f"Выбрано CPU {m['threads']} пот. • {timings}. Замер вычислений, не задержка LIVE.")
+            elif ok and len(data)==2 and data[0]=="quality":
+                _,m=data
+                hints={"very_quiet":"слишком тихо","clipping":"перегрузка","dc_offset":"смещение сигнала","short_active":"мало активного звука","mostly_quiet":"много тишины","stereo_cancellation":"каналы взаимно гасятся"}
+                advice=", ".join(hints[k] for k in m["warnings"]) or "грубых дефектов сигнала не обнаружено"
+                status.set(f"Эталон: {m['seconds']:.1f} с • активный звук {m['active_seconds']:.1f} с • RMS {m['rms_dbfs']:.1f} дБFS • {advice}. Это не оценка естественности или речи.")
+            elif ok and len(data)==2 and data[0]=="live":
+                _,stats=data;status.set(f"LIVE остановлен: {stats['hops']} блоков, max обработка {stats['max_compute_seconds']:.2f} с")
+            elif ok and len(data)==3 and data[0]=="record":
+                _,kind,path=data;vals[kind].set(path);status.set("Запись сохранена: "+Path(path).name)
+            elif ok:
+                stats,path=data;last_output=Path(path).resolve()
+                msg=f"Готово: {stats['seconds']:.2f} с аудио; вычисления {stats['inference_seconds']:.2f} с; CPU {stats['cpu_threads']} пот."
+                if "reference_trim" in stats:msg+=f"; убрано тишины {stats['reference_trim']['removed_seconds']:.2f} с"
+                status.set(msg)
+            else:status.set("Ошибка: "+str(data))
+            listen.configure(state="normal" if last_output is not None else "disabled")
+            if qa is not None:
+                try:
+                    if not ok:raise AssertionError(str(data))
+                    if last_output is None or not last_output.is_file():raise AssertionError("No converted WAV")
+                    if read_wav(last_output).shape!=read_wav(qa.source).shape:raise AssertionError("Output duration mismatch")
+                    if str(listen.cget("state"))!="normal" or str(stop.cget("state"))!="disabled":raise AssertionError("Post-render controls wrong")
+                    qa_threads=stats["cpu_threads"]
+                    if qa_threads!=1 or str(cpu_choice.cget("state"))!="readonly":raise AssertionError("CPU setting not applied")
+                    check_footer();qa_finish()
+                except Exception as e:qa_finish(e)
+                return
+        root.after(100,poll)
+    def close():
+        if busy:
+            cancelled.set();status.set("Остановка запрошена; после завершения операции закройте окно");return
+        stop_audio();root.destroy()
+    root.protocol("WM_DELETE_WINDOW",close)
+    if qa is not None:
+        root.after(100,lambda:qa_resize(650,500,qa_initial))
+        root.after(100000,lambda:qa_finish("GUI test timed out"))
+    poll();root.mainloop()
+    return qa_code if qa is not None else 0
+if __name__=="__main__":
+    if "--self-test" in sys.argv or "--gui-test" in sys.argv:
+        # Run real model inside the packaged application without opening audio devices.
+        import argparse
+        parser=argparse.ArgumentParser()
+        group=parser.add_mutually_exclusive_group(required=True)
+        group.add_argument("--self-test",action="store_true")
+        group.add_argument("--gui-test",action="store_true")
+        parser.add_argument("--models",required=True)
+        parser.add_argument("--source",required=True)
+        parser.add_argument("--reference",required=True)
+        parser.add_argument("--output",required=True)
+        parser.add_argument("--report",required=True)
+        parser.add_argument("--strength",type=float,default=1.0)
+        args=parser.parse_args()
+        if args.gui_test:raise SystemExit(main(args))
+        try:
+            stats=run(args.source,args.reference,args.output,args.models,strength=args.strength)
+            Path(args.report).write_text(json.dumps({"status":"PASS",**stats}),encoding="utf-8")
+        except Exception as e:
+            Path(args.report).write_text(json.dumps({"status":"FAIL","error":str(e)}),encoding="utf-8")
+            raise SystemExit(1)
+    else:main()

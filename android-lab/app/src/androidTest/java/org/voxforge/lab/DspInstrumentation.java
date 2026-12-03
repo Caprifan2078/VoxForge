@@ -1,0 +1,110 @@
+package org.voxforge.lab;
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.os.Bundle;
+import java.io.*;
+import java.util.Arrays;
+
+/** On-device JNI/PCM/WAV smoke test; no actual microphone or output is used. */
+public final class DspInstrumentation extends Instrumentation {
+    @Override public void onCreate(Bundle args){super.onCreate(args);start();}
+    static void req(boolean ok,String msg){if(!ok)throw new AssertionError(msg);}
+    static double doubleSquare(double x){return x*x;}
+    @Override public void onStart(){
+        Bundle result=new Bundle();
+        File dir=null;
+        try{
+            short[] in=new short[480],out=new short[480];
+            for(int i=0;i<in.length;i++)in[i]=(short)(i*133-31920);
+            long h=MainActivity.create(0);req(h!=0,"dry JNI create");
+            try{req(MainActivity.delay(h)==0,"dry delay");req(MainActivity.process(h,in,out,0,0,0),"dry JNI process");req(Arrays.equals(in,out),"dry PCM exact");}
+            finally{MainActivity.destroy(h);}
+            for(int mode=1;mode<=9;mode++){
+                h=MainActivity.create(mode);req(h!=0,"mode create "+mode);
+                double energy=0, re=0,im=0, baseRe=0,baseIm=0;
+                try{
+                    int delay=MainActivity.delay(h);req(delay>=0&&delay<=48000,"delay");
+                    for(int b=0;b<300;b++){
+                        for(int i=0;i<480;i++)in[i]=(short)Math.round(7000*Math.sin(2*Math.PI*220*(b*480+i)/48000.));
+                        req(MainActivity.process(h,in,out,7,0,1),"JNI process mode "+mode);
+                        if(b>=200)for(int i=0;i<480;i++){
+                            int j=b*480+i;double s=out[i],a=2*Math.PI*220*Math.pow(2,7./12)*j/48000.,c=2*Math.PI*220*j/48000.;
+                            req(Math.abs(s)<=32114,"clipping");
+                            energy+=s*s;re+=s*Math.cos(a);im+=s*Math.sin(a);baseRe+=s*Math.cos(c);baseIm+=s*Math.sin(c);
+                        }
+                    }
+                    req(energy>1,"silent mode "+mode);
+                    if(mode==2||mode==4||mode==6||mode==8)req(re*re+im*im>10*(baseRe*baseRe+baseIm*baseIm),"target pitch");
+                }finally{MainActivity.destroy(h);}
+            }
+            for(VoiceCatalog.Voice v:VoiceCatalog.ALL){
+                android.media.MediaMetadataRetriever mm=new android.media.MediaMetadataRetriever();
+                try(android.content.res.AssetFileDescriptor fd=getTargetContext().getAssets().openFd("voices/"+v.id+".wav")){
+                    mm.setDataSource(fd.getFileDescriptor(),fd.getStartOffset(),fd.getLength());
+                    req(Long.parseLong(mm.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION))>1000,"preview duration "+v.id);
+                }finally{mm.release();}
+            }
+            dir=java.nio.file.Files.createTempDirectory(getTargetContext().getCacheDir().toPath(),"instrument-").toFile();
+            File raw=new File(dir,"raw"),wav=new File(dir,"result.wav");
+            for(String fixture:new String[]{"tone.mp3","tone.m4a"}){
+                int decoded;
+                try(InputStream source=getContext().getAssets().open(fixture)){decoded=AudioImport.convert(source,raw,()->false);}
+                req(Math.abs(decoded-144000)<6000,"decoded duration "+fixture+": "+decoded);
+                req(raw.length()==2L*decoded,"decoded length");
+                double energy=0,re=0,im=0;
+                try(DataInputStream d=new DataInputStream(new BufferedInputStream(new FileInputStream(raw)))){
+                    for(int i=0;i<decoded;i++){
+                        short x=StudioWav.readSample(d);
+                        if(i>=4800&&i<decoded-4800){energy+=doubleSquare(x);double a=2*Math.PI*1000*i/48000.;re+=x*Math.cos(a);im+=x*Math.sin(a);}
+                    }
+                }
+                req(energy>1e8&&(re*re+im*im)/(energy*(decoded-9600))>.35,"decoded 1kHz tone "+fixture);
+                result.putString(fixture,"decoded "+decoded+" samples");
+            }
+            int count=48123;
+            try(DataOutputStream d=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(raw)))){
+                for(int i=0;i<count;i++)StudioWav.le16(d,i%20000-10000);
+            }
+            h=MainActivity.create(0);req(h!=0,"render JNI create");
+            try{
+                final long engine=h;
+                StudioWav.render(raw,wav,count,MainActivity.delay(h),(a,b)->{
+                    if(!MainActivity.process(engine,a,b,0,0,0))throw new IOException("JNI render");
+                },()->false);
+            }finally{MainActivity.destroy(h);}
+            req(wav.length()==44L+count*2,"WAV exact length");
+            try(DataInputStream d=new DataInputStream(new BufferedInputStream(new FileInputStream(wav)))){
+                req(d.readInt()==0x52494646,"RIFF signature");d.skipBytes(40);
+                for(int i=0;i<count;i++)req(StudioWav.readSample(d)==(short)(i%20000-10000),"PCM exact");
+            }
+            byte[] model;
+            try(InputStream source=getTargetContext().getAssets().open("models/silero_vad.onnx")){model=NeuralSpeech.readModel(source);}
+            int nSpeech;
+            try(InputStream source=getTargetContext().getAssets().open("voices/original.wav")){nSpeech=WavImport.convert(source,raw,()->false);}
+            short[] padded=new short[nSpeech+96000];
+            try(DataInputStream d=new DataInputStream(new BufferedInputStream(new FileInputStream(raw)))){
+                for(int i=0;i<nSpeech;i++)padded[48000+i]=StudioWav.readSample(d);
+            }
+            try(NeuralSpeech engine=new NeuralSpeech(model)){
+                long started=System.nanoTime();float[] probabilities=engine.analyze(padded,()->false);
+                float max=0,quiet=0;
+                for(int i=0;i<probabilities.length;i++){max=Math.max(max,probabilities[i]);if(i<15)quiet=Math.max(quiet,probabilities[i]);}
+                req(max>.5f&&quiet<.35f,"neural speech/silence discrimination: "+max+"/"+quiet);
+                float[] repeated=engine.analyze(padded,()->false);
+                req(Arrays.equals(probabilities,repeated),"neural state reset");
+                result.putString("neural","Silero real inference: speech "+max+", silence "+quiet+", two passes ms "+(System.nanoTime()-started)/1000000);
+                try{engine.analyze(padded,()->true);throw new AssertionError("neural cancellation");}catch(InterruptedIOException expected){}
+                Arrays.fill(padded,0,48000,(short)1000);
+                NeuralSpeech.suppressPauses(padded,probabilities,()->false);
+                req(Math.abs(padded[10000])<=130,"pause attenuation");
+            }
+            NeuralSpeech.render(model,raw,wav,nSpeech,()->false);
+            req(wav.length()==44L+nSpeech*2,"neural render duration");
+            result.putString("stream","\nVOXLAB_ANDROID_JNI_PASS: 2700 frames; ten modes; all previews decoded; aligned WAV export\n"+result.getString("neural")+"\n");
+            finish(Activity.RESULT_OK,result);
+        }catch(Throwable e){
+            result.putString("stream","\nVOXLAB_ANDROID_JNI_FAIL: "+e+"\n");
+            finish(Activity.RESULT_CANCELED,result);
+        }finally{if(dir!=null){File[] files=dir.listFiles();if(files!=null)for(File f:files)f.delete();dir.delete();}}
+    }
+}

@@ -1,0 +1,119 @@
+import unittest
+import numpy as np
+from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,STABLE,StreamConfig,probe_profile,CaptureAssembler
+class StreamingTests(unittest.TestCase):
+    def test_identity(self):
+        x=np.sin(np.arange(HOP*4+OVERLAP)*.03).astype(np.float32)*.2
+        s=Stitcher(lambda v,i:v.copy())
+        z=np.concatenate([s.push(x[i*HOP:i*HOP+WINDOW]) for i in range(4)])
+        self.assertTrue(np.allclose(z,x[:4*HOP],atol=1e-7))
+        s.reset();self.assertEqual(s.count,0)
+    def test_crossfade(self):
+        s=Stitcher(lambda v,i:np.full(WINDOW,.3 if i==0 else -.3,dtype=np.float32))
+        a=s.push(np.ones(WINDOW,dtype=np.float32)*.1)
+        b=s.push(np.ones(WINDOW,dtype=np.float32)*.1)
+        self.assertAlmostEqual(float(b[0]),float(a[-1]),places=6)
+        self.assertAlmostEqual(float(b[OVERLAP-1]),-.3,places=6)
+        self.assertLess(float(np.max(np.abs(np.diff(b)))),.001)
+    def test_silence_and_invalid(self):
+        s=Stitcher(lambda v,i:np.ones(WINDOW,dtype=np.float32)*2)
+        self.assertFalse(np.any(s.push(np.zeros(WINDOW,dtype=np.float32))))
+        with self.assertRaises(ValueError):s.push(np.ones(WINDOW,dtype=np.float32))
+        with self.assertRaises(ValueError):s.push(np.zeros(10,dtype=np.float32))
+    def test_transport(self):
+        for channels in (1,2):
+            b=AudioBuffers(channels);inp=bytes([1,0])*BLOCK;out=bytearray(BLOCK*channels*2)
+            self.assertTrue(b.exchange(inp,out,BLOCK));self.assertFalse(any(out));b.input.get_nowait()
+            b.publish(np.full(HOP,.2,dtype=np.float32))
+            self.assertTrue(b.exchange(inp,out,BLOCK));self.assertFalse(any(out));b.input.get_nowait()
+            b.publish(np.full(HOP,.2,dtype=np.float32))
+            for _ in range(100):
+                self.assertTrue(b.exchange(inp,out,BLOCK));b.input.get_nowait()
+                self.assertTrue(any(out))
+                if channels==2:
+                    v=np.frombuffer(out,dtype="<i2");self.assertTrue(np.array_equal(v[::2],v[1::2]))
+            self.assertFalse(b.exchange(inp,out,BLOCK));self.assertFalse(any(out))
+            self.assertIn("underrun",b.error)
+    def test_context_profiles(self):
+        for c in (STABLE,FAST):
+            x=np.sin(np.arange(c.hop*10+c.overlap)*.03).astype(np.float32)*.2
+            padded=np.pad(x,(c.context,0))
+            s=Stitcher(lambda v,i:v.copy(),c)
+            wet=np.concatenate([s.push(padded[i*c.hop:i*c.hop+c.window]) for i in range(10)])
+            self.assertTrue(np.allclose(wet,x[:len(wet)],atol=1e-7))
+            for channels in (1,2):
+                b=AudioBuffers(channels,c)
+                for _ in range(2):b.publish(np.ones(c.hop,dtype=np.float32)*.1)
+                out=bytearray(BLOCK*channels*2)
+                for _ in range(2*c.device_hop//BLOCK):
+                    self.assertTrue(b.exchange(bytes(BLOCK*2),out,BLOCK));b.input.get_nowait()
+                    self.assertTrue(any(out))
+                self.assertFalse(b.exchange(bytes(BLOCK*2),out,BLOCK))
+        for args in ((500,100,0),(600,140,261),(600,700,0)):
+            with self.assertRaises(ValueError):StreamConfig(*args)
+    def test_preflight(self):
+        for elapsed,eligible in ((.1,True),(.47,True),(.5,False),(.7,False)):
+            values=iter([v for i in range(4) for v in (float(i),float(i)+elapsed)])
+            result=probe_profile(lambda x,i:x,np.full(FAST.window,.1,dtype=np.float32),FAST,clock=lambda:next(values))
+            self.assertEqual(result["eligible"],eligible)
+        with self.assertRaises(InterruptedError):
+            probe_profile(lambda x,i:x,np.full(FAST.window,.1,dtype=np.float32),FAST,cancel=lambda:True)
+    def test_preflight_leading_silence(self):
+        ref=np.concatenate((np.zeros(2*RATE,dtype=np.float32),np.full(FAST.window,.2,dtype=np.float32),np.zeros(RATE,dtype=np.float32)))
+        calls=[]
+        def convert(x,i):
+            calls.append(i);self.assertTrue(np.allclose(x,.2));return x
+        values=iter([v for i in range(4) for v in (float(i),float(i)+.1)])
+        self.assertTrue(probe_profile(convert,ref,FAST,clock=lambda:next(values))["eligible"])
+        self.assertEqual(calls,[0,1,2,3])
+        with self.assertRaises(ValueError):probe_profile(convert,np.zeros(FAST.window,dtype=np.float32),FAST)
+    def test_past_context_silence(self):
+        def forbidden(x,i):
+            self.fail("Silent hop should not call model")
+        w=np.zeros(FAST.window,dtype=np.float32);w[:FAST.context]=.5
+        stitch=Stitcher(forbidden,FAST)
+        self.assertFalse(np.any(stitch.push(w)))
+    def test_assembler_alignment(self):
+        for c in (STABLE,FAST):
+            a=CaptureAssembler(c)
+            count=0
+            for i in range(6000):
+                raw=(np.arange(BLOCK,dtype=np.int32)+i*BLOCK)%1000-500
+                x=a.push(raw.astype("<i2").tobytes())
+                self.assertLess(len(a.pending),c.device_window*2)
+                if x is not None:
+                    self.assertEqual(x.shape,(c.window,));count+=1
+            expected=(6000*BLOCK+c.device_context-c.device_window)//c.device_hop+1
+            self.assertEqual(count,expected)
+            with self.assertRaises(ValueError):a.push(b"x")
+    def test_virtual_clock_jitter(self):
+        # 60 s per profile/channel, deterministic 20 ms callback clock.
+        # This is simulated scheduling, not a physical audio latency test.
+        for c in (STABLE,FAST):
+            for channels in (1,2):
+                b=AudioBuffers(channels,c);a=CaptureAssembler(c)
+                s=Stitcher(lambda x,i:x,c);pending=None;ready=0;submitted=0
+                inp=np.full(BLOCK,3000,dtype="<i2").tobytes()
+                out=bytearray(BLOCK*channels*2)
+                for tick in range(3000):
+                    if pending is not None and tick>=ready:
+                        b.publish(pending);pending=None
+                    self.assertTrue(b.exchange(inp,out,BLOCK),b.error)
+                    if pending is None:
+                        while not b.input.empty():
+                            x=a.push(b.input.get_nowait())
+                            if x is not None:
+                                pending=s.push(x);submitted+=1
+                                # Deterministic compute jitter up to 440 ms.
+                                ready=tick+5+(submitted*7)%18
+                                break
+                self.assertGreater(b.played_blocks,2700)
+                self.assertIsNone(b.error)
+                self.assertLessEqual(b.output.qsize(),3)
+                self.assertGreater(submitted,50)
+    def test_capture_bound(self):
+        b=AudioBuffers(1);out=bytearray(BLOCK*2)
+        for _ in range(150):self.assertTrue(b.exchange(bytes(BLOCK*2),out,BLOCK))
+        self.assertFalse(b.exchange(bytes(BLOCK*2),out,BLOCK));self.assertFalse(any(out))
+        self.assertIn("backlog",b.error)
+if __name__=="__main__":unittest.main()

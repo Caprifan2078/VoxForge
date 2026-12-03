@@ -1,0 +1,229 @@
+name: Android technology lab
+on:
+  push:
+    branches: ['lab/**']
+    paths:
+      - 'android-lab/**'
+      - '.github/workflows/android-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v4
+        with:
+          path: |
+            android-lab/vendor/onnxruntime-1.27.0.jar
+            android-lab/vendor/ort-notices-wheel/
+          key: vox-ort-1.27.0-${{ runner.os }}-${{ runner.arch }}-v1
+      - run: bash android-lab/prepare_deps.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Neural-Assets
+          path: |
+            android-lab/app/src/main/assets/models/
+            android-lab/app/src/main/assets/licenses/
+          if-no-files-found: error
+      - run: cmake -S android-lab/native -B build-lab -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build-lab --parallel 2
+      - run: ctest --test-dir build-lab --output-on-failure -V
+      - name: Java route and gain regression
+        run: |
+          javac -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/{RouteGuard,GainRamp}.java android-lab/qa/RouteGuardTest.java
+          java -cp /tmp/voxlab-java org.voxforge.lab.RouteGuardTest
+          javac -encoding UTF-8 -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/VoiceCatalog.java android-lab/qa/VoiceSearchTest.java
+          java -cp /tmp/voxlab-java org.voxforge.lab.VoiceSearchTest
+          javac -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/StudioWav.java android-lab/qa/StudioWavTest.java
+          java -cp /tmp/voxlab-java org.voxforge.lab.StudioWavTest
+          javac -encoding UTF-8 -cp /tmp/voxlab-java -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/SpeechMask.java android-lab/qa/SpeechMaskTest.java
+          java -cp /tmp/voxlab-java org.voxforge.lab.SpeechMaskTest
+          javac -cp /tmp/voxlab-java -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/WavImport.java android-lab/qa/WavImportTest.java
+          java -cp /tmp/voxlab-java org.voxforge.lab.WavImportTest
+      - name: Reproducible Russian speech evaluation
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y espeak-ng ffmpeg
+          espeak-ng -v ru -s 150 -w /tmp/speech.wav 'Проверяем качество изменения голоса. Тихая речь и звонкие согласные должны оставаться разборчивыми. Это синтетический тест, а не живой микрофон.'
+          ffmpeg -hide_banner -loglevel error -y -i /tmp/speech.wav -ar 48000 -ac 1 -c:a pcm_s16le /tmp/voxlab-48.wav
+          python3 android-lab/qa/speech_eval.py build-lab/voxlab_render /tmp/voxlab-48.wav speech-eval
+      - name: Actual Silero ONNX inference on JVM
+        run: |
+          ort=android-lab/vendor/onnxruntime-1.27.0.jar
+          javac -encoding UTF-8 -cp "$ort:/tmp/voxlab-java" -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/NeuralSpeech.java android-lab/qa/NeuralSpeechTest.java
+          java -cp "$ort:/tmp/voxlab-java" org.voxforge.lab.NeuralSpeechTest android-lab/app/src/main/assets/models/silero_vad.onnx /tmp/voxlab-48.wav
+      - name: Compare fixed and adaptive formant envelope
+        run: python3 android-lab/qa/compare_adaptive.py build-lab/voxlab_render adaptive-eval
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Adaptive-Evaluation
+          path: adaptive-eval/
+          if-no-files-found: error
+      - name: Generate compressed audio test fixtures
+        run: |
+          mkdir -p codec-fixtures
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'sine=frequency=1000:sample_rate=44100:duration=3' -ac 2 -c:a libmp3lame -b:a 128k codec-fixtures/tone.mp3
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'sine=frequency=1000:sample_rate=48000:duration=3' -ac 1 -c:a aac -b:a 128k codec-fixtures/tone.m4a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Codec-Fixtures
+          path: codec-fixtures/
+          if-no-files-found: error
+      - name: Generate bundled voice previews
+        run: |
+          espeak-ng -v ru -s 150 -w /tmp/demo.wav 'Привет! Это пример голоса в приложении Воксфордж.'
+          ffmpeg -hide_banner -loglevel error -y -i /tmp/demo.wav -ar 48000 -ac 1 -c:a pcm_s16le /tmp/demo48.wav
+          python3 android-lab/qa/make_demos.py build-lab/voxlab_render /tmp/demo48.wav voice-demos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Voice-Demos
+          path: voice-demos/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Lab-Speech-Evaluation
+          path: speech-eval/
+          if-no-files-found: error
+  android:
+    needs: native-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+          cache-read-only: false
+      - run: VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Neural-Assets
+          path: android-lab/app/src/main/assets
+      - name: Verify transferred neural model and notices
+        run: |
+          echo "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3  android-lab/app/src/main/assets/models/silero_vad.onnx" | sha256sum -c -
+          test -s android-lab/app/src/main/assets/licenses/ONNX-Runtime.txt
+          test -s android-lab/app/src/main/assets/licenses/ONNX-Runtime-ThirdPartyNotices.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Voice-Demos
+          path: android-lab/app/src/main/assets/voices
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Codec-Fixtures
+          path: android-lab/app/src/androidTest/assets
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager 'platforms;android-35' 'cmake;3.22.1' 'ndk;27.0.12077973' 'build-tools;35.0.0'
+      - name: Build and lint (retry only transient download failures)
+        shell: bash
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if gradle -p android-lab :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug --stacktrace 2>&1 | tee /tmp/vox-gradle.log; then exit 0; fi
+            if ! grep -Eq 'status code (429|50[0234])|Read timed out|Connection reset|Temporary failure' /tmp/vox-gradle.log; then exit 1; fi
+            if [[ "$attempt" == 3 ]]; then exit 1; fi
+            sleep "$((attempt * 15))"
+          done
+      - name: Verify signed APK and native ABIs
+        run: |
+          apk=android-lab/app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          unzip -l "$apk" | grep 'lib/.*/libvoxlab.so'
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$apk"
+          python3 android-lab/qa/check_elf_alignment.py "$apk"
+          unzip -l "$apk" | grep "assets/models/silero_vad.onnx"
+          for abi in arm64-v8a armeabi-v7a x86_64; do unzip -p "$apk" "lib/$abi/libonnxruntime.so" > /dev/null; unzip -p "$apk" "lib/$abi/libonnxruntime4j_jni.so" > /dev/null; done
+          python3 -c "import zipfile; z=zipfile.ZipFile('android-lab/app/build/outputs/apk/debug/app-debug.apk'); a=[i for i in z.infolist() if i.filename.startswith('assets/voices/') and i.filename.endswith('.wav')]; assert len(a)==16 and all(i.compress_type==0 for i in a), a; print('16 uncompressed demo WAVs verified')"
+          for abi in arm64-v8a armeabi-v7a x86_64; do unzip -p "$apk" "lib/$abi/libvoxlab.so" > /dev/null; done
+          sha256sum "$apk" | tee android-lab/app/build/outputs/apk/debug/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Lab-Android-debug
+          path: |
+            android-lab/app/build/outputs/apk/debug/*.apk
+            android-lab/app/build/outputs/apk/debug/SHA256SUMS.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Lab-Instrumentation
+          path: android-lab/app/build/outputs/apk/androidTest/debug/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VoxForge-Lab-Lint
+          path: android-lab/app/build/reports/
+          if-no-files-found: ignore
+  emulator-smoke:
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Lab-Android-debug
+          path: apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Lab-Instrumentation
+          path: apk-test
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb install apk/app-debug.apk
+            adb install apk-test/app-debug-androidTest.apk
+            mkdir -p emulator-qa
+            adb shell am instrument -w org.voxforge.lab.test/org.voxforge.lab.DspInstrumentation | tee emulator-qa/jni.txt
+            grep -q VOXLAB_ANDROID_JNI_PASS emulator-qa/jni.txt
+            adb shell am start -W -n org.voxforge.lab/.MainActivity
+            adb shell pidof org.voxforge.lab
+            python3 android-lab/qa/wait_ui.py /sdcard/voxlab.xml 'VOXFORGE / LAB'
+            mkdir -p emulator-qa
+            adb pull /sdcard/voxlab.xml emulator-qa/ui.xml
+            adb exec-out screencap -p > emulator-qa/screen.png
+            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/ui.xml'); assert any('VOXFORGE / LAB' in n.get('text','') for n in x.iter('node')); assert any('LIVE' in n.get('text','') and n.get('clickable')=='true' for n in x.iter('node'))"
+            python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/ui.xml'); n=next(n for n in x.iter('node') if 'LIVE' in n.get('text','') and n.get('clickable')=='true'); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-click
+            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/ui.xml'); assert any(n.get('resource-id')=='org.voxforge.lab:id/preview_voice' and n.get('clickable')=='true' for n in x.iter('node')); assert any(n.get('resource-id')=='org.voxforge.lab:id/voice_search' for n in x.iter('node'))"
+            python3 android-lab/qa/gallery_ui.py
+            adb shell input tap $(cat /tmp/voxlab-click)
+            adb shell uiautomator dump /sdcard/voxlab-after.xml
+            adb pull /sdcard/voxlab-after.xml emulator-qa/no-headphones.xml
+            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/no-headphones.xml'); assert any('Нужны' in n.get('text','') and 'наушники' in n.get('text','').lower() for n in x.iter('node'))"
+            python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/no-headphones.xml'); n=next(n for n in x.iter('node') if 'СТУДИЯ' in n.get('text','').upper() and n.get('clickable')=='true'); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-studio
+            adb shell input tap $(cat /tmp/voxlab-studio)
+            adb shell uiautomator dump /sdcard/voxlab-studio.xml
+            adb pull /sdcard/voxlab-studio.xml emulator-qa/studio.xml
+            adb exec-out screencap -p > emulator-qa/studio.png
+            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/studio.xml'); assert any('VOXFORGE / STUDIO' in n.get('text','') for n in x.iter('node'))"
+            python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/studio.xml'); n=next(n for n in x.iter('node') if 'Попробовать на примере' in n.get('text','')); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-sample
+            adb shell input tap $(cat /tmp/voxlab-sample)
+            python3 android-lab/qa/neural_studio_ui.py
+            adb shell am force-stop org.voxforge.lab
+            adb shell am start -W -n org.voxforge.lab/.MainActivity
+            adb shell pidof org.voxforge.lab
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VoxForge-Lab-Emulator-Smoke
+          path: emulator-qa/
+          if-no-files-found: ignore

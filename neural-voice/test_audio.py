@@ -1,0 +1,66 @@
+"""Offline pre/postprocessing regressions. Real ONNX execution is a separate test."""
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+import numpy as np
+from voice_converter import read_wav,write_wav,spectrogram,run,RATE,VoiceConverter
+class AudioTests(unittest.TestCase):
+    def make_wav(self,p,sr=48000,channels=1,n=None,silent=False):
+        if n is None:n=sr*2
+        x=np.zeros(n) if silent else np.sin(np.arange(n)*2*np.pi*220/sr)*10000
+        a=np.repeat(x.astype("<i2"),channels)
+        with wave.open(str(p),"wb") as w:
+            w.setparams((channels,2,sr,0,"NONE",""));w.writeframes(a.tobytes())
+    def test_rates(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"a.wav"
+            for rate in (8000,16000,22050,44100,48000,96000):
+                for ch in (1,2):
+                    self.make_wav(p,rate,ch)
+                    x=read_wav(p)
+                    self.assertEqual(len(x),RATE*2)
+                    s=spectrogram(x)
+                    self.assertEqual(s.shape,(len(x)//256,513))
+                    self.assertTrue(np.isfinite(s).all())
+    def test_spectrogram_float32_equivalence(self):
+        rng=np.random.default_rng(42)
+        for seconds in (1,2,20):
+            n=RATE*seconds
+            time=np.arange(n,dtype=np.float64)/RATE
+            for x in (np.zeros(n,dtype=np.float32),(.4*np.sin(2*np.pi*123*time)).astype(np.float32),rng.normal(0,.1,n).astype(np.float32)):
+                padded=np.pad(x,(384,384),mode="reflect")
+                frames=np.lib.stride_tricks.sliding_window_view(padded,1024)[::256]
+                win=(.5-.5*np.cos(2*np.pi*np.arange(1024)/1024)).astype(np.float32)
+                z=np.fft.rfft(frames*win,axis=-1)
+                expected=np.sqrt(z.real*z.real+z.imag*z.imag+1e-6).astype(np.float32)
+                result=spectrogram(x)
+                self.assertEqual(result.dtype,np.float32)
+                self.assertEqual(result.shape,expected.shape)
+                np.testing.assert_allclose(result,expected,rtol=3e-4,atol=5e-5)
+    def test_invalid_thread_count(self):
+        for threads in (0,-1,9,1.5,True):
+            with self.assertRaisesRegex(ValueError,"CPU threads"):VoiceConverter("unused",threads=threads)
+    def test_bad_audio(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"a.wav"
+            for args in ({"silent":True},{"n":10},{"channels":3},{"sr":1000}):
+                self.make_wav(p,**args)
+                with self.assertRaises(ValueError):read_wav(p)
+            self.make_wav(p)
+            data=p.read_bytes();p.write_bytes(data[:-100])
+            with self.assertRaises(ValueError):read_wav(p)
+    def test_transaction(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"a.wav";q=Path(d)/"b.wav"
+            self.make_wav(p);self.make_wav(q)
+            old=q.read_bytes()
+            for a in (np.array([np.nan]),np.zeros((2,2)),np.array([])):
+                with self.assertRaises(ValueError):write_wav(q,a)
+                self.assertEqual(q.read_bytes(),old)
+            with self.assertRaises(ValueError):run(p,q,p,d)
+            with self.assertRaises(InterruptedError):run(p,p,q,d,cancel=lambda:True)
+            self.assertEqual(q.read_bytes(),old)
+            x=read_wav(p);write_wav(q,x)
+            self.assertEqual(read_wav(q).shape,x.shape)
+if __name__=="__main__":unittest.main()

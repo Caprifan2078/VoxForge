@@ -1,0 +1,50 @@
+import array
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import wave
+from features import *
+
+class FeatureTests(unittest.TestCase):
+    def test_preset_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"presets.json"
+            values=[("Голос "+str(i),5,-2,3,.6,1) for i in range(64)]
+            save_presets(p,values)
+            self.assertEqual(load_presets(p),values)
+            old=p.read_bytes()
+            for bad in [("bad",10,0,0,0,0),("bad",5,float("nan"),0,0,0),("bad",5,0,7,0,0),("bad",5,0,0,2,0)]:
+                with self.assertRaises(ValueError):save_presets(p,[bad])
+            with self.assertRaises(ValueError):save_presets(p,[values[0],values[0]])
+            self.assertEqual(p.read_bytes(),old)
+    def test_clip(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"clip.wav"
+            with wave.open(str(p),"wb") as w:
+                w.setparams((2,2,48000,0,"NONE",""))
+                w.writeframes(array.array("h",[2000,-1000]*500).tobytes())
+            self.assertEqual(array.array("h",load_clip(p)).tolist(),[500]*500)
+            with wave.open(str(p),"wb") as w:
+                w.setparams((1,2,44100,0,"NONE",""));w.writeframes(bytes(960))
+            with self.assertRaises(ValueError):load_clip(p)
+    def test_mix(self):
+        b=Soundboard();clip=array.array("h",[20000]*1000).tobytes()
+        for ch in (1,2):
+            b.play(clip,.5)
+            blocks=[]
+            for _ in range(4):
+                out=bytearray(FRAME*ch*2);b.mix(out,ch);blocks.extend(array.array("h",out)[::ch])
+            self.assertLess(blocks[0],100);self.assertEqual(blocks[300],10000)
+            self.assertEqual(blocks[1000:], [0]*(1920-1000))
+            b.play(clip,.5);out=bytearray(array.array("h",[32000]*(FRAME*ch)).tobytes());b.mix(out,ch)
+            self.assertEqual(max(array.array("h",out)),32767)
+            b.stop();out=bytearray(FRAME*ch*2);b.mix(out,ch);self.assertFalse(any(out))
+        with self.assertRaises(ValueError):b.play(b"1")
+        with self.assertRaises(ValueError):b.play(clip,1)
+    def test_stress(self):
+        b=Soundboard();clip=array.array("h",[-30000]*480).tobytes()
+        for i in range(2000):
+            b.play(clip,.25);out=bytearray(1920);b.mix(out,2);b.stop()
+            self.assertEqual(array.array("h",out)[::2],array.array("h",out)[1::2])
+if __name__=="__main__":unittest.main()

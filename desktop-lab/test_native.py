@@ -1,0 +1,40 @@
+import array
+import math
+import sys
+import unittest
+from native import Engine, FRAME
+
+LIB=sys.argv.pop(1)
+class DesktopDSP(unittest.TestCase):
+    def test_bad_mode(self):
+        with self.assertRaises(ValueError):Engine(LIB,10)
+    def test_mono_stereo_and_gain(self):
+        source=array.array("h",[16000]*FRAME).tobytes()
+        with Engine(LIB,0) as engine:
+            self.assertEqual(engine.delay_ms,0)
+            for channels in (1,2):
+                out=bytearray(FRAME*channels*2)
+                engine.process(source,out,channels,gain=1)
+                engine.process(source,out,channels,gain=1)
+                self.assertEqual(array.array("h",out).tolist(),[16000]*(FRAME*channels))
+                engine.process(source,out,channels,gain=0)
+                self.assertEqual(array.array("h",out)[-1],0)
+            with self.assertRaises(ValueError):engine.process(source,bytearray(3),1)
+    def test_all_modes(self):
+        for mode in range(10):
+            with Engine(LIB,mode) as engine:
+                self.assertGreaterEqual(engine.delay_ms,0)
+                energy=0
+                out=bytearray(FRAME*4)
+                for k in range(200):
+                    source=array.array("h",[int(12000*math.sin(2*math.pi*220*(k*FRAME+i)/48000)) for i in range(FRAME)]).tobytes()
+                    engine.process(source,out,2,7,-2,1,0,.5)
+                    a=array.array("h",out)
+                    self.assertEqual(a[::2],a[1::2])
+                    self.assertLessEqual(max(abs(v) for v in a),16384)
+                    energy+=sum(v*v for v in a)
+                self.assertGreater(energy,0)
+    def test_close(self):
+        engine=Engine(LIB,0);engine.close();engine.close()
+        with self.assertRaises(RuntimeError):engine.process(bytes(960),bytearray(960),1)
+if __name__=="__main__":unittest.main()
