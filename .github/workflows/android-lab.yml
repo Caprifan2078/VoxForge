@@ -24,6 +24,8 @@ jobs:
           java -cp /tmp/voxlab-java org.voxforge.lab.RouteGuardTest
           javac -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/StudioWav.java android-lab/qa/StudioWavTest.java
           java -cp /tmp/voxlab-java org.voxforge.lab.StudioWavTest
+          javac -cp /tmp/voxlab-java -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/WavImport.java android-lab/qa/WavImportTest.java
+          java -cp /tmp/voxlab-java org.voxforge.lab.WavImportTest
       - name: Reproducible Russian speech evaluation
         run: |
           sudo apt-get update -q
@@ -97,6 +99,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
+      - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
         with:
           name: VoxForge-Lab-Android-debug
@@ -124,7 +127,7 @@ jobs:
             grep -q VOXLAB_ANDROID_JNI_PASS emulator-qa/jni.txt
             adb shell am start -W -n org.voxforge.lab/.MainActivity
             adb shell pidof org.voxforge.lab
-            adb shell uiautomator dump /sdcard/voxlab.xml
+            python3 android-lab/qa/wait_ui.py /sdcard/voxlab.xml 'VOXFORGE / LAB'
             mkdir -p emulator-qa
             adb pull /sdcard/voxlab.xml emulator-qa/ui.xml
             adb exec-out screencap -p > emulator-qa/screen.png

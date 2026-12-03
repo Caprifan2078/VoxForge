@@ -1,0 +1,75 @@
+package org.voxforge.lab;
+import java.io.*;
+
+/** Bounded RIFF PCM16 mono/stereo reader. Never treats unsigned RIFF lengths as signed. */
+final class WavImport {
+    private static final long MAX_RIFF=16L*1024*1024;
+    private static int u16(DataInput in)throws IOException{return in.readUnsignedByte()|(in.readUnsignedByte()<<8);}
+    private static long u32(DataInput in)throws IOException{return (long)u16(in)|((long)u16(in)<<16);}
+    private static void skip(DataInputStream in,long n)throws IOException{
+        while(n>0){int k=in.skipBytes((int)Math.min(n,8192));if(k==0){in.readByte();k=1;}n-=k;}
+    }
+    static int convert(InputStream source,File raw,StudioWav.Cancel cancel)throws IOException{
+        DataInputStream in=new DataInputStream(new BufferedInputStream(source));
+        if(in.readInt()!=0x52494646)throw new IOException("Ожидается RIFF WAV");
+        long riff=u32(in);
+        if(riff<4||riff>MAX_RIFF||in.readInt()!=0x57415645)throw new IOException("Неверный или слишком большой WAV");
+        long left=riff-4;int channels=0,rate=0,align=0;boolean fmt=false;
+        while(left>=8){
+            if(cancel.cancelled())throw new InterruptedIOException("Импорт отменён");
+            int tag=in.readInt();long len=u32(in);left-=8;
+            long padded=len+(len&1);
+            if(padded>left)throw new EOFException("Повреждённый WAV");
+            if(tag==0x666d7420){
+                if(fmt||len<16)throw new IOException("Неверный fmt");
+                int format=u16(in);channels=u16(in);long sr=u32(in),byteRate=u32(in);align=u16(in);int bits=u16(in);
+                if(format!=1||bits!=16||(channels!=1&&channels!=2)||(sr!=44100&&sr!=48000)||align!=channels*2||byteRate!=sr*align)
+                    throw new IOException("Поддерживается PCM16 WAV, моно/стерео, 44,1 или 48 кГц");
+                rate=(int)sr;fmt=true;skip(in,padded-16);
+            }else if(tag==0x64617461){
+                if(!fmt||len==0||len%align!=0||len/align>rate*30L)throw new IOException("WAV: максимум 30 секунд, корректные PCM-кадры");
+                int n=(int)(len/align);
+                short[] mono=new short[n];
+                for(int i=0;i<n;i++){
+                    if((i&4095)==0&&cancel.cancelled())throw new InterruptedIOException("Импорт отменён");
+                    int a=(short)u16(in);
+                    mono[i]=(short)(channels==1?a:Math.round((a+(short)u16(in))/2f));
+                }
+                // Validate trailing RIFF chunks too, rather than accepting a truncated container.
+                skip(in,padded-len);left-=padded;
+                while(left>=8){in.readInt();long k=u32(in);left-=8;long pad=k+(k&1);if(pad>left)throw new EOFException("Повреждённый WAV");skip(in,pad);left-=pad;}
+                if(left!=0)throw new EOFException("Неверная граница RIFF");
+                int outCount=rate==48000?n:(int)Math.round(n*160.0/147);
+                try(DataOutputStream out=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(raw)))){
+                    if(rate==48000)StudioWav.writeSamples(out,mono,0,n);
+                    else resample(mono,out,outCount,cancel);
+                }
+                return outCount;
+            }else skip(in,padded);
+            left-=padded;
+        }
+        throw new IOException("Нет PCM-данных");
+    }
+    // Rational 160/147 upsampling, 48-tap Blackman-windowed sinc, precomputed phase kernels.
+    private static void resample(short[] a,DataOutput out,int count,StudioWav.Cancel cancel)throws IOException{
+        final int radius=24;
+        double[][] kernel=new double[160][radius*2];
+        for(int p=0;p<160;p++){
+            double sum=0;
+            for(int j=0;j<radius*2;j++){
+                double x=j-radius+1-p/160.0;
+                double sinc=Math.abs(x)<1e-10?1:Math.sin(Math.PI*x)/(Math.PI*x);
+                double window=.42+.5*Math.cos(Math.PI*x/radius)+.08*Math.cos(2*Math.PI*x/radius);
+                kernel[p][j]=sinc*window;sum+=kernel[p][j];
+            }
+            for(int j=0;j<radius*2;j++)kernel[p][j]/=sum;
+        }
+        for(int i=0;i<count;i++){
+            if((i&1023)==0&&cancel.cancelled())throw new InterruptedIOException("Импорт отменён");
+            int pos=i*147/160,phase=i*147%160;
+            double v=0;
+            for(int j=0;j<radius*2;j++)v+=a[Math.max(0,Math.min(a.length-1,pos+j-radius+1))]*kernel[phase][j];
+            StudioWav.le16(out,(int)Math.max(-32768,Math.min(32767,Math.round(v))));
+        }
+    }
+}

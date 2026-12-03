@@ -10,7 +10,7 @@ import android.widget.*;
 import java.io.*;
 
 public final class StudioActivity extends Activity {
-    private static final int MIC=32, EXPORT=33;
+    private static final int MIC=32, EXPORT=33, IMPORT=34;
     private File directory,raw,original,processed;
     private int samples;
     private volatile boolean recording,cancel,dead;
@@ -18,7 +18,7 @@ public final class StudioActivity extends Activity {
     private MediaPlayer player;
     private boolean visible;
     private TextView status;
-    private Button record,stop,render,playDry,playWet,export,erase;
+    private Button record,stop,render,playDry,playWet,export,erase,importWav;
     private Spinner mode;
     private SeekBar pitch,formant,mix;
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -46,6 +46,7 @@ public final class StudioActivity extends Activity {
         root.addView(label("Запиши до 30 секунд, затем сравни оригинал и обработку. Наушники не обязательны: запись и воспроизведение не работают одновременно.",14));
         status=label("Нет записи",16);root.addView(status);
         record=button(root,"● Записать голос",this::askRecord);
+        importWav=button(root,"Открыть WAV • до 30 с",this::requestImport);
         stop=button(root,"■ Стоп",()->{recording=false;cancel=true;stopPlayback();});
         mode=new Spinner(this);mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Оригинал","RNNoise","Signalsmith — студия","Гибрид — студия","Signalsmith — LIVE","Гибрид — LIVE"}));mode.setSelection(3);root.addView(mode);
         pitch=slider(root,"Высота", -12,12,0);formant=slider(root,"Тембр",-6,6,0);mix=slider(root,"Очистка, %",0,100,100);
@@ -63,12 +64,12 @@ public final class StudioActivity extends Activity {
     private void refresh(){
         if(dead||record==null)return;
         boolean idle=worker==null&&player==null, has=samples>0&&original.isFile(),wet=processed.isFile();
-        record.setEnabled(idle);stop.setEnabled(!idle);render.setEnabled(idle&&has);
+        record.setEnabled(idle);importWav.setEnabled(idle);stop.setEnabled(!idle);render.setEnabled(idle&&has);
         playDry.setEnabled(idle&&has);playWet.setEnabled(idle&&wet);export.setEnabled(idle&&wet);erase.setEnabled(idle&&has);
         mode.setEnabled(idle);pitch.setEnabled(idle);formant.setEnabled(idle);mix.setEnabled(idle);
     }
     private void clear(){samples=0;raw.delete();original.delete();processed.delete();}
-    private void cleanup(){if(directory==null)return;clear();new File(directory,"render.tmp").delete();directory.delete();}
+    private void cleanup(){if(directory==null)return;clear();File[] files=directory.listFiles();if(files!=null)for(File file:files)file.delete();directory.delete();}
     private void askRecord(){
         if(worker!=null||player!=null||!visible)return;
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},MIC);return;}
@@ -151,12 +152,46 @@ public final class StudioActivity extends Activity {
         }catch(Exception e){stopPlayback();status.setText("Ошибка воспроизведения: "+e.getMessage());}
     }
     private void stopPlayback(){MediaPlayer m=player;player=null;if(m!=null)m.release();refresh();}
+    private void requestImport(){
+        if(worker!=null||player!=null||!visible)return;
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("audio/*").addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(i,IMPORT);
+    }
+    private void importAudio(android.net.Uri uri){
+        if(worker!=null||player!=null)return;
+        cancel=false;status.setText("Импорт WAV…");
+        worker=new Thread(()->{
+            File newRaw=null,newWav=null;String msg;
+            try{
+                newRaw=File.createTempFile("import-",".pcm",directory);
+                newWav=File.createTempFile("import-",".wav",directory);
+                int n;
+                try(InputStream in=getContentResolver().openInputStream(uri)){
+                    if(in==null)throw new IOException("Файл недоступен");
+                    n=WavImport.convert(in,newRaw,()->cancel||dead);
+                }
+                StudioWav.finishRaw(newRaw,newWav,n);
+                if(cancel||dead)throw new InterruptedIOException("Импорт отменён");
+                final File a=newRaw,b=newWav;
+                finishWorker(String.format(java.util.Locale.ROOT,"Импортировано %.2f с",n/48000f),()->{
+                    clear();raw=a;original=b;samples=n;
+                });
+                return;
+            }catch(Exception e){msg="Импорт не завершён: "+e.getMessage();}
+            if(newRaw!=null)newRaw.delete();if(newWav!=null)newWav.delete();
+            finishWorker(msg,()->{});
+        },"VoxStudioImport");refresh();worker.start();
+    }
     private void requestExport(){
         if(worker!=null||player!=null||!processed.isFile())return;
         Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("audio/wav").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"VoxForge.wav");startActivityForResult(i,EXPORT);
     }
     @Override protected void onActivityResult(int req,int code,Intent data){
         super.onActivityResult(req,code,data);
+        if(req==IMPORT){
+            if(code==RESULT_OK&&data!=null&&data.getData()!=null)importAudio(data.getData());
+            return;
+        }
         if(req!=EXPORT||code!=RESULT_OK||data==null||data.getData()==null||worker!=null||!processed.isFile())return;
         final android.net.Uri uri=data.getData();cancel=false;status.setText("Сохранение…");
         worker=new Thread(()->{

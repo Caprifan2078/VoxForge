@@ -27,3 +27,5 @@ QA: synthetic Russian speech plus fixed noise and hum is rendered by the actual 
 Android instrumentation tests the actual packaged JNI library on the emulator (six modes, 1500 frames, exact dry PCM and WAV render), plus Studio navigation screenshot. This test deliberately does not access the microphone or speakers.
 
 0.5.1: Android 64-bit native load segments must be 16 KiB aligned; CI checks ELF headers and APK zip alignment. This is a package compatibility check, not a physical 16 KiB device test.
+
+0.6: SAF import of PCM16 mono/stereo WAV at 44.1 or 48 kHz (30 s maximum); rational 160/147 windowed-sinc resampling; previous recording preserved on rejected or cancelled import. CI explicitly recovers only the observed Pixel Launcher ANR, not app crashes.
