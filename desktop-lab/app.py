@@ -1,5 +1,7 @@
 """VoxForge desktop lab: explicit local microphone-to-output routing."""
 import argparse
+import subprocess
+import sys
 import threading
 import time
 import tkinter as tk
@@ -14,6 +16,17 @@ PRESETS=(
     ("Мультяшный",5,9,5,.5,0),("Робот",5,-2,-1,.6,1),
     ("Рация",5,0,0,.5,2),("Призрак",5,-3,-4,.35,6),
 )
+
+def sibling_executable(executable, target):
+    from pathlib import Path
+    if target not in ("LIVE","Neural"):raise ValueError("Invalid mode")
+    root=Path(executable).resolve().parent.parent
+    folder=root/("VoxForge-"+target)
+    candidate=folder/("VoxForge-"+target+".exe")
+    if not candidate.is_file() or candidate.is_symlink() or folder.is_symlink():
+        raise FileNotFoundError("Нужен полный комплект VoxForge: не найден "+candidate.name)
+    if candidate.resolve().parent!=folder.resolve():raise ValueError("Invalid executable path")
+    return candidate
 
 class Live:
     def __init__(self,lib,input_id,output_id,channels,settings,mode):
@@ -105,7 +118,8 @@ class App:
         frame=ttk.Frame(root,padding=(18,14));frame.pack(fill="both",expand=True)
         header=ttk.Frame(frame);header.pack(fill="x",pady=(0,12))
         ttk.Label(header,text="VoxForge",font=("Segoe UI",24,"bold")).pack(side="left")
-        ttk.Label(header,text="LIVE STUDIO  /  Локальные эффекты",foreground="#9fb4cb").pack(side="right")
+        ttk.Button(header,text="Нейросетевые голоса →",command=self.open_neural).pack(side="right")
+        ttk.Label(header,text="LIVE STUDIO",foreground="#9fb4cb").pack(side="right",padx=10)
         body=ttk.Frame(frame);body.pack(fill="both",expand=True)
         body.columnconfigure(0,weight=0,minsize=230);body.columnconfigure(1,weight=1);body.rowconfigure(0,weight=1)
         left=ttk.Frame(body,style="Panel.TFrame",padding=14);left.grid(row=0,column=0,sticky="nsew",padx=(0,12))
@@ -159,6 +173,17 @@ class App:
         ttk.Scale(board,from_=0,to=50,variable=self.clip_gain,length=85).pack(side="left",padx=(8,0))
         ttk.Label(frame,text="DSP · 48 кГц · без облака    |    Для Discord требуется виртуальный аудиокабель.",foreground="#9fb4cb").pack(anchor="w",pady=(8,0))
         if not qa:self.refresh();root.after(250,self.poll)
+    def open_neural(self):
+        if self.live is not None:
+            self.status.set("Сначала остановите микрофон, затем смените режим.");return
+        if not getattr(sys,"frozen",False):
+            self.status.set("Переключение доступно в полном Windows-комплекте.");return
+        try:
+            target=sibling_executable(sys.executable,"Neural")
+            subprocess.Popen([str(target)],cwd=str(target.parent),shell=False)
+        except (OSError,ValueError) as e:
+            self.status.set(str(e));return
+        self.quit()
     def selected_index(self):
         selection=self.preset.curselection()
         if not selection:raise ValueError("Выберите голос")
