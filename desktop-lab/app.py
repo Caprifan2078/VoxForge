@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
-from features import Soundboard, load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice
+from features import Soundboard, load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
@@ -91,7 +91,7 @@ class App:
         root.option_add("*TCombobox*Listbox.background","#202b3b")
         root.option_add("*TCombobox*Listbox.foreground","#e5edf8")
         root.geometry("940x650");root.minsize(820,610)
-        self.device_rows=[];self.active_voice=None
+        self.device_rows=[];self.active_voice=None;self.qa=qa
         self.custom=[];self.clip=None
         try:self.custom=[] if qa else load_presets(preset_path())
         except Exception as e:messagebox.showwarning("Пресеты","Не удалось прочитать свои пресеты: "+str(e))
@@ -192,6 +192,15 @@ class App:
             self.device_rows,self.inputs,self.outputs=device_catalog(sd.query_devices(),sd.query_hostapis(),tuple(sd.default.device))
             self.input.configure(values=list(self.inputs));self.output.configure(values=list(self.outputs))
             self.input.set("");self.output.set("");self.safe.set(False)
+            if not self.qa:
+                saved=load_route(route_path())
+                restored=resolve_route(self.device_rows,saved)
+                if restored is not None:
+                    i,o=restored
+                    self.input.set(next(k for k,v in self.inputs.items() if v==i))
+                    self.output.set(next(k for k,v in self.outputs.items() if v==o))
+                    self.status.set("Устройства восстановлены. Подтвердите безопасный выход; микрофон выключен.")
+                elif saved is not None:self.status.set("Сохранённые устройства изменились или неоднозначны. Выберите заново.")
         except Exception as e:self.status.set(str(e))
     def setup_discord(self):
         if self.live:return
@@ -272,6 +281,9 @@ class App:
             self.active_voice=self.selected_index()
             for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset):w.configure(state="disabled")
             self.stop_btn.configure(state="normal");self.mic_state.set("Микрофон включён");self.status.set("Микрофон активен")
+            if not self.qa:
+                try:save_route(route_path(),{"input":route_key(current[i]),"output":route_key(current[o])})
+                except Exception:self.status.set("Микрофон активен. Не удалось сохранить выбор устройств.")
         except Exception as e: self.status.set("Не удалось запустить: "+str(e))
     def stop(self):
         live,self.live=self.live,None
