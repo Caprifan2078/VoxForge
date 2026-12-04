@@ -15,6 +15,17 @@ def main():
     folder=Path(a.screenshots);folder.mkdir(parents=True,exist_ok=True)
     original=ttk.Button.invoke
     captured=[]
+    def capture_default(root):
+        root.update_idletasks();root.update()
+        x,y=root.winfo_rootx(),root.winfo_rooty()
+        w,h=root.winfo_width(),root.winfo_height()
+        assert w>=650 and h>=500
+        name="default-live.png"
+        image=ImageGrab.grab(bbox=(x,y,x+w,y+h))
+        assert image.size==(w,h)
+        image.save(folder/name)
+        captured.append(name)
+    a.capture_default=capture_default
     def invoke(button):
         caption=str(button.cget("text"))
         out=original(button)
