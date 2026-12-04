@@ -44,7 +44,14 @@ def read_wav(path,max_seconds=MAX_SECONDS):
             raise ValueError(f"WAV PCM16 mono/stereo, 1–{max_seconds} seconds, 8–96 kHz, max 32 MiB required")
         data=f.readframes(n)
         if len(data)!=n*ch*2:raise ValueError("Truncated WAV")
-    x=np.frombuffer(data,dtype="<i2").astype(np.float32).reshape(n,ch).mean(axis=1)/32768
+    # PCM16 values and their two-channel sums are exact in float32.
+    # Avoid a full stereo float32 temporary and a redundant mono copy.
+    samples=np.frombuffer(data,dtype="<i2").reshape(n,ch)
+    if ch==1:x=samples[:,0].astype(np.float32)
+    else:
+        x=np.add(samples[:,0],samples[:,1],dtype=np.float32)
+        x*=.5
+    x*=1/32768
     if sr!=RATE:
         d=gcd(sr,RATE);x=resample_poly(x,RATE//d,sr//d).astype(np.float32)
     if not np.isfinite(x).all() or np.sqrt(np.mean(x*x))<0.003:raise ValueError("Audio too quiet, silent or invalid")
