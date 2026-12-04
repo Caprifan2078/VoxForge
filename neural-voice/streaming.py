@@ -48,6 +48,9 @@ FAST=StreamConfig(600,120,280)
 RAPID=StreamConfig(400,80,520)
 # Explicit experimental profile, not eligible for automatic selection yet.
 SHORT=StreamConfig(300,60,240)
+# Research PR28: 1.4s past context recovered an active failure on RAPID.
+# Explicit selection only; 320ms CPU margin can reject this profile.
+CONTEXT_RAPID=StreamConfig(400,80,920)
 
 
 class Stitcher:
@@ -232,7 +235,7 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     model.reference_embedding(reference)
     if cancel():return {"hops":0,"max_compute_seconds":0.}
     def measure(profile):
-        return probe_profile(lambda x,i:model.convert(x,reference,seed=i,strength=1. if strength_control is not None else strength,match_volume=match_volume)[0],reference,profile,cancel,rounds=12 if profile==SHORT else 3)
+        return probe_profile(lambda x,i:model.convert(x,reference,seed=i,strength=1. if strength_control is not None else strength,match_volume=match_volume)[0],reference,profile,cancel,rounds=12 if profile in (SHORT,CONTEXT_RAPID) else 3)
     if config is None:
         config=auto_profile(measure,cancel)
     else:
