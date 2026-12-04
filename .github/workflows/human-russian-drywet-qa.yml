@@ -1,0 +1,66 @@
+name: VoxForge dry-wet intelligibility experiment
+on:
+  push:
+    branches: [lab/speech-quality-studio-20261204]
+    paths:
+      - 'neural-voice/human_speech_qa.py'
+      - '.github/workflows/human-russian-drywet-qa.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  human-russian:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Neural-Voice-Gallery
+          path: voice-gallery
+          run-id: 47352751799
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-OpenVoice-Models
+          path: model-cache
+          run-id: 47352751799
+          github-token: ${{ github.token }}
+      - run: python -m pip install --disable-pip-version-check -r neural-voice/requirements.txt praat-parselmouth==0.4.6 vosk==0.3.45 pyarrow==19.0.1
+      - uses: actions/cache@v4
+        with:
+          path: vosk-model-small-ru-0.22
+          key: vox-qa-vosk-small-ru-0.22-v1
+      - name: Fetch official Russian speech recognition model
+        run: |
+          set -euo pipefail
+          if [ ! -f vosk-model-small-ru-0.22/am/final.mdl ]; then
+            curl --fail --location --retry 3 --max-time 180 -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
+            python - <<'PY'
+          from pathlib import Path
+          import zipfile
+          with zipfile.ZipFile("vosk.zip") as z:
+              for f in z.infolist():
+                  p=Path(f.filename)
+                  if p.is_absolute() or ".." in p.parts or not p.parts or p.parts[0]!="vosk-model-small-ru-0.22":
+                      raise SystemExit("Unexpected model archive path")
+              if sum(f.file_size for f in z.infolist())>200_000_000:raise SystemExit("Oversized model archive")
+              z.extractall(".")
+          PY
+          fi
+          test -s vosk-model-small-ru-0.22/am/final.mdl
+      - run: sudo apt-get update -q && sudo apt-get install -y ffmpeg
+      - run: python -m py_compile neural-voice/human_speech_qa.py
+      - run: python neural-voice/human_speech_qa.py --models model-cache --gallery voice-gallery --asr vosk-model-small-ru-0.22 --report neural-results/human-quality-drywet.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VoxForge-Human-Russian-DryWet-QA
+          path: neural-results/human-quality-drywet.json
+          if-no-files-found: warn
