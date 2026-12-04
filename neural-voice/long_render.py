@@ -24,6 +24,13 @@ def render_long(x,reference,model,strength,match_volume,cancel=lambda:False,prog
         if cancel():raise InterruptedError("Cancelled")
         start=i*HOP
         n=min(HOP,len(x)-start)
+        # When the final remainder is already covered by the preceding
+        # converted overlap, reuse it instead of inferring a mostly padded
+        # window (which can lose the final phoneme).
+        if tail is not None and n<=OVERLAP and start+n==len(x):
+            out[start:start+n]=tail[:n]
+            progress(i+1,count)
+            continue
         # Pad only the end of the last window to satisfy the existing model contract.
         # The padding is never emitted and does not change the result duration.
         source=x[start:min(len(x),start+HOP+OVERLAP)]
