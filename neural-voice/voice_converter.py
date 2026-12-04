@@ -35,11 +35,12 @@ def verify_model(path,prefix):
     if value!=prefix:raise ValueError("Model checksum mismatch: "+path.name)
     return value
 
-def read_wav(path):
+def read_wav(path,max_seconds=MAX_SECONDS):
+    if max_seconds not in (MAX_SECONDS,120):raise ValueError('Invalid WAV duration limit')
     with wave.open(str(path),"rb") as f:
         sr=f.getframerate();n=f.getnframes();ch=f.getnchannels()
-        if f.getsampwidth()!=2 or ch not in (1,2) or not 8000<=sr<=96000 or not sr<=n<=sr*MAX_SECONDS:
-            raise ValueError("WAV PCM16 mono/stereo, 1–20 seconds, 8–96 kHz required")
+        if f.getsampwidth()!=2 or ch not in (1,2) or not 8000<=sr<=96000 or not sr<=n<=sr*max_seconds or n*ch*2>32*1024*1024:
+            raise ValueError(f"WAV PCM16 mono/stereo, 1–{max_seconds} seconds, 8–96 kHz, max 32 MiB required")
         data=f.readframes(n)
         if len(data)!=n*ch*2:raise ValueError("Truncated WAV")
     x=np.frombuffer(data,dtype="<i2").astype(np.float32).reshape(n,ch).mean(axis=1)/32768
@@ -136,9 +137,10 @@ class VoiceConverter:
         stats["inference_seconds"]=time.perf_counter()-start
         return wav,stats
 
-def write_wav(path,x):
+def write_wav(path,x,max_seconds=MAX_SECONDS):
+    if max_seconds not in (MAX_SECONDS,120):raise ValueError('Invalid WAV duration limit')
     x=np.asarray(x,dtype=np.float32)
-    if x.ndim!=1 or not 1<=len(x)<=RATE*MAX_SECONDS+1 or not np.isfinite(x).all():raise ValueError("Invalid output audio")
+    if x.ndim!=1 or not 1<=len(x)<=RATE*max_seconds+1 or not np.isfinite(x).all():raise ValueError("Invalid output audio")
     path=Path(path)
     if path.suffix.lower()!=".wav":raise ValueError("Choose .wav output")
     if not path.parent.is_dir():raise ValueError("Output directory missing")
