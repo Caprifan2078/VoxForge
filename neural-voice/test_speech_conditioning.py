@@ -29,6 +29,28 @@ class TestSpeechConditioning(unittest.TestCase):
                 self.assertGreater(g,0);self.assertLessEqual(g,10**.6+1e-6)
                 y,_=match_active(x,z);self.assertEqual(y.shape,x.shape)
                 self.assertLessEqual(float(np.max(np.abs(y))),.980001)
+    def test_silent_source_still_applies_peak_guard(self):
+        for amplitude in (0.,.001):
+            x=np.full(22050,amplitude,dtype=np.float32)
+            wet=np.full_like(x,1.2)
+            y,db=match_active(x,wet)
+            self.assertLessEqual(float(np.max(np.abs(y))),.980001)
+            self.assertLess(db,0.)
+            y,db=match_active(x,wet*.5)
+            np.testing.assert_array_equal(y,wet*.5)
+            self.assertEqual(db,0.)
+    def test_rms_reference_equivalence(self):
+        rng=np.random.default_rng(42)
+        for rate in (8000,16000,22050,44100,48000,96000):
+            frame=rate//50
+            for n in (1,frame-1,frame,frame+1,rate,rate*3+13):
+                for amplitude in (.001,.003,.02,.1,.8):
+                    x=rng.uniform(-amplitude,amplitude,n).astype(np.float32)
+                    rms=np.array([np.sqrt(np.mean(x[i:i+frame].astype(np.float64)**2)) for i in range(0,n,frame)])
+                    peak=float(np.max(rms))
+                    active=rms[rms>=max(.003,peak*.10)]
+                    expected=float(np.sqrt(np.mean(active**2))) if len(active) else 0.
+                    np.testing.assert_allclose(active_rms(x,rate),expected,rtol=1e-12,atol=1e-14)
     def test_invalid(self):
         for x in ([],[float('nan')],[[.1]]):
             with self.assertRaises(ValueError):condition_speech(x)
