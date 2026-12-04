@@ -686,6 +686,8 @@ def main(qa=None):
         qa_resize(800,620,qa_large)
     def qa_start():
         try:
+            capture=getattr(qa,"capture_default",None)
+            if callable(capture):capture(root)
             # Check both scroll ends and long status text, including during work.
             for pos in (0.,1.):
                 canvas.yview_moveto(pos);check_footer()
