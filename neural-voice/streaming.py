@@ -194,8 +194,9 @@ def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_c
     for i in range(rounds+1):
         if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
         start=clock();z=np.asarray(convert(sample,i),dtype=np.float32);elapsed=clock()-start
-        if z.shape!=(config.window,) or not np.isfinite(z).all() or elapsed<0 or not math.isfinite(elapsed):
+        if z.shape!=(config.window,) or not np.isfinite(z).all() or np.max(np.abs(z))>1.001 or elapsed<0 or not math.isfinite(elapsed):
             raise ValueError("Invalid preflight output")
+        if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
         if i:times.append(elapsed)
     # Reserve 20% for OS scheduling, resampling, callbacks and variation.
     limit=config.hop_ms*.8/1000

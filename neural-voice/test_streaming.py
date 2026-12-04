@@ -104,6 +104,19 @@ class StreamingTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):auto_profile(lambda _:{"max_seconds":.9})
         with self.assertRaises(ValueError):auto_profile(lambda _:{"max_seconds":float("nan")})
         with self.assertRaises(InterruptedError):auto_profile(lambda _:{"max_seconds":.1},lambda:True)
+    def test_preflight_rejects_unplayable_output(self):
+        ref=np.full(FAST.window,.1,dtype=np.float32)
+        for amplitude in (1.01,2.,-1.01):
+            with self.assertRaises(ValueError):
+                probe_profile(lambda x,i:np.full(x.shape,amplitude,dtype=np.float32),ref,FAST)
+        calls=[]
+        def convert(x,i):
+            calls.append(i)
+            return x
+        with self.assertRaises(InterruptedError):
+            probe_profile(convert,ref,FAST,cancel=lambda:len(calls)>=4)
+        self.assertEqual(len(calls),4)
+
     def test_preflight_leading_silence(self):
         ref=np.concatenate((np.zeros(2*RATE,dtype=np.float32),np.full(FAST.window,.2,dtype=np.float32),np.zeros(RATE,dtype=np.float32)))
         calls=[]
