@@ -591,6 +591,8 @@ def main(qa=None):
             set_strength(value);return
         if cancelled.is_set():return
         live_strength.set(value/100)
+        # Preserve the last accepted LIVE setting across Stop / Start.
+        strength.set(value);strength_label.set(f"Сила изменения тембра: {value}%")
         live_strength_label.set(f"Тембр LIVE: {value}% · плавное изменение")
     live_strength_scale=ttk.Scale(tone_col,from_=1,to=100,variable=live_strength_value,command=change_live_strength)
     live_strength_scale.pack(fill="x");widgets.append(live_strength_scale)
@@ -685,6 +687,7 @@ def main(qa=None):
         # The prior 850x760 request was clamped by the window manager to 850x749.
         qa_resize(800,620,qa_large)
     def qa_start():
+        nonlocal busy
         try:
             capture=getattr(qa,"capture_default",None)
             if callable(capture):capture(root)
@@ -702,6 +705,13 @@ def main(qa=None):
             if strength.get()!=45:raise AssertionError("Default strength must start at 45%")
             change_live_strength("55")
             if strength.get()!=55:raise AssertionError("Idle LIVE strength not applied")
+            # Simulate the active-control callback without opening a microphone.
+            busy=True
+            try:
+                cancelled.clear();change_live_strength("72")
+                if strength.get()!=72:raise AssertionError("LIVE strength lost after Stop")
+            finally:busy=False
+            set_strength(45)
             category.current(3);filter_voices()
             if not visible_voices or vals["reference"].get()!=str(voices[0][2]):raise AssertionError("Filtering changed active reference")
             voice_choice.current(0);use_btn.invoke()
