@@ -7,7 +7,7 @@ import numpy as np
 import pyarrow.parquet as pq
 from vosk import Model,SetLogLevel
 from quality_eval import norm,edit,recognize,acoustic
-from voice_converter import VoiceConverter,read_wav,RATE
+from voice_converter import VoiceConverter,read_wav,RATE,spectrogram
 
 REVISION = "8d6448449ef85cacf10301f85c215be519e08061"
 URL = f"https://huggingface.co/datasets/google/fleurs/resolve/{REVISION}/ru_ru/test-00000-of-00001.parquet"
@@ -59,6 +59,12 @@ def select_rows(source):
             yield current, row, text, raw
 
 
+def cosine(a,b):
+    a=np.asarray(a,dtype=np.float32).reshape(-1)
+    b=np.asarray(b,dtype=np.float32).reshape(-1)
+    denom=float(np.linalg.norm(a)*np.linalg.norm(b))
+    return float(np.dot(a,b)/denom) if denom>1e-12 else None
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--models",required=True);p.add_argument("--gallery",required=True)
@@ -83,33 +89,67 @@ def main():
             record={"row":index,"id":row["id"],"expected":expected,"source_sha256":hashlib.sha256(raw).hexdigest(),
                     "baseline_transcript":original,"baseline_word_errors":baseline_errors,"reference_words":len(truth),
                     "baseline_wer":base,"baseline_reliable":base<=.25,"conditions":[]}
+            warm_wet=None
             for key,ref in references.items():
-                for strength in (.65,.8,1.):
-                    wet,stats=converter.convert(x,ref,seed=0,strength=strength)
+                for strength,mode in ((.45,"classic"),(.65,"classic"),(.8,"classic"),(1.,"classic"),(.45,"conditioned"),(.65,"conditioned"),(.8,"conditioned"),(1.,"conditioned")):
+                    converter.speech_mode=(mode=="conditioned")
+                    wet,stats=converter.convert(x,ref,seed=0,strength=strength,match_volume=True)
+                    if key=="warm" and strength==.45 and mode=="conditioned":
+                        warm_wet=wet.copy()
                     assert wet.shape==x.shape and np.isfinite(wet).all()
                     m=acoustic(wet,RATE);assert m["clipped_samples"]==0 and m["voiced_fraction"]>.05
                     words=recognize(asr,wet,RATE);errors=edit(truth,norm(words))
-                    record["conditions"].append({"target":key,"strength":strength,"transcript":words,
+                    record["conditions"].append({"target":key,"strength":strength,"mode":mode,"transcript":words,
                         "word_errors":errors,"wer":errors/len(truth),"delta_wer":(errors-baseline_errors)/len(truth),
                         "seconds":m["seconds"],"rms_dbfs":m["rms_dbfs"],"peak":m["peak"],
-                        "rtf":stats["inference_seconds"]/stats["seconds"]})
+                        "rtf":stats["inference_seconds"]/stats["seconds"],"input_gain_db":stats["input_gain_db"]})
+            record["mix_conditions"]=[]
+            if warm_wet is not None:
+                converter.speech_mode=True
+                target_embedding,_=converter.reference_embedding(references["warm"])
+                for wet_mix in (.25,.5,.75,1.):
+                    mixed=np.asarray(x*(1.-wet_mix)+warm_wet*wet_mix,dtype=np.float32)
+                    audio=acoustic(mixed,RATE)
+                    if audio["clipped_samples"]!=0 or not np.isfinite(mixed).all():
+                        raise ValueError("Invalid dry/wet blend")
+                    transcript=recognize(asr,mixed,RATE)
+                    errors=edit(truth,norm(transcript))
+                    embedding=converter.embed(spectrogram(mixed))
+                    record["mix_conditions"].append({"target":"warm","strength":.45,"mode":"conditioned",
+                        "wet_mix":wet_mix,"transcript":transcript,"word_errors":errors,
+                        "wer":errors/len(truth),"delta_wer":(errors-baseline_errors)/len(truth),
+                        "same_model_target_cosine":cosine(embedding,target_embedding),
+                        "rms_dbfs":audio["rms_dbfs"],"peak":audio["peak"]})
             rows.append(record);print("HUMAN QA",json.dumps(record,ensure_ascii=False),flush=True)
-            if len(rows)==4:break
+            if len(rows)==8:break
     reliable=[r for r in rows if r["baseline_reliable"]]
     aggregates=[]
     for target in references:
-        for strength in (.65,.8,1.):
+        for strength,mode in ((.45,"classic"),(.65,"classic"),(.8,"classic"),(1.,"classic"),(.45,"conditioned"),(.65,"conditioned"),(.8,"conditioned"),(1.,"conditioned")):
             n=sum(r["reference_words"] for r in reliable)
             before=sum(r["baseline_word_errors"] for r in reliable)
-            after=sum(c["word_errors"] for r in reliable for c in r["conditions"] if c["target"]==target and c["strength"]==strength)
-            aggregates.append({"target":target,"strength":strength,"eligible_clips":len(reliable),"reference_words":n,
+            after=sum(c["word_errors"] for r in reliable for c in r["conditions"] if c["target"]==target and c["strength"]==strength and c["mode"]==mode)
+            aggregates.append({"target":target,"strength":strength,"mode":mode,"eligible_clips":len(reliable),"reference_words":n,
                 "baseline_wer":before/n if n else None,"converted_wer":after/n if n else None,
                 "delta_wer":(after-before)/n if n else None})
+    mix_aggregates=[]
+    for wet_mix in (.25,.5,.75,1.):
+        n=sum(r["reference_words"] for r in reliable)
+        before=sum(r["baseline_word_errors"] for r in reliable)
+        selected=[c for r in reliable for c in r.get("mix_conditions",[]) if c["wet_mix"]==wet_mix]
+        after=sum(c["word_errors"] for c in selected)
+        cosines=[c["same_model_target_cosine"] for c in selected if c["same_model_target_cosine"] is not None]
+        mix_aggregates.append({"target":"warm","strength":.45,"mode":"conditioned","wet_mix":wet_mix,
+            "eligible_clips":len(selected),"reference_words":n,"baseline_wer":before/n if n else None,
+            "mixed_wer":after/n if n else None,"delta_wer":(after-before)/n if n else None,
+            "mean_same_model_target_cosine":sum(cosines)/len(cosines) if cosines else None,
+            "note":"Same-model embedding is diagnostic only, not independent speaker similarity."})
     report={"dataset":"google/fleurs","license":"CC BY 4.0","split":"ru_ru/test","source":URL,"revision":REVISION,
-            "parquet_sha256":source_hash,"rows":rows,"aggregate":aggregates,
-            "note":"Vosk proxy only; baseline eligibility fixed before conversion; not MOS or live latency; four clips are exploratory."}
+            "parquet_sha256":source_hash,"rows":rows,"aggregate":aggregates,"dry_wet_mix_aggregate":mix_aggregates,
+            "note":"Vosk proxy only; baseline eligibility fixed before conversion; not MOS or live latency; eight clips are exploratory; dry/wet mix uses warm conditioned strength 0.45; same-model cosine is diagnostic only."}
     out=pathlib.Path(a.report);out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     print("HUMAN AGGREGATE",json.dumps(aggregates,ensure_ascii=False))
-    if len(rows)!=4 or len(reliable)<2:raise SystemExit("Insufficient reliable human-speech baseline; no quality conclusion")
+    print("HUMAN MIX AGGREGATE",json.dumps(mix_aggregates,ensure_ascii=False))
+    if len(rows)!=8 or len(reliable)<4:raise SystemExit("Insufficient reliable human-speech baseline; no quality conclusion")
 if __name__=="__main__":main()

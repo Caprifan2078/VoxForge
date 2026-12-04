@@ -21,6 +21,7 @@ jobs:
       - run: python neural-voice/test_license.py
       - run: python neural-voice/test_audio.py
       - run: python neural-voice/test_level.py
+      - run: python neural-voice/test_speech_conditioning.py
       - run: python neural-voice/test_record.py
       - run: python neural-voice/test_reference_quality.py
       - run: python neural-voice/test_cpu_calibration.py
