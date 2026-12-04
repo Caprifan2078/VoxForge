@@ -190,12 +190,21 @@ def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_c
     sample=x[start_index:start_index+config.window].copy()
     if float(np.sqrt(np.mean(sample*sample)))<.003:
         raise ValueError("Reference is too quiet; choose a clear voice sample")
+    # A finite, correctly sized buffer can still contain no usable audio.
+    # Check only the interval actually emitted by the stitcher, and only if
+    # its input has energy. Quiet/paused input is not a failed conversion.
+    active=sample[config.context:config.context+config.hop]
+    input_rms=float(np.sqrt(np.mean(active.astype(np.float64)**2)))
     times=[]
     for i in range(rounds+1):
         if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
         start=clock();z=np.asarray(convert(sample,i),dtype=np.float32);elapsed=clock()-start
         if z.shape!=(config.window,) or not np.isfinite(z).all() or np.max(np.abs(z))>1.001 or elapsed<0 or not math.isfinite(elapsed):
             raise ValueError("Invalid preflight output")
+        emitted=z[config.context:config.context+config.hop]
+        output_rms=float(np.sqrt(np.mean(emitted.astype(np.float64)**2)))
+        if input_rms>=.003 and output_rms<.0001:
+            raise ValueError("Neural LIVE preflight produced effectively silent active audio")
         if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
         if i:times.append(elapsed)
     # Reserve 20% for OS scheduling, resampling, callbacks and variation.
