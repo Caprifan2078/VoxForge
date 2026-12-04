@@ -1,7 +1,7 @@
 name: Neural voice conversion lab
 on:
   push:
-    branches: ['lab/**', qa/conditioning-memory-peak-20261205]
+    branches: ['lab/**', qa/conditioning-memory-peak-20261205, qa/live-active-window-20261205]
     paths:
       - 'neural-voice/**'
       - '.github/workflows/neural-voice.yml'
