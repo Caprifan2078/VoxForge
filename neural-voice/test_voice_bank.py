@@ -1,6 +1,6 @@
 import tempfile,unittest,wave
 from pathlib import Path
-from voice_bank import add,load,select,remove,save,add_many,find
+from voice_bank import add,load,select,remove,save,add_many,find,update_profile,relink
 class VoiceBankTests(unittest.TestCase):
     def test_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
@@ -49,4 +49,29 @@ class VoiceBankTests(unittest.TestCase):
             self.assertFalse(result["added"]);self.assertEqual(before,bank.read_bytes())
             with self.assertRaises(ValueError):add_many(bank,[a]*13)
             self.assertEqual(before,bank.read_bytes())
+    def test_edit_and_relink_preserve_identity(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);bank=root/"bank.json";a=root/"a.wav";b=root/"b.wav"
+            for p,pcm in ((a,b"\x01\x00"),(b,b"\x02\x00")):
+                with wave.open(str(p),"wb") as w:
+                    w.setnchannels(1);w.setsampwidth(2);w.setframerate(8000);w.writeframes(pcm*8000)
+            original=add(bank,"Первый",a,65)
+            add(bank,"Второй",b,80)
+            before=bank.read_bytes()
+            with self.assertRaises(ValueError):update_profile(bank,"Первый","второй",90)
+            with self.assertRaises(ValueError):update_profile(bank,"Первый","Первый",101)
+            self.assertEqual(bank.read_bytes(),before)
+            renamed=update_profile(bank,"Первый","Новый голос",90)
+            self.assertEqual(renamed["sha256"],original["sha256"])
+            self.assertEqual(select(renamed),(a.resolve(),90))
+            moved=root/"перемещённый.wav";a.rename(moved)
+            with self.assertRaises(ValueError):select(renamed)
+            before=bank.read_bytes()
+            with self.assertRaises(ValueError):relink(bank,"Новый голос",b)
+            self.assertEqual(bank.read_bytes(),before)
+            repaired=relink(bank,"Новый голос",moved)
+            self.assertEqual(select(repaired),(moved.resolve(),90))
+            self.assertEqual(repaired["sha256"],original["sha256"])
+            self.assertEqual(len(load(bank)),2)
+            self.assertTrue(moved.exists() and b.exists())
 if __name__=="__main__":unittest.main()
