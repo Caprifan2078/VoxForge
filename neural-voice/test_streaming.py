@@ -140,6 +140,20 @@ class StreamingTests(unittest.TestCase):
         self.assertTrue(probe_profile(convert,ref,FAST,clock=lambda:next(values))["eligible"])
         self.assertEqual(calls,[0,1,2,3])
         with self.assertRaises(ValueError):probe_profile(convert,np.zeros(FAST.window,dtype=np.float32),FAST)
+    def test_preflight_speech_at_reference_edges(self):
+        for config in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            for edge in ("left","right"):
+                with self.subTest(profile=config,edge=edge):
+                    ref=np.zeros(config.window,dtype=np.float32)
+                    if edge=="left":ref[:max(1,config.context or config.hop//10)]=.2
+                    else:ref[-config.overlap:]=.2
+                    with self.assertRaisesRegex(ValueError,"silent active audio"):
+                        probe_profile(lambda x,i:np.zeros_like(x),ref,config)
+                    def identity(x,i):
+                        self.assertGreaterEqual(float(np.sqrt(np.mean(x[config.context:config.context+config.hop]**2))),.003)
+                        return x
+                    values=iter([v for i in range(4) for v in (float(i),float(i)+.05)])
+                    self.assertTrue(probe_profile(identity,ref,config,clock=lambda:next(values))["eligible"])
     def test_past_context_silence(self):
         def forbidden(x,i):
             self.fail("Silent hop should not call model")
