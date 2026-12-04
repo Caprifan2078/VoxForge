@@ -1,0 +1,53 @@
+name: VoxForge actual studio visual QA
+on:
+  push:
+    branches: [lab/speech-quality-studio-20261204]
+    paths:
+      - '.github/workflows/studio-visual.yml'
+      - 'neural-voice/visual_studio_qa.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  visual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download exact previous successful public QA assets
+        uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-OpenVoice-Models
+          path: model-cache
+          run-id: 47347416666
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-OpenVoice-Audio-QA
+          path: neural-results
+          run-id: 47347416666
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Neural-Voice-Gallery
+          path: neural-voice/voice-gallery
+          run-id: 47347416666
+          github-token: ${{ github.token }}
+      - run: sudo apt-get update -q && sudo apt-get install -y xvfb xauth python3-tk libportaudio2 fonts-dejavu-core
+      - run: python -m pip install --disable-pip-version-check -r neural-voice/requirements.txt Pillow==11.3.0
+      - name: Run actual GUI and capture both views at minimum size
+        run: xvfb-run -a -s '-screen 0 1024x768x24' python neural-voice/visual_studio_qa.py --models model-cache --source neural-results/source.wav --reference neural-results/reference.wav --output neural-results/visual-converted.wav --report neural-results/visual-gui.json --screenshots screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VoxForge-Studio-Visual
+          path: |
+            screenshots/
+            neural-results/visual-gui.json
+          if-no-files-found: warn
