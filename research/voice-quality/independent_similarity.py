@@ -18,7 +18,8 @@ import sherpa_onnx
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"neural-voice"))
 from voice_converter import VoiceConverter,RATE,spectrogram
 from streaming import FAST,RAPID,StreamConfig
-from phase_join import join, self_test
+from phase_join import join
+from quiet_conditioning import condition,self_test
 
 def decode(payload):
     if not isinstance(payload,bytes) or not 0<len(payload)<=4_000_000:
@@ -84,55 +85,51 @@ def main():
             count=RATE*24//10//c.hop
             padded=np.pad(x[:count*c.hop+c.overlap],(c.context,0))
             assert len(padded)>=count*c.hop+c.overlap+c.context
-            windows=[];silent_windows=0
-            for k in range(count):
-                v=padded[k*c.hop:k*c.hop+c.window]
-                # Mirror the production Stitcher silence guard exactly. Never
-                # suppress a converter failure on an active input window.
-                silent=float(np.sqrt(np.mean(v[c.context:]*v[c.context:])))<.003
-                silent_windows+=int(silent)
-                try:
-                    z=np.zeros(c.window,dtype=np.float32) if silent else vc.convert(v,ref,seed=42+k,strength=1.)[0]
-                except ValueError as exc:
-                    if str(exc)!="Silent converted voice":raise
-                    failures.append({"pair":i,"profile":label,"window":k,"active_rms":float(np.sqrt(np.mean(v[c.context:]**2))),"full_rms":float(np.sqrt(np.mean(v*v))),"reason":str(exc)})
-                    break
-                windows.append(z[c.context:].copy())
-            if len(windows)!=count:continue
-            for method in ("fixed","aligned"):
-                start=time.perf_counter()
-                wet,stats=join(windows,c.hop,c.overlap,RATE,method)
-                elapsed=time.perf_counter()-start
+            for method in ("baseline","conditioned"):
+                windows=[];times=[];gains=[];failed=False
+                for k in range(count):
+                    v=padded[k*c.hop:k*c.hop+c.window]
+                    rms=float(np.sqrt(np.mean(v[c.context:]**2)))
+                    if rms<.003:z=np.zeros(c.window,dtype=np.float32);gain=1.
+                    else:
+                        u,gain=condition(v,c.context) if method=="conditioned" else (v,1.)
+                        start=time.perf_counter()
+                        try:z=vc.convert(u,ref,seed=42+k,strength=1.)[0]
+                        except ValueError as exc:
+                            if str(exc)!="Silent converted voice":raise
+                            failures.append({"pair":i,"profile":label,"method":method,"window":k,"active_rms":rms,"gain":gain})
+                            failed=True;continue
+                        times.append(time.perf_counter()-start)
+                    gains.append(gain)
+                    windows.append(z[c.context:].copy())
+                if failed:continue
+                wet,stats=join(windows,c.hop,c.overlap,RATE,"fixed")
                 assert wet.shape==(count*c.hop,) and np.isfinite(wet).all() and np.max(np.abs(wet))<=.981
                 e=embed(wet)
                 rows.append({"pair":i,"profile":label,"method":method,"target_cosine":float(e@anchors[j]),
-                    "source_cosine":float(e@anchors[i]),"join_ms":elapsed*1000,"silent_input_windows":silent_windows,"output_rms":float(np.sqrt(np.mean(wet*wet))),**stats})
+                    "source_cosine":float(e@anchors[i]),"p95_compute_ms":float(np.percentile(times,95))*1000,
+                    "max_compute_ms":max(times)*1000,"gain_max":max(gains),"boosted_windows":sum(g>1 for g in gains),
+                    "output_rms":float(np.sqrt(np.mean(wet*wet))),**stats})
     summary=[]
     for name in ("fast","rapid","short600"):
-        a=[r for r in rows if r["profile"]==name and r["method"]=="fixed"]
-        b=[r for r in rows if r["profile"]==name and r["method"]=="aligned"]
-        assert [r["pair"] for r in a]==[r["pair"] for r in b]
-        if not a:
-            summary.append({"profile":name,"valid_pairs":0,"expected_pairs":4});continue
-        summary.append({"profile":name,"valid_pairs":len(a),"expected_pairs":4,
-          "fixed_target_mean":float(np.mean([r["target_cosine"] for r in a])),
-          "aligned_target_mean":float(np.mean([r["target_cosine"] for r in b])),
-          "paired_cosine_delta":float(np.mean([y["target_cosine"]-x["target_cosine"] for x,y in zip(a,b)])),
-          "fixed_overlap_rms_ratio":float(np.mean([r["overlap_rms_ratio"] for r in a])),
-          "aligned_overlap_rms_ratio":float(np.mean([r["overlap_rms_ratio"] for r in b])),
-          "fixed_max_boundary_jump":max(r["max_boundary_jump"] for r in a),
-          "aligned_max_boundary_jump":max(r["max_boundary_jump"] for r in b),
-          "aligned_seams":sum(r["aligned_seams"] for r in b),
-          "aligned_join_ms":float(np.mean([r["join_ms"] for r in b]))})
+        a={r["pair"]:r for r in rows if r["profile"]==name and r["method"]=="baseline"}
+        b={r["pair"]:r for r in rows if r["profile"]==name and r["method"]=="conditioned"}
+        paired=sorted(a.keys()&b.keys())
+        summary.append({"profile":name,"baseline_valid":len(a),"conditioned_valid":len(b),"expected":4,
+          "recovered_pairs":len(b.keys()-a.keys()),"regressed_pairs":len(a.keys()-b.keys()),
+          "paired_cosine_delta":float(np.mean([b[k]["target_cosine"]-a[k]["target_cosine"] for k in paired])) if paired else None,
+          "paired_rms_ratio":float(np.mean([b[k]["output_rms"]/max(a[k]["output_rms"],1e-9) for k in paired])) if paired else None,
+          "baseline_worst_compute_ms":max((r["max_compute_ms"] for r in a.values()),default=None),
+          "conditioned_worst_compute_ms":max((r["max_compute_ms"] for r in b.values()),default=None)})
     report={"dataset":"openslr/librispeech_asr clean/test first shard, CC BY 4.0",
       "dataset_revision":"fed4943ea9bdc207dc01b65e0928dd100e18a2a1",
       "verifier":"WeSpeaker ResNet34 via sherpa-onnx (independent of OpenVoice)",
       "speakers":4,"pairs":4,"comparisons":len(rows),
       "baseline_same_mean":float(np.mean(same)),"baseline_different_mean":float(np.mean(different)),
       "baseline_same_top1":baseline_wins,"baseline_reliable":baseline_wins>=3,
-      "summary":summary,"rows":rows,"active_model_failures":failures,"quality_gate_pass":not failures,
-      "limitations":"Same rendered ONNX blocks for both joins, four additional previously used English public speakers, fixed 2.4 second intervals. Overlap RMS ratio is not perceptual naturalness. No actual hardware latency, Russian speech or listening test. No recordings or embeddings exported."}
+      "summary":summary,"rows":rows,"active_model_failures":failures,"quality_gate_pass":not any(f["method"]=="conditioned" for f in failures),
+      "limitations":"Research only: bounded source gain before inference; four previously used public English speech pairs. Same reference, seed and fixed overlap. Failure recovery is not evidence of intelligibility or perceptual quality. No recordings or embeddings exported."}
     Path(args.report).write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     print("INDEPENDENT HUMAN QA",json.dumps({k:v for k,v in report.items() if k!="rows"}))
-    if failures:raise RuntimeError("Active model output failures: "+str(len(failures)))
+    if any(f["method"]=="conditioned" for f in failures):raise RuntimeError("Conditioned model still loses active windows")
 if __name__=="__main__":main()
