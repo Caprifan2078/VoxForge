@@ -180,21 +180,24 @@ def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_c
     x=np.asarray(reference,dtype=np.float32)
     if x.ndim!=1 or not len(x) or not np.isfinite(x).all():
         raise ValueError("Invalid reference for LIVE preflight")
-    if len(x)<config.window:
-        x=np.tile(x,int(np.ceil(config.window/len(x))))
-    # Find the loudest complete context window, even after leading silence.
-    # Cumulative energy avoids repeated scanning; bound input like the WAV loader.
+    # Include real speech near either edge without repeating the recording.
+    # Select by energy in the emitted hop, not the discarded context.
     if len(x)>RATE*20+1:raise ValueError("Reference too long")
+    x=np.pad(x,(config.context,config.overlap))
+    if len(x)<config.window:x=np.pad(x,(0,config.window-len(x)))
     energy=np.concatenate(([0.],np.cumsum(x.astype(np.float64)**2)))
-    start_index=int(np.argmax(energy[config.window:]-energy[:-config.window]))
+    full=energy[config.window:]-energy[:-config.window]
+    active=energy[config.context+config.hop:config.context+config.hop+len(full)]-energy[config.context:config.context+len(full)]
+    peak=float(np.max(active))
+    if peak<config.hop*.003**2:raise ValueError("Reference is too quiet; choose a clear voice sample")
+    start_index=int(np.argmax(np.where(active>=peak-max(1e-12,peak*1e-10),full,-1.)))
     sample=x[start_index:start_index+config.window].copy()
-    if float(np.sqrt(np.mean(sample*sample)))<.003:
-        raise ValueError("Reference is too quiet; choose a clear voice sample")
     # A finite, correctly sized buffer can still contain no usable audio.
     # Check only the interval actually emitted by the stitcher, and only if
     # its input has energy. Quiet/paused input is not a failed conversion.
     active=sample[config.context:config.context+config.hop]
     input_rms=float(np.sqrt(np.mean(active.astype(np.float64)**2)))
+    if input_rms<.003:raise ValueError("Reference is too quiet; choose a clear voice sample")
     times=[]
     for i in range(rounds+1):
         if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
@@ -203,7 +206,7 @@ def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_c
             raise ValueError("Invalid preflight output")
         emitted=z[config.context:config.context+config.hop]
         output_rms=float(np.sqrt(np.mean(emitted.astype(np.float64)**2)))
-        if input_rms>=.003 and output_rms<.0001:
+        if output_rms<.0001:
             raise ValueError("Neural LIVE preflight produced effectively silent active audio")
         if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
         if i:times.append(elapsed)
