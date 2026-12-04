@@ -117,6 +117,20 @@ class StreamingTests(unittest.TestCase):
             probe_profile(convert,ref,FAST,cancel=lambda:len(calls)>=4)
         self.assertEqual(len(calls),4)
 
+    def test_preflight_rejects_silent_active_interval(self):
+        for config in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            ref=np.full(config.window,.1,dtype=np.float32)
+            with self.assertRaisesRegex(ValueError,"silent active audio"):
+                probe_profile(lambda x,i:np.zeros_like(x),ref,config)
+            def context_only(x,i):
+                z=x.copy()
+                z[config.context:config.context+config.hop]=0
+                return z
+            with self.assertRaisesRegex(ValueError,"silent active audio"):
+                probe_profile(context_only,ref,config)
+            values=iter([v for i in range(4) for v in (float(i),float(i)+.05)])
+            self.assertTrue(probe_profile(lambda x,i:x*.1,ref,config,clock=lambda:next(values))["eligible"])
+
     def test_preflight_leading_silence(self):
         ref=np.concatenate((np.zeros(2*RATE,dtype=np.float32),np.full(FAST.window,.2,dtype=np.float32),np.zeros(RATE,dtype=np.float32)))
         calls=[]

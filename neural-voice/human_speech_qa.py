@@ -1,0 +1,115 @@
+"""Paired independent Russian intelligibility QA on human speech.
+FLEURS ru_ru/test, CC BY 4.0, pinned source bytes reused from cross-project QA.
+Public source clips, synthetic target voices only; no personal audio or model training.
+"""
+import argparse,hashlib,json,pathlib,subprocess,tempfile,urllib.parse,urllib.request
+import numpy as np
+import pyarrow.parquet as pq
+from vosk import Model,SetLogLevel
+from quality_eval import norm,edit,recognize,acoustic
+from voice_converter import VoiceConverter,read_wav,RATE
+
+REVISION = "8d6448449ef85cacf10301f85c215be519e08061"
+URL = f"https://huggingface.co/datasets/google/fleurs/resolve/{REVISION}/ru_ru/test-00000-of-00001.parquet"
+LIMIT = 600_000_000
+# Exact bytes observed in QA186 and independently pinned/decoded in Remix Player run 47185257237.
+# This is an observed reproducibility pin, not a verified publisher LFS digest.
+EXPECTED_SIZE = 564710562
+EXPECTED_SHA256 = "1e5bbee150c05a219c6c318e95d765886d34b4d179e8ab06dbecdb2791ac9a5d"
+
+def allowed(value):
+    u = urllib.parse.urlparse(value)
+    return u.scheme == "https" and (u.hostname in ("huggingface.co", "hf.co") or (u.hostname or "").endswith((".huggingface.co", ".hf.co")))
+
+def download(destination):
+    digest = hashlib.sha256()
+    count = 0
+    with urllib.request.urlopen(urllib.request.Request(URL, headers={"User-Agent": "VoxForge-HumanQA/1"}), timeout=90) as response:
+        if not allowed(response.geturl()):
+            raise ValueError("Unexpected redirect host")
+        with destination.open("wb") as out:
+            while True:
+                block = response.read(1024 * 1024)
+                if not block:
+                    break
+                count += len(block)
+                if count > LIMIT:
+                    raise ValueError("Parquet exceeds size bound")
+                digest.update(block)
+                out.write(block)
+    if count != EXPECTED_SIZE:
+        raise ValueError(f"Unexpected Parquet size: {count}")
+    actual = digest.hexdigest()
+    if actual != EXPECTED_SHA256:
+        raise ValueError(f"Parquet checksum mismatch: {actual}")
+    return actual
+
+def select_rows(source):
+    seen = set()
+    index = 0
+    for batch in pq.ParquetFile(source).iter_batches(batch_size=8, columns=["id", "audio", "transcription", "gender"]):
+        for row in batch.to_pylist():
+            current = index
+            index += 1
+            text = row["transcription"].strip()
+            raw = row["audio"]["bytes"]
+            if row["id"] in seen or not 5 <= len(text.split()) <= 35 or not raw or len(raw)>8_000_000:
+                continue
+            seen.add(row["id"])
+            yield current, row, text, raw
+
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--models",required=True);p.add_argument("--gallery",required=True)
+    p.add_argument("--asr",required=True);p.add_argument("--report",required=True)
+    a=p.parse_args()
+    SetLogLevel(-1);asr=Model(a.asr);converter=VoiceConverter(pathlib.Path(a.models))
+    references={key:read_wav(pathlib.Path(a.gallery)/(key+"-reference.wav")) for key in ("warm","soft_f")}
+    rows=[]
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp=pathlib.Path(tmp);parquet=tmp/"test.parquet";source_hash=download(parquet)
+        for index,row,expected,raw in select_rows(parquet):
+            truth=norm(expected)
+            if len(truth)<5:continue
+            source=tmp/"source.audio";source.write_bytes(raw);wav=tmp/"source.wav"
+            subprocess.run(["ffmpeg","-v","error","-y","-i",str(source),"-ac","1","-ar",str(RATE),"-c:a","pcm_s16le",str(wav)],check=True)
+            try:x=read_wav(wav)
+            except ValueError:continue
+            if not 3*RATE<=len(x)<=15*RATE:continue
+            original=recognize(asr,x,RATE)
+            baseline_errors=edit(truth,norm(original))
+            base=baseline_errors/len(truth)
+            record={"row":index,"id":row["id"],"expected":expected,"source_sha256":hashlib.sha256(raw).hexdigest(),
+                    "baseline_transcript":original,"baseline_word_errors":baseline_errors,"reference_words":len(truth),
+                    "baseline_wer":base,"baseline_reliable":base<=.25,"conditions":[]}
+            for key,ref in references.items():
+                for strength in (.65,.8,1.):
+                    wet,stats=converter.convert(x,ref,seed=0,strength=strength)
+                    assert wet.shape==x.shape and np.isfinite(wet).all()
+                    m=acoustic(wet,RATE);assert m["clipped_samples"]==0 and m["voiced_fraction"]>.05
+                    words=recognize(asr,wet,RATE);errors=edit(truth,norm(words))
+                    record["conditions"].append({"target":key,"strength":strength,"transcript":words,
+                        "word_errors":errors,"wer":errors/len(truth),"delta_wer":(errors-baseline_errors)/len(truth),
+                        "seconds":m["seconds"],"rms_dbfs":m["rms_dbfs"],"peak":m["peak"],
+                        "rtf":stats["inference_seconds"]/stats["seconds"]})
+            rows.append(record);print("HUMAN QA",json.dumps(record,ensure_ascii=False),flush=True)
+            if len(rows)==4:break
+    reliable=[r for r in rows if r["baseline_reliable"]]
+    aggregates=[]
+    for target in references:
+        for strength in (.65,.8,1.):
+            n=sum(r["reference_words"] for r in reliable)
+            before=sum(r["baseline_word_errors"] for r in reliable)
+            after=sum(c["word_errors"] for r in reliable for c in r["conditions"] if c["target"]==target and c["strength"]==strength)
+            aggregates.append({"target":target,"strength":strength,"eligible_clips":len(reliable),"reference_words":n,
+                "baseline_wer":before/n if n else None,"converted_wer":after/n if n else None,
+                "delta_wer":(after-before)/n if n else None})
+    report={"dataset":"google/fleurs","license":"CC BY 4.0","split":"ru_ru/test","source":URL,"revision":REVISION,
+            "parquet_sha256":source_hash,"rows":rows,"aggregate":aggregates,
+            "note":"Vosk proxy only; baseline eligibility fixed before conversion; not MOS or live latency; four clips are exploratory."}
+    out=pathlib.Path(a.report);out.parent.mkdir(parents=True,exist_ok=True)
+    out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+    print("HUMAN AGGREGATE",json.dumps(aggregates,ensure_ascii=False))
+    if len(rows)!=4 or len(reliable)<2:raise SystemExit("Insufficient reliable human-speech baseline; no quality conclusion")
+if __name__=="__main__":main()
