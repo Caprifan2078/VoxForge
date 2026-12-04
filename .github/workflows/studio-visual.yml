@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/studio-visual.yml'
       - 'neural-voice/visual_studio_qa.py'
+      - 'neural-voice/studio.py'
   workflow_dispatch:
 permissions:
   contents: read
