@@ -150,5 +150,6 @@ def main():
     out=pathlib.Path(a.report);out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     print("HUMAN AGGREGATE",json.dumps(aggregates,ensure_ascii=False))
+    print("HUMAN MIX AGGREGATE",json.dumps(mix_aggregates,ensure_ascii=False))
     if len(rows)!=8 or len(reliable)<4:raise SystemExit("Insufficient reliable human-speech baseline; no quality conclusion")
 if __name__=="__main__":main()
