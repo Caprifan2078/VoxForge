@@ -23,6 +23,21 @@ class AudioTests(unittest.TestCase):
                     s=spectrogram(x)
                     self.assertEqual(s.shape,(len(x)//256,513))
                     self.assertTrue(np.isfinite(s).all())
+    def test_pcm16_decode_exact(self):
+        rng=np.random.default_rng(42)
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"pcm.wav"
+            for channels in (1,2):
+                for n in (RATE,RATE+1,2*RATE,20*RATE):
+                    data=rng.integers(-32768,32768,(n,channels),dtype=np.int16).astype("<i2")
+                    data[0]=-32768;data[-1]=32767
+                    with wave.open(str(p),"wb") as w:
+                        w.setparams((channels,2,RATE,0,"NONE",""))
+                        w.writeframes(data.tobytes())
+                    expected=data.astype(np.float32).mean(axis=1)/32768
+                    actual=read_wav(p)
+                    self.assertEqual(actual.dtype,np.float32)
+                    np.testing.assert_array_equal(actual,expected)
     def test_spectrogram_float32_equivalence(self):
         rng=np.random.default_rng(42)
         for seconds in (1,2,20):
