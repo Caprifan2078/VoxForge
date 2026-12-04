@@ -8,7 +8,8 @@ def active_rms(x,rate=22050):
     frame=max(1,rate//50)
     # Include the partial last frame without diluting it with zero padding.
     n=len(x)//frame
-    rms=np.sqrt(np.mean(x[:n*frame].reshape(n,frame).astype(np.float64)**2,axis=1)) if n else np.empty(0)
+    frames=x[:n*frame].reshape(n,frame)
+    rms=np.sqrt(np.einsum("ij,ij->i",frames,frames,dtype=np.float64)/frame) if n else np.empty(0)
     if len(x)%frame:rms=np.append(rms,np.sqrt(np.mean(x[n*frame:].astype(np.float64)**2)))
     peak=float(np.max(rms))
     if peak<.003:return 0.
@@ -28,7 +29,7 @@ def match_active(source,wet,rate=22050,max_db=12.):
     source=np.asarray(source,dtype=np.float32);wet=np.asarray(wet,dtype=np.float32)
     if wet.shape!=source.shape or not 0<=max_db<=12:raise ValueError("Invalid level matching")
     a,b=active_rms(source,rate),active_rms(wet,rate)
-    if not a or not b:return wet.copy(),0.
     bound=10**(max_db/20)
-    gain=min(float(np.clip(a/b,1/bound,bound)),.98/max(float(np.max(np.abs(wet))),1e-9))
+    desired=float(np.clip(a/b,1/bound,bound)) if a and b else 1.
+    gain=min(desired,.98/max(float(np.max(np.abs(wet))),1e-9))
     return (wet*gain).astype(np.float32),float(20*np.log10(gain))
