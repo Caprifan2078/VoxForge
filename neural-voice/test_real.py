@@ -107,3 +107,28 @@ with tempfile.TemporaryDirectory() as td:
     else:raise AssertionError("Cancelled audition ran")
     assert not list(Path(td).iterdir())
 print("AUDITION REAL MODEL PASS")
+
+# Long offline render must preserve the exact sample count, never replace originals.
+from long_render import run_extended,render_long
+with tempfile.TemporaryDirectory() as td:
+    root=Path(td);long_source=root/"source-long.wav";long_out=root/"result.wav"
+    long_x=np.resize(x,RATE*25+123).astype(np.float32)
+    write_wav(long_source,long_x,max_seconds=120)
+    original=long_source.read_bytes();steps=[]
+    v.reference_mode="whole"
+    stats=run_extended(long_source,ref,long_out,models,model=v,strength=.8,progress=lambda n,total:steps.append((n,total)))
+    z=read_wav(long_out,max_seconds=120)
+    assert z.shape==long_x.shape and np.isfinite(z).all()
+    assert stats["long_render"] and stats["blocks"]==4 and steps==[(1,4),(2,4),(3,4),(4,4)]
+    assert np.sqrt(np.mean((z-long_x)**2))>.001 and long_source.read_bytes()==original
+    prior=long_out.read_bytes()
+    try:run_extended(long_source,ref,long_out,models,model=v,cancel=lambda:True)
+    except InterruptedError:pass
+    else:raise AssertionError("Cancelled long render ran")
+    assert long_out.read_bytes()==prior
+    try:read_wav(long_source)
+    except ValueError:pass
+    else:raise AssertionError("Long reference accepted by normal loader")
+    copy,meta=render_long(long_x,y,v,0.,False)
+    assert np.array_equal(copy,long_x) and meta["model_calls"]==0
+print("LONG RENDER REAL MODEL PASS")

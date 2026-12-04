@@ -10,6 +10,7 @@ import sys
 import subprocess
 import tempfile
 from clone_audition import audition
+from long_render import run_extended
 from voice_converter import run, VoiceConverter, read_wav
 from install_models import install
 from voice_gallery import available, gallery_root, VOICES
@@ -104,7 +105,7 @@ def main(qa=None):
     calibrate_btn=ttk.Button(cpu_row,text="Подобрать CPU",command=lambda:calibrate_cpu());calibrate_btn.pack(side="left");widgets.append(calibrate_btn)
     def selected_threads():
         return default_threads if cpu_choice.current()==0 else int(cpu_choice.get())
-    field("source","Исходная речь (PCM16 WAV, 1–20 с)","open")
+    field("source","Исходная речь (WAV, до 120 с / 32 МиБ; сравнение до 20 с)","open")
     rec_source=ttk.Button(frame,text="● Записать свой голос",command=lambda:record_now("source"));rec_source.pack(anchor="w");widgets.append(rec_source)
     field("reference","Образец собственного голоса или голоса с разрешением владельца","open")
     rec_ref=ttk.Button(frame,text="● Записать эталон",command=lambda:record_now("reference"));rec_ref.pack(anchor="w");widgets.append(rec_ref)
@@ -356,7 +357,7 @@ def main(qa=None):
             try:
                 path=Path(args["models"]).resolve()
                 model=get_model(path,threads,pooled)
-                stats=run(args["source"],args["reference"],args["output"],path,model=model,cancel=cancelled.is_set,strength=amount,match_volume=level_match,trim_reference=trim)
+                stats=run_extended(args["source"],args["reference"],args["output"],path,model=model,cancel=cancelled.is_set,strength=amount,match_volume=level_match,trim_reference=trim,progress=lambda n,total:publish_progress({"phase":"render","done":n,"total":total}))
                 results.put((True,(stats,args["output"])))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
@@ -616,6 +617,7 @@ def main(qa=None):
             if busy and live_progress and not cancelled.is_set():
                 p=live_progress
                 if p['phase']=='calibration':status.set(f"Калибровка CPU: {p['threads']} потока, микрофон выключен")
+                elif p['phase']=='render':status.set(f"Преобразование записи: блок {p['done']}/{p['total']}")
                 elif p['phase']=='preflight':status.set('LIVE: подготовка модели / проверка процессора')
                 elif not p.get('hops'):status.set(f"LIVE: профиль {p.get('profile_ms','?')} мс, накопление первых аудиоблоков")
                 else:
@@ -647,6 +649,7 @@ def main(qa=None):
             elif ok:
                 stats,path=data;last_output=Path(path).resolve()
                 msg=f"Готово: {stats['seconds']:.2f} с аудио; вычисления {stats['inference_seconds']:.2f} с; CPU {stats['cpu_threads']} пот."
+                if stats.get("long_render"):msg+=f"; длинная запись, {stats['blocks']} блоков"
                 if "reference_trim" in stats:msg+=f"; убрано тишины {stats['reference_trim']['removed_seconds']:.2f} с"
                 status.set(msg)
             else:status.set("Ошибка: "+str(data))
