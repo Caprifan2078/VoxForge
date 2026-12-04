@@ -19,7 +19,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"neural-voice"))
 from voice_converter import VoiceConverter,RATE,spectrogram
 from streaming import FAST,RAPID,StreamConfig
 from phase_join import join
-from quiet_conditioning import condition,self_test
+from quiet_conditioning import self_test
 
 def decode(payload):
     if not isinstance(payload,bytes) or not 0<len(payload)<=4_000_000:
@@ -85,51 +85,53 @@ def main():
             count=RATE*24//10//c.hop
             padded=np.pad(x[:count*c.hop+c.overlap],(c.context,0))
             assert len(padded)>=count*c.hop+c.overlap+c.context
-            for method in ("baseline","conditioned"):
-                windows=[];times=[];gains=[];failed=False
+            for method in ("baseline","past_1400","past_2000"):
+                windows=[];times=[];failed=False
+                # Preserve hop, overlap and source time. Only past context grows.
+                # Zero pad unavailable history; no future samples are introduced.
+                context=c.context if method=="baseline" else max(c.context,round(RATE*(1.4 if method=="past_1400" else 2.0))-c.hop-c.overlap)
+                history=np.pad(x[:count*c.hop+c.overlap],(context,0))
                 for k in range(count):
-                    v=padded[k*c.hop:k*c.hop+c.window]
-                    rms=float(np.sqrt(np.mean(v[c.context:]**2)))
-                    if rms<.003:z=np.zeros(c.window,dtype=np.float32);gain=1.
+                    v=history[k*c.hop:k*c.hop+context+c.hop+c.overlap]
+                    active=v[context:]
+                    rms=float(np.sqrt(np.mean(active*active)))
+                    if rms<.003:z=np.zeros_like(v)
                     else:
-                        u,gain=condition(v,c.context) if method=="conditioned" else (v,1.)
                         start=time.perf_counter()
-                        try:z=vc.convert(u,ref,seed=42+k,strength=1.)[0]
+                        try:z=vc.convert(v,ref,seed=42+k,strength=1.)[0]
                         except ValueError as exc:
                             if str(exc)!="Silent converted voice":raise
-                            failures.append({"pair":i,"profile":label,"method":method,"window":k,"active_rms":rms,"gain":gain})
+                            failures.append({"pair":i,"profile":label,"method":method,"window":k,"active_rms":rms})
                             failed=True;continue
                         times.append(time.perf_counter()-start)
-                    gains.append(gain)
-                    windows.append(z[c.context:].copy())
+                    windows.append(z[context:].copy())
                 if failed:continue
                 wet,stats=join(windows,c.hop,c.overlap,RATE,"fixed")
                 assert wet.shape==(count*c.hop,) and np.isfinite(wet).all() and np.max(np.abs(wet))<=.981
                 e=embed(wet)
                 rows.append({"pair":i,"profile":label,"method":method,"target_cosine":float(e@anchors[j]),
                     "source_cosine":float(e@anchors[i]),"p95_compute_ms":float(np.percentile(times,95))*1000,
-                    "max_compute_ms":max(times)*1000,"gain_max":max(gains),"boosted_windows":sum(g>1 for g in gains),
+                    "max_compute_ms":max(times)*1000,"context_ms":context/RATE*1000,
                     "output_rms":float(np.sqrt(np.mean(wet*wet))),**stats})
     summary=[]
     for name in ("fast","rapid","short600"):
         a={r["pair"]:r for r in rows if r["profile"]==name and r["method"]=="baseline"}
-        b={r["pair"]:r for r in rows if r["profile"]==name and r["method"]=="conditioned"}
-        paired=sorted(a.keys()&b.keys())
-        summary.append({"profile":name,"baseline_valid":len(a),"conditioned_valid":len(b),"expected":4,
-          "recovered_pairs":len(b.keys()-a.keys()),"regressed_pairs":len(a.keys()-b.keys()),
-          "paired_cosine_delta":float(np.mean([b[k]["target_cosine"]-a[k]["target_cosine"] for k in paired])) if paired else None,
-          "paired_rms_ratio":float(np.mean([b[k]["output_rms"]/max(a[k]["output_rms"],1e-9) for k in paired])) if paired else None,
-          "baseline_worst_compute_ms":max((r["max_compute_ms"] for r in a.values()),default=None),
-          "conditioned_worst_compute_ms":max((r["max_compute_ms"] for r in b.values()),default=None)})
+        for method in ("past_1400","past_2000"):
+            b={r["pair"]:r for r in rows if r["profile"]==name and r["method"]==method}
+            paired=sorted(a.keys()&b.keys())
+            summary.append({"profile":name,"method":method,"baseline_valid":len(a),"candidate_valid":len(b),"expected":4,
+              "recovered_pairs":len(b.keys()-a.keys()),"regressed_pairs":len(a.keys()-b.keys()),
+              "paired_cosine_delta":float(np.mean([b[k]["target_cosine"]-a[k]["target_cosine"] for k in paired])) if paired else None,
+              "candidate_worst_compute_ms":max((r["max_compute_ms"] for r in b.values()),default=None)})
     report={"dataset":"openslr/librispeech_asr clean/test first shard, CC BY 4.0",
       "dataset_revision":"fed4943ea9bdc207dc01b65e0928dd100e18a2a1",
       "verifier":"WeSpeaker ResNet34 via sherpa-onnx (independent of OpenVoice)",
       "speakers":4,"pairs":4,"comparisons":len(rows),
       "baseline_same_mean":float(np.mean(same)),"baseline_different_mean":float(np.mean(different)),
       "baseline_same_top1":baseline_wins,"baseline_reliable":baseline_wins>=3,
-      "summary":summary,"rows":rows,"active_model_failures":failures,"quality_gate_pass":not any(f["method"]=="conditioned" for f in failures),
-      "limitations":"Research only: bounded source gain before inference; four previously used public English speech pairs. Same reference, seed and fixed overlap. Failure recovery is not evidence of intelligibility or perceptual quality. No recordings or embeddings exported."}
+      "summary":summary,"rows":rows,"active_model_failures":failures,"quality_gate_pass":any(all(r["candidate_valid"]==4 for r in summary if r["method"]==m) for m in ("past_1400","past_2000")),
+      "limitations":"Research only: compare longer past-only model context with same hop, overlap, targets and seeds on the four previously used public English speech pairs. Timing is offline compute, not physical latency. No intelligibility or perceptual validation. No recordings or embeddings exported."}
     Path(args.report).write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     print("INDEPENDENT HUMAN QA",json.dumps({k:v for k,v in report.items() if k!="rows"}))
-    if any(f["method"]=="conditioned" for f in failures):raise RuntimeError("Conditioned model still loses active windows")
+    if not report["quality_gate_pass"]:raise RuntimeError("No extended context candidate completed all pairs")
 if __name__=="__main__":main()
