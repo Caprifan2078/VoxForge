@@ -79,7 +79,7 @@ def main(qa=None):
     header=ttk.Frame(frame);header.pack(fill="x")
     ttk.Label(header,text="VoxForge  /  Голоса",font=("Segoe UI",22,"bold")).pack(side="left")
     ttk.Button(header,text="← Быстрые эффекты",command=lambda:open_live()).pack(side="right")
-    ttk.Label(frame,text="Выберите голос, настройте выход, включите микрофон.").pack(anchor="w")
+    ttk.Label(frame,text="Локальная студия голоса  ·  OpenVoice V2",foreground="#9fb4cb").pack(anchor="w")
     quick=ttk.LabelFrame(frame,text="01  •  Говорить в LIVE",padding=10);quick.pack(fill="x",pady=(10,8))
     ttk.Label(frame,text="02  •  Записи и расширенные настройки",font=("Segoe UI",12,"bold")).pack(anchor="w",pady=(8,0))
     vals={};widgets=[]
@@ -254,6 +254,7 @@ def main(qa=None):
     else:ttk.Label(gallery,text="Галерея не установлена. Можно выбрать собственный WAV.").pack(anchor="w")
     field("output","Новый WAV-файл","save")
     strength=tk.DoubleVar(value=65)
+    clarity_mode=tk.BooleanVar(value=False)
     strength_label=tk.StringVar(value="Сила изменения тембра: 65%")
     ttk.Label(frame,textvariable=strength_label).pack(anchor="w",pady=(8,0))
     scale=ttk.Scale(frame,from_=0,to=100,variable=strength,command=lambda value:strength_label.set(f"Сила изменения тембра: {float(value):.0f}%"))
@@ -262,12 +263,14 @@ def main(qa=None):
     def set_strength(value):
         strength.set(value);strength_label.set(f"Сила изменения тембра: {value}%")
     strength_buttons=[]
-    for name,value in (("Разборчивость · 65%",65),("Баланс · 80%",80),("Тембр · 100%",100)):
+    for name,value in (("Мягко · 65%",65),("Сильнее · 80%",80),("Максимум · 100%",100)):
         btn=ttk.Button(strength_row,text=name,command=lambda v=value:set_strength(v));btn.pack(side="left",expand=True,fill="x",padx=2)
         widgets.append(btn);strength_buttons.append(btn)
     audition_btn=ttk.Button(frame,text="Сравнить 3 варианта клонирования",command=lambda:begin_audition());audition_btn.pack(fill="x",pady=4);widgets.append(audition_btn)
     match_volume=tk.BooleanVar(value=True)
-    volume_btn=ttk.Checkbutton(frame,text="Согласовать громкость результата с исходником (до 3 дБ)",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
+    volume_btn=ttk.Checkbutton(frame,text="Согласовать громкость результата с исходником",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
+    clarity_btn=ttk.Checkbutton(frame,text="Эксперимент · подготовка уровня речи перед нейросетью",variable=clarity_mode);clarity_btn.pack(anchor="w");widgets.append(clarity_btn)
+    ttk.Label(frame,text="Проверяйте на слух: новый режим не гарантирует улучшения.",foreground="#9fb4cb",wraplength=500).pack(anchor="w")
     trim_ref=tk.BooleanVar(value=False)
     trim_cb=ttk.Checkbutton(frame,text="Убрать тишину по краям эталона (эксперимент)",variable=trim_ref);trim_cb.pack(anchor="w");widgets.append(trim_cb)
     pooled_ref=tk.BooleanVar(value=False)
@@ -282,7 +285,7 @@ def main(qa=None):
     results=queue.Queue();busy=False
     cached_key=None;cached_model=None;last_output=None
     auto_threads=AutoThreads()
-    def get_model(path,threads,pooled=False):
+    def get_model(path,threads,pooled=False,speech_mode=False):
         nonlocal cached_key,cached_model
         key=(Path(path).resolve(),threads)
         if cached_key!=key or cached_model is None:
@@ -290,6 +293,7 @@ def main(qa=None):
             cached_model=None;cached_key=None
             cached_model=VoiceConverter(key[0],threads=threads);cached_key=key
         cached_model.reference_mode="pooled" if pooled else "whole"
+        cached_model.speech_mode=speech_mode
         return cached_model
     cancelled=threading.Event()
     live_progress=None
@@ -380,7 +384,7 @@ def main(qa=None):
         if busy:return
         if not consent.get() or not all(v.get() for v in vals.values()):status.set("Укажите все файлы и подтвердите разрешение");return
         args={k:v.get() for k,v in vals.items()}
-        amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();pooled=pooled_ref.get()
+        amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();pooled=pooled_ref.get();speech_mode=clarity_mode.get()
         if Path(args["output"]).exists() and not messagebox.askyesno("Сохранить","Заменить существующий выходной файл?"):return
         busy=True;cancelled.clear();stop_audio()
         for w in widgets:w.configure(state="disabled")
@@ -389,7 +393,7 @@ def main(qa=None):
         def work():
             try:
                 path=Path(args["models"]).resolve()
-                model=get_model(path,threads,pooled)
+                model=get_model(path,threads,pooled,speech_mode)
                 stats=run_extended(args["source"],args["reference"],args["output"],path,model=model,cancel=cancelled.is_set,strength=amount,match_volume=level_match,trim_reference=trim,progress=lambda n,total:publish_progress({"phase":"render","done":n,"total":total}))
                 results.put((True,(stats,args["output"])))
             except Exception as e:results.put((False,str(e)))
@@ -400,7 +404,7 @@ def main(qa=None):
         if not consent.get() or not all(vals[k].get() for k in ("models","source","reference")):
             status.set("Для сравнения выберите исходную речь, образец и подтвердите разрешение.");return
         args={k:vals[k].get() for k in ("models","source","reference")}
-        threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get()
+        threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get()
         busy=True;cancelled.clear();comparison_step=1;stop_audio()
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled");stop.configure(state="normal")
@@ -412,7 +416,7 @@ def main(qa=None):
             temp=None
             try:
                 temp=tempfile.TemporaryDirectory(prefix="vox-audition-")
-                model=get_model(args["models"],threads,pooled)
+                model=get_model(args["models"],threads,pooled,speech_mode)
                 rows=audition(model,args["source"],args["reference"],temp.name,cancelled.is_set,progress,trim,level)
                 results.put((True,("audition",temp,rows,args)))
             except Exception as e:
@@ -470,6 +474,8 @@ def main(qa=None):
     def begin_live():
         nonlocal busy,live_progress,route,discord_input,live_strength
         if busy:return
+        if clarity_mode.get():
+            status.set("Экспериментальная подготовка речи пока только для записей. Снимите отметку для LIVE.");return
         if not consent.get() or not vals["reference"].get() or not vals["models"].get():
             status.set("Выберите эталон и подтвердите разрешение");return
         if route is None and not select_live_route():return

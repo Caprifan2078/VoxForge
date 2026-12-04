@@ -15,6 +15,7 @@ from scipy.fft import rfft
 import onnxruntime as ort
 from math import gcd
 from level import match_level
+from speech_conditioning import condition_speech,match_active
 from reference_quality import trim_reference_edges
 
 RATE=22050
@@ -70,6 +71,7 @@ class VoiceConverter:
         root=Path(model_dir)
         self.hashes={k:verify_model(root/k,v) for k,v in MODELS.items()}
         self.reference_mode="whole"
+        self.speech_mode=False
         self._reference_key=None
         self._reference_embedding=None
         options=ort.SessionOptions()
@@ -91,9 +93,10 @@ class VoiceConverter:
         if mode not in ("whole","pooled"):raise ValueError("Invalid reference mode")
         if ref.ndim!=1 or not RATE<=len(ref)<=RATE*MAX_SECONDS+1 or not np.isfinite(ref).all():raise ValueError("Invalid reference")
         if mode=="pooled" and len(ref)<15*RATE:raise ValueError("Для усреднения нужен эталон 15–20 с после обрезки тишины")
-        key=(mode,hashlib.sha256(ref.tobytes()).digest())
+        key=(mode,self.speech_mode,hashlib.sha256(ref.tobytes()).digest())
         if key==self._reference_key and self._reference_embedding is not None:
             return self._reference_embedding,True
+        if self.speech_mode:ref,_=condition_speech(ref,RATE)
         if mode=="pooled":
             parts=np.array_split(ref,3)
             if any(float(np.sqrt(np.mean(p*p)))<.003 for p in parts):raise ValueError("Один из фрагментов слишком тихий")
@@ -105,7 +108,8 @@ class VoiceConverter:
         if not isinstance(strength,(int,float)) or not np.isfinite(strength) or not 0<=strength<=1:
             raise ValueError("Strength must be 0..1")
         start=time.perf_counter()
-        s=spectrogram(source)
+        model_source,input_gain=condition_speech(source,RATE) if self.speech_mode and strength>0 else (source,1.)
+        s=spectrogram(model_source)
         after_spec=time.perf_counter()
         src=self.embed(s);tgt,cache_hit=self.reference_embedding(reference)
         after_embed=time.perf_counter()
@@ -132,8 +136,15 @@ class VoiceConverter:
         # Avoid hard clipping without boosting quiet recordings.
         peak=float(np.max(np.abs(wav)))
         wav=wav*min(1.,.98/max(peak,1e-9))
-        if match_volume:
+        if self.speech_mode:
+            wav=wav/np.float32(input_gain)
+            peak=float(np.max(np.abs(wav)))
+            wav*=min(1.,.98/max(peak,1e-9))
+            if match_volume:wav,stats["level_gain_db"]=match_active(source,wav,RATE)
+        elif match_volume:
             wav,stats["level_gain_db"]=match_level(source,wav)
+        stats["speech_mode"]=self.speech_mode
+        stats["input_gain_db"]=float(20*np.log10(input_gain))
         stats["inference_seconds"]=time.perf_counter()-start
         return wav,stats
 

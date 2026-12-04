@@ -84,32 +84,33 @@ def main():
                     "baseline_transcript":original,"baseline_word_errors":baseline_errors,"reference_words":len(truth),
                     "baseline_wer":base,"baseline_reliable":base<=.25,"conditions":[]}
             for key,ref in references.items():
-                for strength in (.65,.8,1.):
-                    wet,stats=converter.convert(x,ref,seed=0,strength=strength)
+                for strength,mode in ((.45,"classic"),(.65,"classic"),(.8,"classic"),(1.,"classic"),(.45,"conditioned"),(.65,"conditioned"),(.8,"conditioned"),(1.,"conditioned")):
+                    converter.speech_mode=(mode=="conditioned")
+                    wet,stats=converter.convert(x,ref,seed=0,strength=strength,match_volume=True)
                     assert wet.shape==x.shape and np.isfinite(wet).all()
                     m=acoustic(wet,RATE);assert m["clipped_samples"]==0 and m["voiced_fraction"]>.05
                     words=recognize(asr,wet,RATE);errors=edit(truth,norm(words))
-                    record["conditions"].append({"target":key,"strength":strength,"transcript":words,
+                    record["conditions"].append({"target":key,"strength":strength,"mode":mode,"transcript":words,
                         "word_errors":errors,"wer":errors/len(truth),"delta_wer":(errors-baseline_errors)/len(truth),
                         "seconds":m["seconds"],"rms_dbfs":m["rms_dbfs"],"peak":m["peak"],
-                        "rtf":stats["inference_seconds"]/stats["seconds"]})
+                        "rtf":stats["inference_seconds"]/stats["seconds"],"input_gain_db":stats["input_gain_db"]})
             rows.append(record);print("HUMAN QA",json.dumps(record,ensure_ascii=False),flush=True)
-            if len(rows)==4:break
+            if len(rows)==8:break
     reliable=[r for r in rows if r["baseline_reliable"]]
     aggregates=[]
     for target in references:
-        for strength in (.65,.8,1.):
+        for strength,mode in ((.45,"classic"),(.65,"classic"),(.8,"classic"),(1.,"classic"),(.45,"conditioned"),(.65,"conditioned"),(.8,"conditioned"),(1.,"conditioned")):
             n=sum(r["reference_words"] for r in reliable)
             before=sum(r["baseline_word_errors"] for r in reliable)
-            after=sum(c["word_errors"] for r in reliable for c in r["conditions"] if c["target"]==target and c["strength"]==strength)
-            aggregates.append({"target":target,"strength":strength,"eligible_clips":len(reliable),"reference_words":n,
+            after=sum(c["word_errors"] for r in reliable for c in r["conditions"] if c["target"]==target and c["strength"]==strength and c["mode"]==mode)
+            aggregates.append({"target":target,"strength":strength,"mode":mode,"eligible_clips":len(reliable),"reference_words":n,
                 "baseline_wer":before/n if n else None,"converted_wer":after/n if n else None,
                 "delta_wer":(after-before)/n if n else None})
     report={"dataset":"google/fleurs","license":"CC BY 4.0","split":"ru_ru/test","source":URL,"revision":REVISION,
             "parquet_sha256":source_hash,"rows":rows,"aggregate":aggregates,
-            "note":"Vosk proxy only; baseline eligibility fixed before conversion; not MOS or live latency; four clips are exploratory."}
+            "note":"Vosk proxy only; baseline eligibility fixed before conversion; not MOS or live latency; eight clips are exploratory; both modes use their level matching."}
     out=pathlib.Path(a.report);out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     print("HUMAN AGGREGATE",json.dumps(aggregates,ensure_ascii=False))
-    if len(rows)!=4 or len(reliable)<2:raise SystemExit("Insufficient reliable human-speech baseline; no quality conclusion")
+    if len(rows)!=8 or len(reliable)<4:raise SystemExit("Insufficient reliable human-speech baseline; no quality conclusion")
 if __name__=="__main__":main()
