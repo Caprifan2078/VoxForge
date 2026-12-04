@@ -130,7 +130,7 @@ def main(qa=None):
         path=voice_bank.bank_path()
         try:rows=voice_bank.load(path)
         except Exception as e:status.set("Банк голосов: "+str(e));return
-        dialog=tk.Toplevel(root);dialog.title("Мои голоса");dialog.transient(root);dialog.geometry("620x460");dialog.grab_set()
+        dialog=tk.Toplevel(root);dialog.title("Мои голоса");dialog.transient(root);dialog.geometry("690x530");dialog.minsize(570,450);dialog.grab_set()
         panel=ttk.Frame(dialog,padding=14);panel.pack(fill="both",expand=True)
         ttk.Label(panel,text="Мои голоса",font=("Segoe UI",16,"bold")).pack(anchor="w")
         ttk.Label(panel,text="Локальные ссылки на WAV и настройки тембра. Разрешение подтверждается при каждом выборе.",wraplength=560).pack(anchor="w",pady=6)
@@ -139,8 +139,10 @@ def main(qa=None):
         ttk.Label(search_row,text="Поиск:").pack(side="left")
         ttk.Entry(search_row,textvariable=search).pack(side="left",fill="x",expand=True,padx=6)
         count=tk.StringVar();ttk.Label(search_row,textvariable=count).pack(side="right")
-        choices=tk.Listbox(panel,background="#202b3b",foreground="#e5edf8",selectbackground="#16734e",exportselection=False)
-        choices.pack(fill="both",expand=True)
+        list_area=ttk.Frame(panel);list_area.pack(fill="both",expand=True)
+        choices=tk.Listbox(list_area,background="#202b3b",foreground="#e5edf8",selectbackground="#16734e",exportselection=False)
+        scroll=ttk.Scrollbar(list_area,orient="vertical",command=choices.yview);choices.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right",fill="y");choices.pack(side="left",fill="both",expand=True)
         visible=[];importing=False
         note=tk.StringVar()
         ttk.Label(panel,textvariable=note,wraplength=430).pack(anchor="w")
@@ -172,7 +174,33 @@ def main(qa=None):
             try:
                 p,value=voice_bank.select(current())
                 vals["reference"].set(str(p));consent.set(False);set_strength(value)
-                status.set("Профиль выбран. Подтвердите разрешение на образец.");dialog.destroy()
+                status.set("Профиль выбран. Подтвердите разрешение на образец.");stop_audio();dialog.destroy()
+            except Exception as e:note.set(str(e))
+        def edit_profile():
+            if importing:return
+            try:
+                r=current()
+                name=simpledialog.askstring("Редактировать голос","Название:",initialvalue=r["name"],parent=dialog)
+                if name is None:return
+                amount=simpledialog.askinteger("Настройка тембра","Сила 0–100%:",initialvalue=r["strength"],minvalue=0,maxvalue=100,parent=dialog)
+                if amount is None:return
+                voice_bank.update_profile(path,r["name"],name,amount);refresh();note.set("Настройки сохранены. Образец не изменён.")
+            except Exception as e:note.set(str(e))
+        def repair():
+            if importing:return
+            try:
+                r=current()
+                replacement=filedialog.askopenfilename(parent=dialog,title="Найдите перемещённый оригинальный WAV",filetypes=[("WAV","*.wav")])
+                if not replacement:return
+                voice_bank.relink(path,r["name"],replacement);refresh();note.set("Путь восстановлен; SHA-256 совпадает.")
+            except Exception as e:note.set(str(e))
+        def preview_profile():
+            if importing:return
+            try:
+                p,_=voice_bank.select(current())
+                quality=inspect_reference(p)
+                note.set(f"{quality['seconds']:.1f} с · активный звук {quality['active_seconds']:.1f} с · {quality['rms_dbfs']:.1f} дБFS. Оценка сигнала, не сходства.")
+                play_file(p)
             except Exception as e:note.set(str(e))
         def delete():
             if importing:return
@@ -206,8 +234,13 @@ def main(qa=None):
             threading.Thread(target=work,daemon=False).start();dialog.after(100,poll_import)
         def dismiss():
             if importing:note.set("Идёт проверка файлов.");return
-            dialog.destroy()
+            stop_audio();dialog.destroy()
         dialog.protocol("WM_DELETE_WINDOW",dismiss)
+        tools_row=ttk.Frame(panel);tools_row.pack(fill="x",pady=(6,0))
+        ttk.Button(tools_row,text="▶ Образец",command=preview_profile).pack(side="left")
+        ttk.Button(tools_row,text="Стоп звука",command=stop_audio).pack(side="left",padx=4)
+        ttk.Button(tools_row,text="Настройки",command=edit_profile).pack(side="left",padx=4)
+        ttk.Button(tools_row,text="Восстановить путь",command=repair).pack(side="left")
         bar=ttk.Frame(panel);bar.pack(fill="x",pady=8)
         ttk.Button(bar,text="+ Импорт WAV",command=batch_import).pack(side="left",padx=(0,4))
         ttk.Button(bar,text="+ Сохранить текущий",command=store).pack(side="left")

@@ -81,3 +81,5 @@ During neural LIVE, the dedicated timbre control adjusts strength from 1–100% 
 Manual short600 now uses one warmup plus twelve measured preflight calls at full conversion strength, instead of three. The 240 ms limit is unchanged. The previous 60-second synthetic speech run missed this margin in 181/200 blocks; one block exceeded 300 ms. Longer preflight helps detect timing variation but does not guarantee sustained real-time performance.
 
 Offline file conversion now accepts PCM16 WAV up to 120 seconds and 32 MiB. Longer recordings use 8-second hops with 200 ms overlap, exact output duration, progress and cancellation. The reference and three-way audition still require 1–20 seconds; LIVE is unchanged. No claim that long renders improve voice identity or perceptual quality.
+
+My voices supports previewing the reference with duration/activity/RMS diagnostics, editing name and strength, and repairing a moved reference only when SHA-256 matches the original. These are local profile management tools, not an identity score. Preview audio stops when the library closes; no microphone opens.

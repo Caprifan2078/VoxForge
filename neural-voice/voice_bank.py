@@ -116,3 +116,27 @@ def add_many(path,references,strength=80):
             skipped.append({"file":label,"reason":"Некорректный WAV"})
     if added:save(path,rows+added)
     return {"added":added,"skipped":skipped}
+
+def update_profile(path,old_name,name,strength):
+    """Edit metadata atomically, retaining exact WAV identity."""
+    rows=load(path)
+    for i,r in enumerate(rows):
+        if r["name"]==old_name:
+            updated={**r,"name":name.strip(),"strength":strength}
+            rows[i]=updated
+            save(path,rows)
+            return updated
+    raise ValueError("Профиль не найден")
+
+def relink(path,name,reference):
+    """Repair a moved reference only if its exact original bytes match."""
+    rows=load(path)
+    for i,r in enumerate(rows):
+        if r["name"]==name:
+            ref=Path(reference).resolve(strict=True)
+            if digest(ref)!=r["sha256"]:raise ValueError("Это другой WAV. Добавьте его как отдельный профиль.")
+            updated={**r,"path":str(ref)}
+            rows[i]=updated
+            save(path,rows)
+            return updated
+    raise ValueError("Профиль не найден")
