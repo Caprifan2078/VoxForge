@@ -8,7 +8,7 @@ from vosk import Model,SetLogLevel
 from human_speech_qa import download,select_rows,REVISION,URL
 from quality_eval import norm,edit,recognize,acoustic
 from voice_converter import VoiceConverter,RATE as OPEN_RATE,read_wav as open_read
-from meanvc2_onnx_smoke import verify,encode,render,read_wav,peak_safe,RATE
+from meanvc2_onnx_smoke import verify,encode,render,read_wav,peak_safe,RATE,fingerprint,environment
 
 def main():
     p=argparse.ArgumentParser()
@@ -37,7 +37,8 @@ def main():
             except ValueError:continue
             ox=open_read(wav);baseline=recognize(asr,x,RATE);errors=edit(truth,norm(baseline))
             rec={"row":idx,"id":row["id"],"gender":gender,"source_sha256":hashlib.sha256(raw).hexdigest(),
-                 "words":len(truth),"baseline_errors":errors,"eligible":errors/len(truth)<=.25,"conditions":[]}
+                 "words":len(truth),"baseline_errors":errors,"eligible":errors/len(truth)<=.25,"conditions":[],
+                 "decoded_pcm_sha256":fingerprint(x)}
             for i,(embedding,_) in enumerate(embeddings):
                 y,timing=render(vc,x,embedding)
                 y,gain=peak_safe(y)
@@ -76,7 +77,8 @@ def main():
         deltas=[next(c["word_errors"] for c in r["conditions"] if c["target"]==target and c["engine"]=="meanvc2_fp32")-next(c["word_errors"] for c in r["conditions"] if c["target"]==target and c["engine"]=="meanvc2") for r in reliable]
         precision.append({"target":target,"fp32_minus_int8_wer":sum(deltas)/total if total else None,"clips_better":sum(v<0 for v in deltas),"clips_worse":sum(v>0 for v in deltas),"clips_equal":sum(v==0 for v in deltas)})
     report={"dataset":"google/fleurs ru_ru/test","license":"CC BY 4.0","revision":REVISION,"source":URL,"sha256":source_hash,
-            "rows":rows,"aggregate":aggregate,"precision_ablation":precision,"note":"Eight public speech clips, two synthetic reference voices, same original utterance and target across engines. ASR measures intelligibility only; full and clarity are not matched identity strengths. MeanVC2 FP32 compares only conversion graphs; same INT8 speaker encoder, seed, steps and inputs. No personal audio, embeddings or model weights exported."}
+            "rows":rows,"aggregate":aggregate,"precision_ablation":precision,
+            "synthetic_reference_pcm_sha256":[fingerprint(r) for r in refs],"environment":environment(),"note":"Eight public speech clips, two synthetic reference voices, same original utterance and target across engines. ASR measures intelligibility only; full and clarity are not matched identity strengths. MeanVC2 FP32 compares only conversion graphs; same INT8 speaker encoder, seed, steps and inputs. No personal audio, embeddings or model weights exported."}
     a.output.parent.mkdir(parents=True,exist_ok=True)
     a.output.write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     print("MEANVC2 HUMAN AGGREGATE "+json.dumps(aggregate,allow_nan=False),flush=True)

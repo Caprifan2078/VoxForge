@@ -1,6 +1,6 @@
 """Experimental real MeanVC2 ONNX smoke, using pinned public upstream runtime.
 Only synthetic test speech. No microphone, user data or model redistribution."""
-import argparse,hashlib,json,math,sys,time,wave
+import argparse,hashlib,json,math,sys,time,wave,platform,os
 from pathlib import Path
 import numpy as np
 import onnxruntime as ort
@@ -28,6 +28,21 @@ def verify(root,fp32=False):
         if not path.is_file() or path.stat().st_size!=size:raise ValueError("Missing or wrong size: "+name)
         with path.open("rb") as f:actual=hashlib.file_digest(f,"sha256").hexdigest()
         if actual!=digest:raise ValueError("Hash mismatch: "+name)
+
+def fingerprint(x):
+    return hashlib.sha256(np.ascontiguousarray(x,dtype="<f4").tobytes()).hexdigest()
+
+def environment():
+    # Report architecture and CPU features, not machine names or identifiers.
+    cpu_model=None;cpu_flags=[]
+    try:
+        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("model name") and cpu_model is None:cpu_model=line.split(":",1)[1].strip()
+            if line.startswith("flags") and not cpu_flags:cpu_flags=sorted(line.split(":",1)[1].split())
+    except OSError:pass
+    return {"machine":platform.machine(),"system":platform.system(),"cpu_model":cpu_model,
+            "cpu_flags":cpu_flags,"logical_cpus":os.cpu_count(),"ort":ort.__version__,
+            "numpy":np.__version__,"providers":ort.get_available_providers()}
 
 def read_wav(path,maximum):
     with wave.open(str(path),"rb") as w:
@@ -99,7 +114,9 @@ def main():
     sys.path.insert(0,str(a.host.resolve()))
     from onnx_stream import OnnxStreamingVC
     x=read_wav(a.source,30);refs=[read_wav(f,20) for f in a.references]
-    speaker_load,embeddings=encode(a.models,refs)
+    speaker_load,encoded=encode(a.models,[refs[0],refs[1],refs[0]])
+    embeddings=encoded[:2]
+    repeat_delta=float(np.max(np.abs(encoded[0][0]-encoded[2][0])))
     if np.array_equal(embeddings[0][0],embeddings[1][0]):raise ValueError("Identical reference embeddings")
     vc=OnnxStreamingVC(a.models,suffix={g:".int8" for g in ("asr","dit","vocos")},threads=2,steps=3)
     a.output.mkdir(parents=True,exist_ok=True)
@@ -114,6 +131,8 @@ def main():
     report={"revision":REVISION,"runtime":ort.__version__,"speaker_load_seconds":speaker_load,
             "stream_load_seconds":vc.load_seconds,"model_bytes":sum(size for size,_ in FILES.values()),
             "pair_rms_difference":delta,"rows":rows,
+            "source_pcm_sha256":fingerprint(x),"reference_pcm_sha256":[fingerprint(r) for r in refs],
+            "repeat_encoder_max_abs_error":repeat_delta,"environment":environment(),
             "note":"Real INT8 graph execution on CI CPU with synthetic Russian speech. Not perceptual voice similarity, Russian WER, phone latency or sustained realtime readiness. No model weights included in artifacts."}
     (a.output/"report.json").write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     print("MEANVC2 REAL ONNX "+json.dumps(report,allow_nan=False),flush=True)
