@@ -39,7 +39,31 @@ class FeatureTests(unittest.TestCase):
             self.assertEqual(array.array("h",load_clip(p)).tolist(),[500]*500)
             with wave.open(str(p),"wb") as w:
                 w.setparams((1,2,44100,0,"NONE",""));w.writeframes(bytes(960))
+            self.assertEqual(len(load_clip(p)),2*round(480*48000/44100))
+            with wave.open(str(p),"wb") as w:
+                w.setparams((1,2,12345,0,"NONE",""));w.writeframes(bytes(960))
             with self.assertRaises(ValueError):load_clip(p)
+    def test_resample_clip(self):
+        for rate in CLIP_RATES:
+            for n in (1,37,rate//20):
+                s=array.array("h",[1234])*n
+                out=resample_clip(s,rate)
+                self.assertEqual(len(out),max(1,(n*48000+rate//2)//rate))
+                self.assertEqual(set(out),{1234})
+        original=array.array("h",[-32768,32767,0,123])
+        self.assertIs(resample_clip(original,48000),original)
+        def tone(rate,hz):
+            return array.array("h",(round(10000*math.sin(2*math.pi*hz*i/rate)) for i in range(rate//4)))
+        def rms(x):
+            x=x[200:-200];return math.sqrt(sum(v*v for v in x)/len(x))
+        for rate in (8000,16000,44100,96000):
+            y=resample_clip(tone(rate,1000),rate)
+            self.assertEqual(len(y),12000)
+            self.assertAlmostEqual(rms(y),7071,delta=100)
+        # 32 kHz would alias into audible 16 kHz after naive 96→48 kHz conversion.
+        alias=resample_clip(tone(96000,32000),96000)
+        self.assertLess(rms(alias),100)
+        with self.assertRaises(ValueError):resample_clip(array.array("h",[1]),12345)
     def test_mix(self):
         b=Soundboard();clip=array.array("h",[20000]*1000).tobytes()
         for ch in (1,2):

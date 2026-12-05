@@ -76,17 +76,51 @@ def save_presets(path,presets):
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
 
+CLIP_RATES=(8000,11025,12000,16000,22050,24000,32000,44100,48000,88200,96000)
+
+def resample_clip(samples,rate):
+    """Bounded rational polyphase windowed-sinc resampling, offline only.
+    PCM16 in native byte order; phase weights normalized for constant signals.
+    48 kHz is a bit-exact bypass. Edge extension avoids a zero-padding click."""
+    if type(rate) is not int or rate not in CLIP_RATES or not 0<len(samples)<=rate*10:
+        raise ValueError("Invalid clip rate or duration")
+    if rate==RATE:return samples
+    divisor=math.gcd(rate,RATE);up=RATE//divisor;down=rate//divisor
+    cutoff=.94*min(1.,RATE/rate)
+    radius=math.ceil(16/min(1.,RATE/rate))
+    phases=[]
+    for phase in range(up):
+        frac=phase/up;weights=[]
+        for k in range(-radius+1,radius+1):
+            t=k-frac
+            w=.42+.5*math.cos(math.pi*t/radius)+.08*math.cos(2*math.pi*t/radius) if abs(t)<=radius else 0.
+            z=cutoff*t
+            sinc=math.sin(math.pi*z)/(math.pi*z) if z else 1.
+            weights.append(cutoff*sinc*w)
+        total=sum(weights);phases.append(tuple(w/total for w in weights))
+    count=max(1,(len(samples)*up+down//2)//down)
+    padded=array.array("h",[samples[0]])*(radius-1)+samples+array.array("h",[samples[-1]])*radius
+    out=array.array("h")
+    pos=0
+    for _ in range(count):
+        base,phase=divmod(pos,up)
+        if base>=len(samples):base=len(samples)-1;phase=0
+        value=round(sum(x*w for x,w in zip(padded[base:base+2*radius],phases[phase])))
+        out.append(max(-32768,min(32767,value)))
+        pos+=down
+    return out
+
 def load_clip(path):
     with wave.open(str(path),"rb") as w:
         ch,n,rate=w.getnchannels(),w.getnframes(),w.getframerate()
-        if w.getsampwidth()!=2 or ch not in (1,2) or rate!=RATE or not 0<n<=MAX_CLIP:
-            raise ValueError("WAV PCM16, 48 kHz, mono/stereo, up to 10 seconds")
+        if w.getsampwidth()!=2 or ch not in (1,2) or rate not in CLIP_RATES or not 0<n<=rate*10:
+            raise ValueError("WAV PCM16, common rates 8–96 kHz, mono/stereo, up to 10 seconds")
         data=w.readframes(n)
         if len(data)!=n*ch*2:raise ValueError("Truncated WAV")
     samples=array.array("h");samples.frombytes(data)
     if __import__("sys").byteorder!="little":samples.byteswap()
     if ch==2:samples=array.array("h",((samples[i]+samples[i+1])//2 for i in range(0,len(samples),2)))
-    return samples.tobytes()
+    return resample_clip(samples,rate).tobytes()
 
 class Soundboard:
     """UI publishes immutable bytes; only callback thread advances playback."""

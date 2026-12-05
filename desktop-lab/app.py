@@ -193,7 +193,7 @@ class App:
         index=self.selected_index()
         p=self.presets[index];pitch,formant,mix,effect,gain=self.voice_settings(index)
         preset=(p[0],p[1],pitch,formant,mix,effect)
-        source=filedialog.askopenfilename(parent=self.root,title="Исходная речь: PCM16 WAV, 48 кГц, до 10 с",filetypes=[("PCM WAV","*.wav")])
+        source=filedialog.askopenfilename(parent=self.root,title="Исходная речь: PCM16 WAV, 8–96 кГц, до 10 с",filetypes=[("PCM WAV","*.wav")])
         if not source:return
         output=filedialog.asksaveasfilename(parent=self.root,title="Сохранить обработанный голос",defaultextension=".wav",initialfile=Path(source).stem+"-vox.wav",filetypes=[("PCM WAV","*.wav")])
         if not output:return
