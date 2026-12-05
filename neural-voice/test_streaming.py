@@ -95,13 +95,29 @@ class StreamingTests(unittest.TestCase):
             self.assertEqual(result["eligible"],eligible)
             self.assertEqual(result["measured_calls"],12)
     def test_auto_profile(self):
-        for elapsed,stable,expected in ((.1,.9,RAPID),(.32,.9,RAPID),(.4,.9,FAST),(.48,.9,FAST),(.6,.7,STABLE)):
+        from itertools import product
+        profiles=(RAPID,FAST,STABLE)
+        for timings in product((0.,.32,.48,.8,1.),repeat=3):
             calls=[]
             def measure(c):
-                calls.append(c);return {"max_seconds":elapsed if c==RAPID else stable}
-            self.assertEqual(auto_profile(measure),expected)
-            self.assertEqual(calls,[RAPID,STABLE] if expected==STABLE else [RAPID])
-        with self.assertRaises(RuntimeError):auto_profile(lambda _:{"max_seconds":.9})
+                calls.append(c);return {"max_seconds":timings[profiles.index(c)]}
+            expected=next((c for c,t in zip(profiles,timings) if t<=c.hop_ms*.8/1000),None)
+            if expected is None:
+                with self.assertRaises(RuntimeError):auto_profile(measure)
+            else:
+                self.assertEqual(auto_profile(measure),expected)
+            self.assertEqual(calls,list(profiles[:profiles.index(expected)+1] if expected else profiles))
+        calls=[]
+        def slow_fast(c):
+            calls.append(c);return {"max_seconds":{RAPID:.4,FAST:.55,STABLE:.7}[c]}
+        self.assertEqual(auto_profile(slow_fast),STABLE)
+        self.assertEqual(calls,list(profiles))
+        for stop_after in range(1,4):
+            calls=[]
+            def measure(c):
+                calls.append(c);return {"max_seconds":1.}
+            with self.assertRaises(InterruptedError):auto_profile(measure,lambda:len(calls)>=stop_after)
+            self.assertEqual(len(calls),stop_after)
         with self.assertRaises(ValueError):auto_profile(lambda _:{"max_seconds":float("nan")})
         with self.assertRaises(InterruptedError):auto_profile(lambda _:{"max_seconds":.1},lambda:True)
     def test_preflight_rejects_unplayable_output(self):
