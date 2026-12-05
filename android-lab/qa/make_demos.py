@@ -7,9 +7,8 @@ with wave.open(source,'rb') as w:
 n=len(raw)//2
 padded=raw+b'\0'*(2*((-n)%480+24000))
 src=dest/'input.pcm';tmp=dest/'result.pcm';src.write_bytes(padded)
-catalog=pathlib.Path(__file__).resolve().parents[1]/'app/src/main/java/org/voxforge/lab/VoiceCatalog.java'
-voices=[(m[0],int(m[1]),float(m[2].rstrip('f')),float(m[3].rstrip('f')),int(m[4]),int(m[5])) for m in re.findall(r'new Voice\("([a-z]+)","[^"]+","[^"]+",(\d+),(-?\d+(?:\.\d+)?f?),(-?\d+(?:\.\d+)?f?),(\d+),(\d+)\)',catalog.read_text(encoding='utf-8'))]
-assert len(voices)==46 and len({v[0] for v in voices})==len(voices),voices
+from voice_catalog_fixture import voices as read_voices
+voices=read_voices()
 for name,mode,pitch,formant,mix,fx in voices:
     delay=int(subprocess.check_output([renderer,str(mode),str(pitch),str(formant),str(mix/100),str(src),str(tmp),str(fx)],text=True))
     data=tmp.read_bytes()[delay*2:(delay+n)*2]

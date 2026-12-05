@@ -28,7 +28,7 @@ jobs:
             android-lab/app/src/main/assets/models/
             android-lab/app/src/main/assets/licenses/
           if-no-files-found: error
-      - run: cmake -S android-lab/native -B build-lab -DCMAKE_BUILD_TYPE=Release -DVOXLAB_AUTOMATION_QA=ON
+      - run: cmake -S android-lab/native -B build-lab -DCMAKE_BUILD_TYPE=Release -DVOXLAB_AUTOMATION_QA=ON -DVOXLAB_WINDOW_QA=ON
       - run: cmake --build build-lab --parallel 2
       - run: ctest --test-dir build-lab --output-on-failure -V
       - name: Java route and gain regression
@@ -60,6 +60,7 @@ jobs:
           espeak-ng -v ru+f3 -s 150 -w /tmp/speech-f.wav 'Проверяем качество изменения голоса. Тихая речь и звонкие согласные должны оставаться разборчивыми. Это синтетический тест, а не живой микрофон.'
           ffmpeg -hide_banner -loglevel error -y -i /tmp/speech-f.wav -ar 48000 -ac 1 -c:a pcm_s16le /tmp/voxlab-f48.wav
           python android-lab/qa/speech_pitch_eval.py build-lab/voxlab_render speech-eval/pitch /tmp/voxlab-48.wav /tmp/voxlab-f48.wav
+          python android-lab/qa/window_eval.py build-lab/voxlab_render build-lab/voxlab_render_window2880 build-lab/voxlab_render_window3840 /tmp/voxlab-48.wav /tmp/voxlab-f48.wav speech-eval/window
       - name: Actual Silero ONNX inference on JVM
         run: |
           ort=android-lab/vendor/onnxruntime-1.27.0.jar
@@ -153,7 +154,7 @@ jobs:
           python3 android-lab/qa/check_elf_alignment.py "$apk"
           unzip -l "$apk" | grep "assets/models/silero_vad.onnx"
           for abi in arm64-v8a armeabi-v7a x86_64; do unzip -p "$apk" "lib/$abi/libonnxruntime.so" > /dev/null; unzip -p "$apk" "lib/$abi/libonnxruntime4j_jni.so" > /dev/null; done
-          python3 -c "import zipfile; z=zipfile.ZipFile('android-lab/app/build/outputs/apk/debug/app-debug.apk'); a=[i for i in z.infolist() if i.filename.startswith('assets/voices/') and i.filename.endswith('.wav')]; assert len(a)==45 and all(i.compress_type==0 for i in a), a; print('45 uncompressed demo WAVs verified')"
+          python3 android-lab/qa/verify_apk_demos.py "$apk"
           for abi in arm64-v8a armeabi-v7a x86_64; do unzip -p "$apk" "lib/$abi/libvoxlab.so" > /dev/null; done
           sha256sum "$apk" | tee android-lab/app/build/outputs/apk/debug/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4

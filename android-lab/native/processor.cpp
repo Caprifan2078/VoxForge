@@ -87,7 +87,11 @@ struct Processor::Impl {
         }
         if (usesPitch()) {
             if (mode == Mode::PitchFast || mode == Mode::BothFast || mode == Mode::PitchAdaptive || mode == Mode::BothAdaptive || mode == Mode::PitchTracked || mode == Mode::BothTracked) {
+                #ifdef VOXLAB_QA_WINDOW
+                stretch.configure(1, VOXLAB_QA_WINDOW, 480, true);
+#else
                 stretch.configure(1, 1920, 480, true);
+#endif
             } else {
                 stretch.presetCheaper(1, rate, true);
             }
