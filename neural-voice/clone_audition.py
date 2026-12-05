@@ -49,3 +49,10 @@ def audition_mix(model,source,reference,directory,strength=.45,cancel=lambda:Fal
         rows.append({"strength":round(strength*100),"path":path,"seconds":stats["seconds"],
                      "compute":stats["inference_seconds"] if not rows else 0.,"wet_mix":wet})
     return rows
+
+def dispose_audition(temp,stop_audio,destroy):
+    """Attempt all cleanup steps even if a playback backend or widget fails."""
+    try:
+        try:stop_audio()
+        finally:destroy()
+    finally:temp.cleanup()
