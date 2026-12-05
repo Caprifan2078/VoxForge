@@ -9,6 +9,14 @@ from vosk import Model,SetLogLevel
 from quality_eval import norm,edit,recognize,acoustic
 from voice_converter import VoiceConverter,read_wav,RATE,spectrogram,mix_rendered
 
+# Disjoint exploratory validation subset: never reuse the initial rows used
+# to select the clarity strength. No dry waveform in this experiment.
+HELDOUT_START=64
+HELDOUT_END=256
+HELDOUT_PER_GENDER=4
+HELDOUT_GENDERS=("0","1")
+CLARITY_STRENGTHS=(.25,.35,.45,.55,.65,1.)
+
 REVISION = "8d6448449ef85cacf10301f85c215be519e08061"
 URL = f"https://huggingface.co/datasets/google/fleurs/resolve/{REVISION}/ru_ru/test-00000-of-00001.parquet"
 LIMIT = 600_000_000
@@ -69,13 +77,20 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--models",required=True);p.add_argument("--gallery",required=True)
     p.add_argument("--asr",required=True);p.add_argument("--report",required=True)
+    p.add_argument("--heldout",action="store_true",help="Disjoint Russian clarity validation without dry mix")
     a=p.parse_args()
     SetLogLevel(-1);asr=Model(a.asr);converter=VoiceConverter(pathlib.Path(a.models))
     references={key:read_wav(pathlib.Path(a.gallery)/(key+"-reference.wav")) for key in ("warm","soft_f")}
-    rows=[]
+    rows=[];groups={};screened=[]
+    grid=tuple((v,"conditioned") for v in CLARITY_STRENGTHS) if a.heldout else ((.45,"classic"),(.65,"classic"),(.8,"classic"),(1.,"classic"),(.45,"conditioned"),(.65,"conditioned"),(.8,"conditioned"),(1.,"conditioned"))
     with tempfile.TemporaryDirectory() as tmp:
         tmp=pathlib.Path(tmp);parquet=tmp/"test.parquet";source_hash=download(parquet)
         for index,row,expected,raw in select_rows(parquet):
+            gender=str(row.get("gender","unknown"))
+            if a.heldout:
+                if index<HELDOUT_START:continue
+                if index>=HELDOUT_END:break
+                if gender not in HELDOUT_GENDERS or groups.get(gender,0)>=HELDOUT_PER_GENDER:continue
             truth=norm(expected)
             if len(truth)<5:continue
             source=tmp/"source.audio";source.write_bytes(raw);wav=tmp/"source.wav"
@@ -86,20 +101,32 @@ def main():
             original=recognize(asr,x,RATE)
             baseline_errors=edit(truth,norm(original))
             base=baseline_errors/len(truth)
+            # Eligibility depends only on the unmodified source, never on a
+            # conversion outcome. Rejected rows do not consume gender quotas.
+            if a.heldout:
+                screened.append({"row":index,"id":row["id"],"gender":gender,
+                                 "words":len(truth),"baseline_word_errors":baseline_errors,
+                                 "eligible":base<=.25})
+                if base>.25:continue
             record={"row":index,"id":row["id"],"expected":expected,"source_sha256":hashlib.sha256(raw).hexdigest(),
                     "baseline_transcript":original,"baseline_word_errors":baseline_errors,"reference_words":len(truth),
-                    "baseline_wer":base,"baseline_reliable":base<=.25,"conditions":[]}
+                    "baseline_wer":base,"baseline_reliable":base<=.25,"conditions":[],
+                    "gender":gender,"decoded_pcm_sha256":hashlib.sha256(np.ascontiguousarray(x,dtype="<f4").tobytes()).hexdigest()}
             conditioned_wet={}
             for key,ref in references.items():
-                for strength,mode in ((.45,"classic"),(.65,"classic"),(.8,"classic"),(1.,"classic"),(.45,"conditioned"),(.65,"conditioned"),(.8,"conditioned"),(1.,"conditioned")):
+                for strength,mode in grid:
                     converter.speech_mode=(mode=="conditioned")
                     wet,stats=converter.convert(x,ref,seed=0,strength=strength,match_volume=True)
-                    if strength==.45 and mode=="conditioned":
+                    if not a.heldout and strength==.45 and mode=="conditioned":
                         conditioned_wet[key]=wet.copy()
                     assert wet.shape==x.shape and np.isfinite(wet).all()
                     m=acoustic(wet,RATE);assert m["clipped_samples"]==0 and m["voiced_fraction"]>.05
                     words=recognize(asr,wet,RATE);errors=edit(truth,norm(words))
+                    target_embedding,_=converter.reference_embedding(ref)
+                    converted_embedding=converter.embed(spectrogram(wet))
                     record["conditions"].append({"target":key,"strength":strength,"mode":mode,"transcript":words,
+                        "same_model_target_cosine":cosine(converted_embedding,target_embedding),
+                        "f0_hz":m["f0_median_hz"],"voiced_fraction":m["voiced_fraction"],
                         "word_errors":errors,"wer":errors/len(truth),"delta_wer":(errors-baseline_errors)/len(truth),
                         "seconds":m["seconds"],"rms_dbfs":m["rms_dbfs"],"peak":m["peak"],
                         "rtf":stats["inference_seconds"]/stats["seconds"],"input_gain_db":stats["input_gain_db"]})
@@ -120,20 +147,25 @@ def main():
                         "wer":errors/len(truth),"delta_wer":(errors-baseline_errors)/len(truth),
                         "same_model_target_cosine":cosine(embedding,target_embedding),
                         "rms_dbfs":audio["rms_dbfs"],"peak":audio["peak"]})
-            rows.append(record);print("HUMAN QA",json.dumps(record,ensure_ascii=False),flush=True)
+            rows.append(record);groups[gender]=groups.get(gender,0)+1
+            print("HUMAN QA",json.dumps(record,ensure_ascii=False),flush=True)
             if len(rows)==8:break
     reliable=[r for r in rows if r["baseline_reliable"]]
     aggregates=[]
     for target in references:
-        for strength,mode in ((.45,"classic"),(.65,"classic"),(.8,"classic"),(1.,"classic"),(.45,"conditioned"),(.65,"conditioned"),(.8,"conditioned"),(1.,"conditioned")):
+        for strength,mode in grid:
             n=sum(r["reference_words"] for r in reliable)
             before=sum(r["baseline_word_errors"] for r in reliable)
-            after=sum(c["word_errors"] for r in reliable for c in r["conditions"] if c["target"]==target and c["strength"]==strength and c["mode"]==mode)
+            selected=[c for r in reliable for c in r["conditions"] if c["target"]==target and c["strength"]==strength and c["mode"]==mode]
+            if len(selected)!=len(reliable):raise ValueError("Unpaired conversion evaluation")
+            after=sum(c["word_errors"] for c in selected)
+            cosines=[c["same_model_target_cosine"] for c in selected if c["same_model_target_cosine"] is not None]
             aggregates.append({"target":target,"strength":strength,"mode":mode,"eligible_clips":len(reliable),"reference_words":n,
                 "baseline_wer":before/n if n else None,"converted_wer":after/n if n else None,
-                "delta_wer":(after-before)/n if n else None})
+                "delta_wer":(after-before)/n if n else None,
+                "mean_same_model_target_cosine":sum(cosines)/len(cosines) if cosines else None})
     mix_aggregates=[]
-    for target in references:
+    for target in (() if a.heldout else references):
         for wet_mix in (.25,.5,.75,1.):
             n=sum(r["reference_words"] for r in reliable)
             before=sum(r["baseline_word_errors"] for r in reliable)
@@ -148,10 +180,17 @@ def main():
                 "note":"Same-model embedding is diagnostic only, not independent speaker similarity."})
     report={"dataset":"google/fleurs","license":"CC BY 4.0","split":"ru_ru/test","source":URL,"revision":REVISION,
             "parquet_sha256":source_hash,"rows":rows,"aggregate":aggregates,"dry_wet_mix_aggregate":mix_aggregates,
-            "note":"Vosk proxy only; baseline eligibility fixed before conversion; not MOS or live latency; eight clips are exploratory; dry/wet mix uses two synthetic targets at conditioned strength 0.45; same-model cosine is diagnostic only."}
+            "heldout":a.heldout,"row_range":[HELDOUT_START,HELDOUT_END] if a.heldout else None,
+            "baseline_screening":screened if a.heldout else None,"accepted_by_gender":groups,
+            "reference_pcm_sha256":{k:hashlib.sha256(np.ascontiguousarray(v,dtype="<f4").tobytes()).hexdigest() for k,v in references.items()},
+            "note":"Vosk proxy only; baseline eligibility fixed before conversion; not MOS or live latency; eight clips are exploratory; heldout uses disjoint rows, baseline-only preselection and no dry mix; legacy mix uses two synthetic targets at conditioned strength 0.45; same-model cosine is diagnostic only."}
     out=pathlib.Path(a.report);out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     print("HUMAN AGGREGATE",json.dumps(aggregates,ensure_ascii=False))
     print("HUMAN MIX AGGREGATE",json.dumps(mix_aggregates,ensure_ascii=False))
-    if len(rows)!=8 or len(reliable)<4:raise SystemExit("Insufficient reliable human-speech baseline; no quality conclusion")
+    if a.heldout:
+        if len(reliable)!=8 or any(groups.get(g,0)!=HELDOUT_PER_GENDER for g in HELDOUT_GENDERS):
+            raise SystemExit("Insufficient balanced eligible heldout speech; no quality conclusion")
+    elif len(rows)!=8 or len(reliable)<4:
+        raise SystemExit("Insufficient reliable human-speech baseline; no quality conclusion")
 if __name__=="__main__":main()
