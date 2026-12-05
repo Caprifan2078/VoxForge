@@ -24,3 +24,6 @@ In the full portable Windows package, the header mode button opens the other bun
 F1–F12 select the first twelve built-in processed voices while the LIVE Studio window has focus. Keys are shown in the catalog. No global hotkeys and no automatic microphone start; modal dialogs and incompatible active modes are guarded.
 
 20 LIVE presets: added original cave-dweller, ancient sage, space helmet and wizard effects. These are DSP character styles, not cloned actor voices. F1–F12 retain their previous mapping.
+
+## Classic-first correction
+Built-in pitch/character effects use Signalsmith PitchFast (mode 4) without RNNoise. Original is dry; Clean is explicitly RNNoise. Custom presets opt into RNNoise only with nonzero noise suppression. Saved custom presets retain existing settings. If multiple VB-CABLE pairs are available, explicitly select the wanted playback endpoint before clicking Configure Discord. XLR/USB input remains a physical recording endpoint; hardware loopback must be selected manually. Actual audio quality, end-to-end delay, and interface/Discord compatibility still need hardware verification.
