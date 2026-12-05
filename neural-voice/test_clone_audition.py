@@ -33,6 +33,25 @@ class AuditionTests(unittest.TestCase):
                     audition(model,"missing","missing",tmp,strengths=values)
                 self.assertEqual(model.calls,[])
                 self.assertEqual(list(Path(tmp).iterdir()),[])
+    def test_dispose_attempts_all_steps(self):
+        from clone_audition import dispose_audition
+        from itertools import product
+        from types import SimpleNamespace
+        for failures in product((False,True),repeat=3):
+            with self.subTest(failures=failures):
+                events=[]
+                def step(name,fail):
+                    def run():
+                        events.append(name)
+                        if fail:raise RuntimeError(name)
+                    return run
+                args=(SimpleNamespace(cleanup=step("cleanup",failures[2])),
+                      step("stop",failures[0]),step("destroy",failures[1]))
+                if any(failures):
+                    with self.assertRaises(RuntimeError):dispose_audition(*args)
+                else:dispose_audition(*args)
+                self.assertEqual(events,["stop","destroy","cleanup"])
+
     def test_cancel_before_inference(self):
         with tempfile.TemporaryDirectory() as tmp:
             model=FakeModel()
