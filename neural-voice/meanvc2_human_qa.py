@@ -10,6 +10,17 @@ from quality_eval import norm,edit,recognize,acoustic
 from voice_converter import VoiceConverter,RATE as OPEN_RATE,read_wav as open_read
 from meanvc2_onnx_smoke import verify,encode,render,read_wav,peak_safe,RATE,fingerprint,environment
 
+GRAPHS=("asr","dit","vocos")
+# Single-factor ablation: hold the remaining conversion graphs at INT8.
+# The shared speaker encoder remains INT8 in every condition.
+PRECISION_VARIANTS={
+    "meanvc2":{g:".int8" for g in GRAPHS},
+    "meanvc2_fp32":{g:"" for g in GRAPHS},
+    **{"meanvc2_"+part+"_fp32":{g:"" if g==part else ".int8" for g in GRAPHS}
+       for part in GRAPHS},
+}
+ENGINES=(*PRECISION_VARIANTS,"openvoice_full","openvoice_clarity")
+
 def main():
     p=argparse.ArgumentParser()
     for key in ("models","host","openvoice","asr","output"):p.add_argument("--"+key,type=Path,required=True)
@@ -19,8 +30,8 @@ def main():
     from onnx_stream import OnnxStreamingVC
     refs=[read_wav(f,20) for f in a.references];openrefs=[open_read(f) for f in a.references]
     _,embeddings=encode(a.models,refs)
-    vc=OnnxStreamingVC(a.models,suffix={g:".int8" for g in ("asr","dit","vocos")},threads=2,steps=3)
-    vc_fp32=OnnxStreamingVC(a.models,suffix="",threads=2,steps=3)
+    converters={name:OnnxStreamingVC(a.models,suffix=suffix,threads=2,steps=3)
+                for name,suffix in PRECISION_VARIANTS.items()}
     ov=VoiceConverter(a.openvoice,threads=2);SetLogLevel(-1);asr=Model(str(a.asr))
     rows=[];groups={}
     with tempfile.TemporaryDirectory() as d:
@@ -40,11 +51,15 @@ def main():
                  "words":len(truth),"baseline_errors":errors,"eligible":errors/len(truth)<=.25,"conditions":[],
                  "decoded_pcm_sha256":fingerprint(x)}
             for i,(embedding,_) in enumerate(embeddings):
-                y,timing=render(vc,x,embedding)
-                y,gain=peak_safe(y)
-                variants=[("meanvc2",y,RATE,timing,float(gain))]
-                z,fp_timing=render(vc_fp32,x,embedding);z,fp_gain=peak_safe(z)
-                variants.append(("meanvc2_fp32",z,RATE,fp_timing,float(fp_gain)))
+                variants=[]
+                # Rotate execution order so one precision is not always first
+                # or last on the shared CI CPU. Each render resets model state.
+                order=list(converters)
+                offset=(len(rows)*2+i)%len(order)
+                for name in order[offset:]+order[:offset]:
+                    y,timing=render(converters[name],x,embedding)
+                    y,gain=peak_safe(y)
+                    variants.append((name,y,RATE,timing,float(gain)))
                 for name,strength,condition in (("openvoice_full",1.,False),("openvoice_clarity",.45,True)):
                     ov.speech_mode=condition
                     z,stats=ov.convert(ox,openrefs[i],seed=42,strength=strength,match_volume=True)
@@ -64,21 +79,29 @@ def main():
     base=sum(r["baseline_errors"] for r in reliable)
     aggregate=[]
     for target in (1,2):
-        for engine in ("meanvc2","meanvc2_fp32","openvoice_full","openvoice_clarity"):
+        for engine in ENGINES:
             items=[c for r in reliable for c in r["conditions"] if c["target"]==target and c["engine"]==engine]
             if len(items)!=len(reliable):raise ValueError("Unpaired conditions")
             errs=sum(c["word_errors"] for c in items)
-            aggregate.append({"engine":engine,"target":target,"eligible":len(reliable),"words":total,
+            item={"engine":engine,"target":target,"eligible":len(reliable),"words":total,
                  "baseline_wer":base/total if total else None,"wer":errs/total if total else None,
-                 "delta_wer":(errs-base)/total if total else None})
-    # Paired error deltas for the precision ablation; same quantized speaker encoder.
+                 "delta_wer":(errs-base)/total if total else None}
+            if engine in PRECISION_VARIANTS and items:
+                item.update(p95_chunk_ms_worst=max(c["timing"]["p95_ms"] for c in items),
+                    max_chunk_ms=max(c["timing"]["max_ms"] for c in items),
+                    deadline_misses=sum(c["timing"]["deadline_misses"] for c in items),
+                    chunks=sum(c["timing"]["chunks"] for c in items))
+            aggregate.append(item)
+    # Paired deltas relative to the all-INT8 conversion baseline.
     precision=[]
     for target in (1,2):
-        deltas=[next(c["word_errors"] for c in r["conditions"] if c["target"]==target and c["engine"]=="meanvc2_fp32")-next(c["word_errors"] for c in r["conditions"] if c["target"]==target and c["engine"]=="meanvc2") for r in reliable]
-        precision.append({"target":target,"fp32_minus_int8_wer":sum(deltas)/total if total else None,"clips_better":sum(v<0 for v in deltas),"clips_worse":sum(v>0 for v in deltas),"clips_equal":sum(v==0 for v in deltas)})
+        for engine in PRECISION_VARIANTS:
+            if engine=="meanvc2":continue
+            deltas=[next(c["word_errors"] for c in r["conditions"] if c["target"]==target and c["engine"]==engine)-next(c["word_errors"] for c in r["conditions"] if c["target"]==target and c["engine"]=="meanvc2") for r in reliable]
+            precision.append({"target":target,"engine":engine,"minus_int8_wer":sum(deltas)/total if total else None,"clips_better":sum(v<0 for v in deltas),"clips_worse":sum(v>0 for v in deltas),"clips_equal":sum(v==0 for v in deltas)})
     report={"dataset":"google/fleurs ru_ru/test","license":"CC BY 4.0","revision":REVISION,"source":URL,"sha256":source_hash,
-            "rows":rows,"aggregate":aggregate,"precision_ablation":precision,
-            "synthetic_reference_pcm_sha256":[fingerprint(r) for r in refs],"environment":environment(),"note":"Eight public speech clips, two synthetic reference voices, same original utterance and target across engines. ASR measures intelligibility only; full and clarity are not matched identity strengths. MeanVC2 FP32 compares only conversion graphs; same INT8 speaker encoder, seed, steps and inputs. No personal audio, embeddings or model weights exported."}
+            "rows":rows,"aggregate":aggregate,"precision_ablation":precision,"precision_variants":PRECISION_VARIANTS,
+            "synthetic_reference_pcm_sha256":[fingerprint(r) for r in refs],"environment":environment(),"note":"Eight public speech clips, two synthetic reference voices, same original utterance and target across engines. ASR measures intelligibility only; full and clarity are not matched identity strengths. MeanVC2 variants isolate one FP32 conversion graph at a time; all-FP32 and all-INT8 controls share the INT8 speaker encoder, seed, steps and inputs. Rotated run order reduces timing order bias. Not a held-out test or device latency measurement. No personal audio, embeddings or model weights exported."}
     a.output.parent.mkdir(parents=True,exist_ok=True)
     a.output.write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     print("MEANVC2 HUMAN AGGREGATE "+json.dumps(aggregate,allow_nan=False),flush=True)
