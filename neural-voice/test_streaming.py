@@ -37,8 +37,9 @@ class StreamingTests(unittest.TestCase):
             self.assertIn("underrun",b.error)
     def test_output_resampler_continuity(self):
         # The emitted PCM must equal one continuous 22.05 -> 48 kHz resample,
-        # delayed by its explicit 6.67 ms guard. Independent block padding
-        # creates a transient at every hop boundary.
+        # delayed by its explicit 6.67 ms guard. Each profile runs for 60 s so
+        # the retained FIR context crosses many hops without accumulating drift.
+        # Independent block padding creates a transient at every hop boundary.
         for config in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
             for channels in (1,2):
                 with self.subTest(profile=config,channels=channels):
