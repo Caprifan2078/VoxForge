@@ -16,6 +16,11 @@ DEVICE_OVERLAP=DEVICE_RATE//5
 DEVICE_WINDOW=DEVICE_HOP+DEVICE_OVERLAP
 BLOCK=960
 BLOCKS_PER_HOP=DEVICE_HOP//BLOCK
+# 147 samples at 22.05 kHz map to exactly 320 samples at 48 kHz.
+# Retain this FIR guard between hops rather than zero-padding every boundary.
+OUTPUT_RESAMPLE_CONTEXT=147
+OUTPUT_RESAMPLE_CONTEXT_DEVICE=320
+OUTPUT_RESAMPLER_DELAY_MS=OUTPUT_RESAMPLE_CONTEXT*1000/RATE
 
 # Both 48 kHz <-> 22.05 kHz directions use the same reduced max factor.
 # Match scipy.signal.resample_poly's default float32 Kaiser FIR exactly.
@@ -175,6 +180,43 @@ class CaptureAssembler:
         del self.pending[:c.device_hop*2]
         return _decode_capture(pcm,c)
 
+class OutputResampler:
+    """Continuous 22.05 -> 48 kHz resampling across independently published hops.
+
+    A 147-sample (6.67 ms) guard is carried between calls. The first call
+    emits a matching leading pad; subsequent calls use real left/right context
+    and match one continuous resample without per-hop zero-padding clicks.
+    """
+    def __init__(self):
+        self.left=None
+        self.pending=None
+
+    def process(self,samples):
+        x=np.asarray(samples,dtype=np.float32)
+        if (x.ndim!=1 or x.size<2*OUTPUT_RESAMPLE_CONTEXT or
+                x.size%OUTPUT_RESAMPLE_CONTEXT or not np.isfinite(x).all()):
+            raise ValueError("Invalid output resampler input")
+        device_size=x.size*320//147
+        if x.size*320%147 or device_size<=OUTPUT_RESAMPLE_CONTEXT_DEVICE:
+            raise ValueError("Invalid output resampler framing")
+        if self.pending is None:
+            y=resample_poly(x,320,147,window=_LIVE_FILTER,padtype="line")
+            out=np.concatenate((np.zeros(OUTPUT_RESAMPLE_CONTEXT_DEVICE,dtype=np.float32),
+                                y[:-OUTPUT_RESAMPLE_CONTEXT_DEVICE]))
+        else:
+            if self.left is None:
+                raise RuntimeError("Output resampler context is incomplete")
+            extended=np.concatenate((self.left,self.pending,x))
+            y=resample_poly(extended,320,147,window=_LIVE_FILTER)
+            start=OUTPUT_RESAMPLE_CONTEXT_DEVICE
+            out=y[start:start+device_size]
+        if out.shape!=(device_size,) or not np.isfinite(out).all():
+            raise ValueError("Output resampling length or content")
+        self.left=x[-2*OUTPUT_RESAMPLE_CONTEXT:-OUTPUT_RESAMPLE_CONTEXT].copy()
+        self.pending=x[-OUTPUT_RESAMPLE_CONTEXT:].copy()
+        return out
+
+
 class OutputLevel:
     """UI writes one validated scalar; audio callback reads it at each block."""
     def __init__(self,gain=.25):self.set(gain)
@@ -203,6 +245,7 @@ class AudioBuffers:
     def __init__(self,channels,config=STABLE,output_level=None):
         if channels not in (1,2):raise ValueError("Expected mono or stereo")
         self.channels=channels;self.config=config;self.output_level=output_level
+        self.output_resampler=OutputResampler()
         self.input=queue.Queue(maxsize=150)
         self.output=queue.Queue(maxsize=3)
         self.current=b"";self.offset=0;self.started=False
@@ -219,7 +262,7 @@ class AudioBuffers:
     def software_delay_ms(self):
         # Callback owns the coherent counter snapshot. No device/driver delay,
         # and no estimate until the first processed block is actually emitted.
-        return None if self.error else self._software_delay_ms
+        return None if self.error or self._software_delay_ms is None else self._software_delay_ms+OUTPUT_RESAMPLER_DELAY_MS
     def exchange(self,indata,outdata,frames):
         if frames!=BLOCK or len(indata)!=BLOCK*2 or len(outdata)!=len(self.silence):
             self.error="Unexpected audio block size"
@@ -267,7 +310,7 @@ class AudioBuffers:
         if not math.isfinite(gain) or not 0<=gain<=(1. if self.output_level is not None else .5):raise ValueError("Unsafe output gain")
         mono=np.asarray(mono,dtype=np.float32)
         if mono.shape!=(self.config.hop,) or not np.isfinite(mono).all():raise ValueError("Invalid output hop")
-        x=resample_poly(mono,320,147,window=_LIVE_FILTER)
+        x=self.output_resampler.process(mono)
         if x.shape!=(self.config.device_hop,):raise ValueError("Output resampling length")
         pcm=np.rint(np.clip(x*gain,-.98,.98)*32767).astype("<i2")
         if self.channels==2:pcm=np.repeat(pcm,2)
