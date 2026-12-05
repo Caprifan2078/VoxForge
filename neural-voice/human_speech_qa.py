@@ -13,6 +13,8 @@ from voice_converter import VoiceConverter,read_wav,RATE,spectrogram,mix_rendere
 # to select the clarity strength. No dry waveform in this experiment.
 HELDOUT_START=64
 HELDOUT_END=256
+HELDOUT_PER_GENDER=4
+HELDOUT_GENDERS=("0","1")
 CLARITY_STRENGTHS=(.25,.35,.45,.55,.65,1.)
 
 REVISION = "8d6448449ef85cacf10301f85c215be519e08061"
@@ -79,7 +81,7 @@ def main():
     a=p.parse_args()
     SetLogLevel(-1);asr=Model(a.asr);converter=VoiceConverter(pathlib.Path(a.models))
     references={key:read_wav(pathlib.Path(a.gallery)/(key+"-reference.wav")) for key in ("warm","soft_f")}
-    rows=[];groups={}
+    rows=[];groups={};screened=[]
     grid=tuple((v,"conditioned") for v in CLARITY_STRENGTHS) if a.heldout else ((.45,"classic"),(.65,"classic"),(.8,"classic"),(1.,"classic"),(.45,"conditioned"),(.65,"conditioned"),(.8,"conditioned"),(1.,"conditioned"))
     with tempfile.TemporaryDirectory() as tmp:
         tmp=pathlib.Path(tmp);parquet=tmp/"test.parquet";source_hash=download(parquet)
@@ -88,7 +90,7 @@ def main():
             if a.heldout:
                 if index<HELDOUT_START:continue
                 if index>=HELDOUT_END:break
-                if groups.get(gender,0)>=4:continue
+                if gender not in HELDOUT_GENDERS or groups.get(gender,0)>=HELDOUT_PER_GENDER:continue
             truth=norm(expected)
             if len(truth)<5:continue
             source=tmp/"source.audio";source.write_bytes(raw);wav=tmp/"source.wav"
@@ -99,6 +101,13 @@ def main():
             original=recognize(asr,x,RATE)
             baseline_errors=edit(truth,norm(original))
             base=baseline_errors/len(truth)
+            # Eligibility depends only on the unmodified source, never on a
+            # conversion outcome. Rejected rows do not consume gender quotas.
+            if a.heldout:
+                screened.append({"row":index,"id":row["id"],"gender":gender,
+                                 "words":len(truth),"baseline_word_errors":baseline_errors,
+                                 "eligible":base<=.25})
+                if base>.25:continue
             record={"row":index,"id":row["id"],"expected":expected,"source_sha256":hashlib.sha256(raw).hexdigest(),
                     "baseline_transcript":original,"baseline_word_errors":baseline_errors,"reference_words":len(truth),
                     "baseline_wer":base,"baseline_reliable":base<=.25,"conditions":[],
@@ -172,11 +181,16 @@ def main():
     report={"dataset":"google/fleurs","license":"CC BY 4.0","split":"ru_ru/test","source":URL,"revision":REVISION,
             "parquet_sha256":source_hash,"rows":rows,"aggregate":aggregates,"dry_wet_mix_aggregate":mix_aggregates,
             "heldout":a.heldout,"row_range":[HELDOUT_START,HELDOUT_END] if a.heldout else None,
+            "baseline_screening":screened if a.heldout else None,"accepted_by_gender":groups,
             "reference_pcm_sha256":{k:hashlib.sha256(np.ascontiguousarray(v,dtype="<f4").tobytes()).hexdigest() for k,v in references.items()},
-            "note":"Vosk proxy only; baseline eligibility fixed before conversion; not MOS or live latency; eight clips are exploratory; heldout uses disjoint rows and no dry mix; legacy mix uses two synthetic targets at conditioned strength 0.45; same-model cosine is diagnostic only."}
+            "note":"Vosk proxy only; baseline eligibility fixed before conversion; not MOS or live latency; eight clips are exploratory; heldout uses disjoint rows, baseline-only preselection and no dry mix; legacy mix uses two synthetic targets at conditioned strength 0.45; same-model cosine is diagnostic only."}
     out=pathlib.Path(a.report);out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     print("HUMAN AGGREGATE",json.dumps(aggregates,ensure_ascii=False))
     print("HUMAN MIX AGGREGATE",json.dumps(mix_aggregates,ensure_ascii=False))
-    if len(rows)!=8 or len(reliable)<4:raise SystemExit("Insufficient reliable human-speech baseline; no quality conclusion")
+    if a.heldout:
+        if len(reliable)!=8 or any(groups.get(g,0)!=HELDOUT_PER_GENDER for g in HELDOUT_GENDERS):
+            raise SystemExit("Insufficient balanced eligible heldout speech; no quality conclusion")
+    elif len(rows)!=8 or len(reliable)<4:
+        raise SystemExit("Insufficient reliable human-speech baseline; no quality conclusion")
 if __name__=="__main__":main()
