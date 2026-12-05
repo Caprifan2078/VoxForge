@@ -32,6 +32,16 @@ def verify(root,fp32=False):
 def fingerprint(x):
     return hashlib.sha256(np.ascontiguousarray(x,dtype="<f4").tobytes()).hexdigest()
 
+def compare_arrays(expected,actual):
+    """Report reproducibility, not a perceptual similarity measure."""
+    a=np.asarray(expected,dtype=np.float32);b=np.asarray(actual,dtype=np.float32)
+    if a.shape!=b.shape or not len(a) or not np.isfinite(a).all() or not np.isfinite(b).all():
+        raise ValueError("Invalid reproducibility comparison")
+    d=a.astype(np.float64)-b.astype(np.float64)
+    return {"exact":bool(np.array_equal(a,b)),"allclose":bool(np.allclose(a,b,rtol=1e-5,atol=1e-6)),
+            "max_abs":float(np.max(np.abs(d))),"rms_delta":float(np.sqrt(np.mean(d*d))),
+            "expected_sha256":fingerprint(a),"actual_sha256":fingerprint(b)}
+
 def environment():
     # Report architecture and CPU features, not machine names or identifiers.
     cpu_model=None;cpu_flags=[]
@@ -128,12 +138,34 @@ def main():
     delta=float(np.sqrt(np.mean((ys[0]-ys[1])**2)))
     if delta<.001:raise ValueError("Outputs do not respond to different reference embeddings")
     write_wav(a.output/"source.wav",x)
+    # Synthetic reference only: distinguish speaker-encoder session variance
+    # from conversion-session variance, while holding the input and seed fixed.
+    _,independent=encode(a.models,[refs[0]])
+    independent_embedding=independent[0][0]
+    encoder_repro=compare_arrays(embeddings[0][0],independent_embedding)
+    fresh=OnnxStreamingVC(a.models,suffix={g:".int8" for g in ("asr","dit","vocos")},threads=2,steps=3)
+    # Reversed reference order on a separate session catches initialization or
+    # target-order dependence that a single-session reset check cannot see.
+    second_first,_=render(fresh,x,embeddings[1][0])
+    first_second,_=render(fresh,x,embeddings[0][0])
+    independent_first,_=render(fresh,x,independent_embedding)
+    reproducibility={
+        "independent_encoder":encoder_repro,
+        "reference_2_new_session_first":compare_arrays(ys[1],second_first),
+        "reference_1_new_session_second":compare_arrays(ys[0],first_second),
+        "reference_1_independent_encoder":compare_arrays(ys[0],independent_first),
+    }
     report={"revision":REVISION,"runtime":ort.__version__,"speaker_load_seconds":speaker_load,
             "stream_load_seconds":vc.load_seconds,"model_bytes":sum(size for size,_ in FILES.values()),
             "pair_rms_difference":delta,"rows":rows,
             "source_pcm_sha256":fingerprint(x),"reference_pcm_sha256":[fingerprint(r) for r in refs],
-            "repeat_encoder_max_abs_error":repeat_delta,"environment":environment(),
+            "repeat_encoder_max_abs_error":repeat_delta,
+            "synthetic_embedding_sha256":[fingerprint(e[0]) for e in embeddings],
+            "raw_conversion_sha256":[fingerprint(y) for y in ys],
+            "same_host_reproducibility":reproducibility,"environment":environment(),
             "note":"Real INT8 graph execution on CI CPU with synthetic Russian speech. Not perceptual voice similarity, Russian WER, phone latency or sustained realtime readiness. No model weights included in artifacts."}
     (a.output/"report.json").write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     print("MEANVC2 REAL ONNX "+json.dumps(report,allow_nan=False),flush=True)
+    if not all(item["allclose"] for item in reproducibility.values()):
+        raise RuntimeError("MeanVC2 same-host independent session reproducibility failed; see report.json")
 if __name__=="__main__":main()
