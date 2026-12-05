@@ -113,11 +113,18 @@ class SpeechWatchdog:
         if source.shape!=(c.window,) or output.shape!=(c.hop,):
             raise ValueError("Invalid speech watchdog framing")
         active=source[c.context:c.context+c.hop]
-        input_rms=float(np.sqrt(np.mean(active.astype(np.float64)**2)))
-        output_rms=float(np.sqrt(np.mean(output.astype(np.float64)**2)))
-        if not math.isfinite(input_rms) or not math.isfinite(output_rms):
+        # Match the short-activity gate: a whole-hop average can hide a
+        # lost syllable, and can also misclassify valid short output as silence.
+        frame=RATE//50
+        def peak_frame_power(x):
+            frames=x.reshape(-1,frame)
+            power=np.einsum('ij,ij->i',frames,frames,dtype=np.float64)/frame
+            return float(np.max(power))
+        input_power=peak_frame_power(active)
+        output_power=peak_frame_power(output)
+        if not math.isfinite(input_power) or not math.isfinite(output_power):
             raise ValueError("Invalid speech watchdog audio")
-        if input_rms>=.003 and output_rms<.0001:
+        if input_power>=.003**2 and output_power<.0001**2:
             self.lost_hops+=1
             if self.lost_hops>=3:
                 raise RuntimeError("Нейросеть теряет активную речь. LIVE остановлен; исходный голос не передаётся.")
