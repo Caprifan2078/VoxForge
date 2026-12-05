@@ -313,15 +313,19 @@ def main(qa=None):
     def set_strength(value):
         strength.set(value);strength_label.set(f"Сила изменения тембра: {value}%")
         live_strength_value.set(max(1,value));live_strength_label.set(f"Тембр: {max(1,value)}%")
+    def conditioned_preset(value):
+        # The measured profiles use conditioned inference and no dry waveform.
+        # LIVE retains its separate unconditioned inference implementation.
+        set_strength(value);clarity_mode.set(True);match_volume.set(True);set_wet(100)
     strength_buttons=[]
-    for name,value in (("Мягко · 45%",45),("Баланс · 65%",65),("Максимум · 100%",100)):
-        btn=ttk.Button(strength_row,text=name,command=lambda v=value:set_strength(v));btn.pack(side="left",expand=True,fill="x",padx=2)
+    for name,value in (("Речь · 25%",25),("Баланс · 65%",65),("Тембр · 100%",100)):
+        btn=ttk.Button(strength_row,text=name,command=lambda v=value:conditioned_preset(v));btn.pack(side="left",expand=True,fill="x",padx=2)
         widgets.append(btn);strength_buttons.append(btn)
     audition_btn=ttk.Button(studio_action,text="Сравнить 3 варианта",command=lambda:begin_audition());audition_btn.pack(side="right",fill="x",expand=True,padx=(4,0));widgets.append(audition_btn)
     match_volume=tk.BooleanVar(value=True)
     volume_btn=ttk.Checkbutton(advanced,text="Согласовать громкость результата с исходником",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
-    clarity_btn=ttk.Checkbutton(recording,text="Эксперимент · подготовка уровня речи перед нейросетью",variable=clarity_mode);clarity_btn.pack(anchor="w");widgets.append(clarity_btn)
-    ttk.Label(recording,text="Только для записей. Сравните с обычным режимом; улучшение не гарантировано.",foreground="#9fb4cb",wraplength=500).pack(anchor="w")
+    clarity_btn=ttk.Checkbutton(recording,text="WAV · подготовка уровня речи",variable=clarity_mode);clarity_btn.pack(anchor="w");widgets.append(clarity_btn)
+    ttk.Label(recording,text="Профили WAV: 25% — меньше ошибок речи, 100% — сильнее тембр. LIVE использует только силу. Сравните на слух.",foreground="#9fb4cb",wraplength=500).pack(anchor="w")
     ttk.Label(advanced,textvariable=wet_label).pack(anchor="w",pady=(6,0))
     def set_wet(value):
         n=max(0,min(100,round(float(value))));wet_mix.set(n)
@@ -330,8 +334,10 @@ def main(qa=None):
     wet_scale.pack(fill="x");widgets.append(wet_scale)
     wet_row=ttk.Frame(advanced);wet_row.pack(fill="x",pady=3)
     def clarity_preset():
+        conditioned_preset(25)
+    def mixed_preset():
         set_strength(45);clarity_mode.set(True);set_wet(75)
-    for label,action in (("Разборчивость (тест)",clarity_preset),("Только нейросеть",lambda:set_wet(100))):
+    for label,action in (("Речь без подмешивания",clarity_preset),("Смесь 75% (тест)",mixed_preset),("Только нейросеть",lambda:set_wet(100))):
         b=ttk.Button(wet_row,text=label,command=action);b.pack(side="left",expand=True,fill="x",padx=2);widgets.append(b)
     mix_audition_btn=ttk.Button(advanced,text="Сравнить смеси · 50 / 75 / 100%",command=lambda:begin_audition("mix"));mix_audition_btn.pack(fill="x",pady=3);widgets.append(mix_audition_btn)
     ttk.Label(advanced,text="Только WAV-обработка. Подмешивание исходника может ослабить сходство или дать фазовые призвуки.",wraplength=480).pack(anchor="w")
@@ -734,7 +740,9 @@ def main(qa=None):
             if strength.get()!=45:raise AssertionError("Default strength must start at 45%")
             if wet_mix.get()!=100:raise AssertionError("Default wet mix changed")
             clarity_preset()
-            if wet_mix.get()!=75 or strength.get()!=45 or not clarity_mode.get():raise AssertionError("Clarity preset failed")
+            if wet_mix.get()!=100 or strength.get()!=25 or not clarity_mode.get() or not match_volume.get():raise AssertionError("Clarity preset failed")
+            mixed_preset()
+            if wet_mix.get()!=75 or strength.get()!=45 or not clarity_mode.get():raise AssertionError("Legacy mix preset failed")
             set_wet(100);clarity_mode.set(False)
             change_live_strength("55")
             if strength.get()!=55:raise AssertionError("Idle LIVE strength not applied")
@@ -790,9 +798,11 @@ def main(qa=None):
             live_tab.invoke();root.update_idletasks()
             if not quick.winfo_ismapped() or studio.winfo_ismapped():raise AssertionError("LIVE navigation failed")
             studio_tab.invoke();root.update_idletasks()
-            for button,value in zip(strength_buttons,(45,65,100)):
+            for button,value in zip(strength_buttons,(25,65,100)):
+                set_wet(50);clarity_mode.set(False);match_volume.set(False)
                 button.invoke()
-                if strength.get()!=value:raise AssertionError("Strength preset failed")
+                if strength.get()!=value or wet_mix.get()!=100 or not clarity_mode.get() or not match_volume.get():
+                    raise AssertionError("Conditioned WAV preset failed")
             strength_buttons[0].invoke()
             for k in ("models","source","reference","output"):vals[k].set(str(getattr(qa,k)))
             if Path(qa.output).exists():raise AssertionError("QA needs a fresh output")
@@ -817,7 +827,9 @@ def main(qa=None):
                 elif not p.get('hops'):status.set(f"LIVE: профиль {p.get('profile_ms','?')} мс, накопление первых аудиоблоков")
                 else:
                     phase='LIVE активен' if p['phase']=='playing' else 'LIVE: буферизация'
-                    status.set(f"{phase} • блоки {p['hops']} • CPU {p['compute_ms']:.0f}/{p['budget_ms']} мс • очередь {p['queued_input_ms']} мс")
+                    delay=p.get('software_delay_ms')
+                    delay_label=f" • задержка ПО ≈ {delay} мс" if delay is not None else ""
+                    status.set(f"{phase} • обработка {p['compute_ms']:.0f}/{p['budget_ms']} мс • очередь {p['queued_input_ms']} мс{delay_label}")
         else:
             busy=False;live_progress=None;comparison_step=0
             for w in widgets:w.configure(state="normal")
