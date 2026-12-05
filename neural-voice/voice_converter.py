@@ -71,6 +71,10 @@ def spectrogram(x):
     np.sqrt(power,out=power)
     return power
 
+class SilentConvertedVoice(ValueError):
+    """Model returned a valid but effectively silent waveform."""
+
+
 class VoiceConverter:
     def __init__(self,model_dir,threads=None):
         if threads is not None and (type(threads)!=int or not 1<=threads<=8):raise ValueError('CPU threads must be 1–8')
@@ -137,7 +141,7 @@ class VoiceConverter:
         stats["decoder_seconds"]=time.perf_counter()-before_decoder
         if wav.shape!=(1,1,HOP*len(s)) or not np.isfinite(wav).all():raise ValueError("Invalid model output")
         wav=wav.reshape(-1)
-        if np.sqrt(np.mean(wav*wav))<.001:raise ValueError("Silent converted voice")
+        if np.sqrt(np.mean(wav*wav))<.001:raise SilentConvertedVoice("Silent converted voice")
         if len(wav)<len(source):wav=np.pad(wav,(0,len(source)-len(wav)))
         wav=wav[:len(source)]
         # Avoid hard clipping without boosting quiet recordings.
