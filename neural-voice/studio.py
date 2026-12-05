@@ -321,14 +321,14 @@ def main(qa=None):
         # LIVE retains its separate unconditioned inference implementation.
         set_strength(value);clarity_mode.set(True);match_volume.set(True);set_wet(100)
     strength_buttons=[]
-    for name,value in (("Речь · 25%",25),("Баланс · 65%",65),("Тембр · 100%",100)):
+    for name,value in (("Мягко · 25%",25),("Баланс · 65%",65),("Тембр · 100%",100)):
         btn=ttk.Button(strength_row,text=name,command=lambda v=value:conditioned_preset(v));btn.pack(side="left",expand=True,fill="x",padx=2)
         widgets.append(btn);strength_buttons.append(btn)
     audition_btn=ttk.Button(studio_action,text="Сравнить 25 / 65 / 100%",command=lambda:begin_audition("clarity"));audition_btn.pack(side="right",fill="x",expand=True,padx=(4,0));widgets.append(audition_btn)
     match_volume=tk.BooleanVar(value=True)
     volume_btn=ttk.Checkbutton(advanced,text="Согласовать громкость результата с исходником",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
     clarity_btn=ttk.Checkbutton(recording,text="WAV · подготовка уровня речи",variable=clarity_mode);clarity_btn.pack(anchor="w");widgets.append(clarity_btn)
-    ttk.Label(recording,text="Профили WAV: 25% — меньше ошибок речи, 100% — сильнее тембр. LIVE использует отдельную настройку подготовки речи. Сравните на слух.",foreground="#9fb4cb",wraplength=500).pack(anchor="w")
+    ttk.Label(recording,text="Русский режим экспериментальный: русский не входит в нативный список OpenVoice V2. 25% — самый мягкий из проверенных вариантов, но WER пока хуже исходника; 100% сильнее меняет тембр и чаще сильнее ухудшает разборчивость. Сравните на слух.",foreground="#9fb4cb",wraplength=500).pack(anchor="w")
     ttk.Label(advanced,textvariable=wet_label).pack(anchor="w",pady=(6,0))
     def set_wet(value):
         n=max(0,min(100,round(float(value))));wet_mix.set(n)
@@ -349,7 +349,7 @@ def main(qa=None):
         conditioned_preset(25)
     def mixed_preset():
         set_strength(45);clarity_mode.set(True);set_wet(75)
-    for label,action in (("Речь без подмешивания",clarity_preset),("Смесь 75% (тест)",mixed_preset),("Только нейросеть",lambda:set_wet(100))):
+    for label,action in (("Мягко · без сухой смеси",clarity_preset),("Смесь 75% (тест)",mixed_preset),("Только нейросеть",lambda:set_wet(100))):
         b=ttk.Button(wet_row,text=label,command=action);b.pack(side="left",expand=True,fill="x",padx=2);widgets.append(b)
     mix_audition_btn=ttk.Button(advanced,text="Сравнить смеси · 50 / 75 / 100%",command=lambda:begin_audition("mix"));mix_audition_btn.pack(fill="x",pady=3);widgets.append(mix_audition_btn)
     ttk.Label(advanced,text="Только WAV-обработка. Подмешивание исходника может ослабить сходство или дать фазовые призвуки.",wraplength=480).pack(anchor="w")
@@ -736,7 +736,7 @@ def main(qa=None):
         if qa is None:return
         report={"status":"FAIL" if error else "PASS","error":str(error) if error else None,
                 "gallery_count":len(voices),"window_size":[root.winfo_width(),root.winfo_height()],
-                "strength":strength.get(),"output":str(last_output) if last_output else None,"layout":qa_layout,"cpu_threads":qa_threads}
+                "strength":strength.get(),"wet_mix":round(wet_mix.get())/100,"mix_method":mix_method.get(),"output":str(last_output) if last_output else None,"layout":qa_layout,"cpu_threads":qa_threads}
         Path(qa.report).write_text(json.dumps(report,ensure_ascii=False),encoding="utf-8")
         qa_code=1 if error else 0
         root.destroy()
@@ -859,6 +859,7 @@ def main(qa=None):
             settings_btn.invoke();root.update_idletasks()
             cpu_choice.current(1)
             if selected_threads()!=1:raise AssertionError("CPU choice did not change")
+            mix_method_choice.current(1);selected_mix_method();set_wet(50)
             clarity_mode.set(True)
             consent.set(True);convert_btn.invoke()
             if not busy or str(stop.cget("state"))!="normal":raise AssertionError("Conversion did not start")
@@ -940,6 +941,7 @@ def main(qa=None):
                     if read_wav(last_output).shape!=read_wav(qa.source).shape:raise AssertionError("Output duration mismatch")
                     if str(listen.cget("state"))!="normal" or str(stop.cget("state"))!="disabled":raise AssertionError("Post-render controls wrong")
                     if stats.get("speech_mode") is not True:raise AssertionError("Studio speech conditioning was not applied")
+                    if stats.get("mix_method")!="source_phase_spectral" or abs(float(stats.get("wet_mix",1.))-.5)>1e-6:raise AssertionError("Spectral WAV mix did not reach the packaged renderer")
                     qa_threads=stats["cpu_threads"]
                     if qa_threads!=1 or cpu_choice.current()!=1 or cpu_choice.instate(("disabled",)):raise AssertionError("CPU setting not applied")
                     check_footer();qa_finish()
