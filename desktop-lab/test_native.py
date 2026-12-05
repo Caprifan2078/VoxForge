@@ -184,6 +184,70 @@ class DesktopDSP(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"Device busy"):
             Live(LIB,1,2,1,(0,0,0,0,.5),0,monitor=(3,1),audio=audio)
         self.assertTrue(all(s.closed for s in audio.opened))
+    def test_optional_monitor_start_failure_and_stop_race(self):
+        from live import Live
+        class Audio:
+            class CallbackAbort(Exception):pass
+            def __init__(self,fault):
+                self.fault=fault;self.opened=[];self.main_opens=0
+            class Stream:
+                def __init__(self,owner,kind):
+                    self.owner=owner;self.kind=kind;self.active=False;self.closed=False
+                    owner.opened.append(self)
+                def start(self):
+                    if self.kind=="monitor" and self.owner.fault in ("start","cleanup"):
+                        raise RuntimeError("Monitor busy")
+                    self.active=True
+                def abort(self):self.active=False
+                def close(self):
+                    self.closed=True;self.active=False
+                    if self.kind=="monitor" and self.owner.fault=="cleanup":
+                        raise RuntimeError("Monitor close failed")
+            def RawOutputStream(self,**kw):
+                if self.fault=="open":raise RuntimeError("Monitor unavailable")
+                return self.Stream(self,"monitor")
+            def RawStream(self,**kw):
+                self.main_opens+=1;return self.Stream(self,"main")
+        source=array.array("h",[12000]*FRAME).tobytes()
+        for fault in ("open","start"):
+            for channels in (1,2):
+                audio=Audio(fault)
+                live=Live(LIB,1,2,channels,(0,0,0,0,.5),0,monitor=(3,1),audio=audio)
+                try:
+                    self.assertIsNone(live.monitor_stream)
+                    self.assertIn("мониторинг",live.monitor_error)
+                    self.assertEqual(audio.main_opens,1)
+                    self.assertEqual(live.health(),(None,live.monitor_error))
+                    out=bytearray(FRAME*channels*2)
+                    live.callback(source,out,FRAME,None,False)
+                    self.assertEqual(array.array("h",out).tolist(),[6000]*(FRAME*channels))
+                    monitor=bytearray([255])*(FRAME*2)
+                    with self.assertRaises(Audio.CallbackAbort):live.monitor_callback(monitor,FRAME,None,False)
+                    self.assertFalse(any(monitor))
+                    process=live.engine.process
+                    def stop_mid_callback(*args):
+                        process(*args);live.stop_event.set()
+                    live.engine.process=stop_mid_callback
+                    live.callback(source,out,FRAME,None,False)
+                    self.assertFalse(any(out))
+                finally:live.close()
+                self.assertTrue(all(s.closed for s in audio.opened))
+        audio=Audio("cleanup")
+        with self.assertRaisesRegex(RuntimeError,"Monitor close failed"):
+            Live(LIB,1,2,1,(0,0,0,0,.5),0,monitor=(3,1),audio=audio)
+        self.assertEqual(audio.main_opens,0)
+        audio=Audio(None)
+        live=Live(LIB,1,2,1,(0,0,0,0,.5),0,monitor=(3,1),audio=audio)
+        try:
+            def stop_mid_monitor():
+                live.stop_event.set()
+                return array.array("h",[3000]*FRAME).tobytes()
+            live.monitor_buffer.pull=stop_mid_monitor
+            out=bytearray(FRAME*2)
+            live.monitor_callback(out,FRAME,None,False)
+            self.assertFalse(any(out))
+        finally:live.close()
+
     def test_full_live_compute_budget(self):
         import time
         from live import Live
