@@ -827,7 +827,9 @@ def main(qa=None):
                 elif not p.get('hops'):status.set(f"LIVE: профиль {p.get('profile_ms','?')} мс, накопление первых аудиоблоков")
                 else:
                     phase='LIVE активен' if p['phase']=='playing' else 'LIVE: буферизация'
-                    status.set(f"{phase} • блоки {p['hops']} • CPU {p['compute_ms']:.0f}/{p['budget_ms']} мс • очередь {p['queued_input_ms']} мс")
+                    delay=p.get('software_delay_ms')
+                    delay_label=f" • задержка ПО ≈ {delay} мс" if delay is not None else ""
+                    status.set(f"{phase} • обработка {p['compute_ms']:.0f}/{p['budget_ms']} мс • очередь {p['queued_input_ms']} мс{delay_label}")
         else:
             busy=False;live_progress=None;comparison_step=0
             for w in widgets:w.configure(state="normal")
