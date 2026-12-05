@@ -1,5 +1,6 @@
 """Cross-platform WAV preview tests; all audio backends are mocked."""
 import tempfile
+import wave
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
@@ -35,6 +36,38 @@ class PreviewTests(unittest.TestCase):
         args, kwargs = audio.play.call_args
         np.testing.assert_array_equal(args[0], samples)
         self.assertEqual(kwargs, {"samplerate": RATE, "blocking": False})
+
+    def _write_pcm16(self, path, frames=RATE, channels=1, truncate=0):
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(channels)
+            w.setsampwidth(2)
+            w.setframerate(RATE)
+            w.writeframes(np.zeros((frames, channels), dtype="<i2").tobytes())
+        if truncate:
+            path.write_bytes(path.read_bytes()[:-truncate])
+
+    def test_windows_native_uses_bounded_pcm16_reader(self):
+        native = Mock()
+        native.SND_FILENAME = 1
+        native.SND_ASYNC = 2
+        native.SND_NODEFAULT = 4
+        valid = Path(self.temp.name) / "valid.wav"
+        self._write_pcm16(valid, channels=2)
+        self.assertEqual(play_preview(valid, "win32", native), "winsound")
+        native.PlaySound.assert_called_once_with(str(valid.resolve()), 7)
+        for label,frames,channels,truncate in (
+            ("short", RATE-1, 1, 0),
+            ("over-limit", RATE*20+1, 1, 0),
+            ("stereo-too-short", RATE-1, 2, 0),
+            ("truncated", RATE, 1, 4),
+        ):
+            with self.subTest(case=label):
+                bad=Path(self.temp.name)/(label+".wav")
+                self._write_pcm16(bad,frames,channels,truncate)
+                native.reset_mock()
+                with self.assertRaises((ValueError, EOFError)):
+                    play_preview(bad,"win32",native)
+                native.PlaySound.assert_not_called()
 
     def test_windows_rejects_malformed_wav_before_native_or_fallback(self):
         native = Mock()
