@@ -22,3 +22,26 @@ def audition(model,source,reference,directory,cancel=lambda:False,progress=lambd
         write_wav(path,z)
         rows.append({"strength":round(amount*100),"path":path,"seconds":stats["seconds"],"compute":stats["inference_seconds"],"wet_mix":wet_mix})
     return rows
+
+def audition_mix(model,source,reference,directory,strength=.45,cancel=lambda:False,progress=lambda n:None,trim=False,match_volume=True):
+    """One conversion, three controlled wet mixes. No repeated inference."""
+    strength=validate_wet_mix(strength)
+    from pathlib import Path
+    directory=Path(directory)
+    if not directory.is_dir() or any(directory.iterdir()):raise ValueError("Нужна новая пустая папка для сравнения")
+    if cancel():raise InterruptedError("Сравнение отменено")
+    x=read_wav(source);ref=read_wav(reference)
+    if trim:ref,_=trim_reference_edges(ref)
+    if cancel():raise InterruptedError("Сравнение отменено")
+    progress(1)
+    z,stats=model.convert(x,ref,seed=0,strength=strength,match_volume=match_volume)
+    if z.shape!=x.shape or not np.isfinite(z).all():raise ValueError("Некорректный результат")
+    rows=[]
+    for wet in (.5,.75,1.):
+        if cancel():raise InterruptedError("Сравнение отменено")
+        progress(len(rows)+1)
+        path=directory/f"mix-{round(wet*100)}.wav"
+        write_wav(path,mix_rendered(x,z,wet))
+        rows.append({"strength":round(strength*100),"path":path,"seconds":stats["seconds"],
+                     "compute":stats["inference_seconds"] if not rows else 0.,"wet_mix":wet})
+    return rows

@@ -10,7 +10,7 @@ import os
 import sys
 import subprocess
 import tempfile
-from clone_audition import audition
+from clone_audition import audition,audition_mix
 from long_render import run_extended
 from voice_converter import run, VoiceConverter, read_wav
 from install_models import install
@@ -333,6 +333,7 @@ def main(qa=None):
         set_strength(45);clarity_mode.set(True);set_wet(75)
     for label,action in (("Разборчивость (тест)",clarity_preset),("Только нейросеть",lambda:set_wet(100))):
         b=ttk.Button(wet_row,text=label,command=action);b.pack(side="left",expand=True,fill="x",padx=2);widgets.append(b)
+    mix_audition_btn=ttk.Button(advanced,text="Сравнить смеси · 50 / 75 / 100%",command=lambda:begin_audition("mix"));mix_audition_btn.pack(fill="x",pady=3);widgets.append(mix_audition_btn)
     ttk.Label(advanced,text="Только WAV-обработка. Подмешивание исходника может ослабить сходство или дать фазовые призвуки.",wraplength=480).pack(anchor="w")
     trim_ref=tk.BooleanVar(value=False)
     trim_cb=ttk.Checkbutton(advanced,text="Убрать тишину по краям эталона (эксперимент)",variable=trim_ref);trim_cb.pack(anchor="w");widgets.append(trim_cb)
@@ -467,13 +468,14 @@ def main(qa=None):
                 results.put((True,(stats,args["output"])))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
-    def begin_audition():
+    def begin_audition(kind="strength"):
         nonlocal busy,comparison_step
         if busy:return
         if not consent.get() or not all(vals[k].get() for k in ("models","source","reference")):
             status.set("Для сравнения выберите исходную речь, образец и подтвердите разрешение.");return
-        args={k:vals[k].get() for k in ("models","source","reference")}
-        threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100
+        if kind not in ("strength","mix"):raise ValueError("Unknown comparison")
+        args={k:vals[k].get() for k in ("models","source","reference")};args["comparison"]=kind
+        threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;amount=round(strength.get())/100
         busy=True;cancelled.clear();comparison_step=1;stop_audio()
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled");stop.configure(state="normal")
@@ -486,18 +488,22 @@ def main(qa=None):
             try:
                 temp=tempfile.TemporaryDirectory(prefix="vox-audition-")
                 model=get_model(args["models"],threads,pooled,speech_mode)
-                rows=audition(model,args["source"],args["reference"],temp.name,cancelled.is_set,progress,trim,level,wet_mix=wet)
+                if kind=="mix":rows=audition_mix(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level)
+                else:rows=audition(model,args["source"],args["reference"],temp.name,cancelled.is_set,progress,trim,level,wet_mix=wet)
+                if cancelled.is_set():raise InterruptedError("Сравнение отменено")
                 results.put((True,("audition",temp,rows,args)))
             except Exception as e:
                 if temp is not None:temp.cleanup()
                 results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
     def show_audition(temp,rows,args):
-        dialog=tk.Toplevel(root);dialog.title("VoxForge • Сравнение тембра");dialog.transient(root);dialog.grab_set()
-        dialog.geometry("490x350")
+        mix_comparison=args.get("comparison")=="mix"
+        dialog=tk.Toplevel(root);dialog.title("VoxForge • Сравнение смеси" if mix_comparison else "VoxForge • Сравнение тембра");dialog.transient(root);dialog.grab_set()
+        dialog.geometry("520x390");dialog.minsize(420,330)
         panel=ttk.Frame(dialog,padding=16);panel.pack(fill="both",expand=True)
         ttk.Label(panel,text="Выберите голос на слух",font=("Segoe UI",16,"bold")).pack(anchor="w")
-        ttk.Label(panel,text=f"Одна фраза, три силы преобразования. Смесь: {rows[0]['wet_mix']*100:.0f}% нейросеть. Сходство не оценивается автоматически.",wraplength=440).pack(anchor="w",pady=6)
+        description=(f"Один результат модели, три смеси с исходной речью. Тембр: {rows[0]['strength']}%. Только для WAV." if mix_comparison else f"Одна фраза, три силы преобразования. Смесь: {rows[0]['wet_mix']*100:.0f}% нейросеть.")
+        ttk.Label(panel,text=description+" Сходство не оценивается автоматически.",wraplength=440).pack(anchor="w",pady=6)
         controls=ttk.Frame(panel);controls.pack(fill="x")
         ttk.Button(controls,text="▶ Исходник",command=lambda:play_file(args["source"])).pack(side="left")
         ttk.Button(controls,text="▶ Эталон",command=lambda:play_file(args["reference"])).pack(side="left",padx=4)
@@ -505,15 +511,22 @@ def main(qa=None):
             stop_audio();dialog.destroy()
             try:temp.cleanup()
             except OSError as e:status.set("Не удалось удалить временные записи: "+str(e))
-        def apply(value):
-            set_strength(value);dismiss();status.set("Выбрана сила тембра "+str(value)+"%. Микрофон выключен.")
+        def apply(row):
+            if mix_comparison:
+                value=round(row["wet_mix"]*100);set_wet(value);message=f"Смесь WAV: {value}% нейросеть. LIVE не изменён."
+            else:
+                value=row["strength"];set_strength(value);message=f"Выбрана сила тембра {value}%. Микрофон выключен."
+            dismiss();status.set(message)
         for row in rows:
             bar=ttk.Frame(panel);bar.pack(fill="x",pady=5)
-            ttk.Label(bar,text=str(row["strength"])+"% · "+f"{row['seconds']:.1f} с").pack(side="left")
-            ttk.Button(bar,text="Применить",command=lambda v=row["strength"]:apply(v)).pack(side="right")
+            percent=round(row["wet_mix"]*100) if mix_comparison else row["strength"]
+            ttk.Label(bar,text=f"{percent}% · {row['seconds']:.1f} с").pack(side="left")
+            ttk.Button(bar,text="Применить",command=lambda r=row:apply(r)).pack(side="right")
             ttk.Button(bar,text="▶ Слушать",command=lambda p=row["path"]:play_file(p)).pack(side="right",padx=4)
-        ttk.Button(panel,text="Закрыть сравнение",command=dismiss).pack(anchor="e",pady=6)
-        dialog.protocol("WM_DELETE_WINDOW",dismiss)
+        bottom=ttk.Frame(panel);bottom.pack(fill="x",pady=6)
+        ttk.Button(bottom,text="Стоп звука",command=stop_audio).pack(side="left")
+        ttk.Button(bottom,text="Закрыть сравнение",command=dismiss).pack(side="right")
+        dialog.protocol("WM_DELETE_WINDOW",dismiss);dialog.bind("<Escape>",lambda _:dismiss())
     route=None;discord_input=None
     route_status=tk.StringVar(value="Выход: не настроен")
     def select_live_route(discord=False):

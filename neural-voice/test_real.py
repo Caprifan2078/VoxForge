@@ -106,7 +106,29 @@ with tempfile.TemporaryDirectory() as td:
     except InterruptedError:pass
     else:raise AssertionError("Cancelled audition ran")
     assert not list(Path(td).iterdir())
-print("AUDITION REAL MODEL PASS")
+from clone_audition import audition_mix
+from voice_converter import mix_rendered
+class CountedModel:
+    def __init__(self,model):self.model=model;self.calls=0;self.converted=None
+    def convert(self,*args,**kwargs):
+        self.calls+=1
+        z,stats=self.model.convert(*args,**kwargs);self.converted=z.copy();return z,stats
+with tempfile.TemporaryDirectory() as td:
+    counted=CountedModel(v)
+    rows=audition_mix(counted,source,ref,td,.45)
+    assert counted.calls==1 and [r["wet_mix"] for r in rows]==[.5,.75,1.]
+    for row in rows:
+        expected=mix_rendered(read_wav(source),counted.converted,row["wet_mix"])
+        actual=read_wav(row["path"])
+        assert actual.shape==expected.shape and np.max(np.abs(actual-expected))<=2/32768
+    assert len({r["path"].read_bytes() for r in rows})==3
+with tempfile.TemporaryDirectory() as td:
+    counted=CountedModel(v)
+    try:audition_mix(counted,source,ref,td,cancel=lambda:True)
+    except InterruptedError:pass
+    else:raise AssertionError("Cancelled mix audition ran")
+    assert counted.calls==0 and not list(Path(td).iterdir())
+print("AUDITION REAL MODEL PASS; wet comparison uses one model call")
 
 # Long offline render must preserve the exact sample count, never replace originals.
 from long_render import run_extended,render_long
