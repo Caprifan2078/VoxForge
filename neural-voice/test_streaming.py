@@ -302,6 +302,36 @@ class StreamingTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"теряет активную речь"):
             check.observe(source,stitch.push(source))
 
+    def test_activity_straddling_frame_boundary(self):
+        from streaming import peak_frame_power,SpeechWatchdog
+        frame=RATE//50
+        for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            with self.subTest(profile=c):
+                window=np.zeros(c.window,dtype=np.float32)
+                start=frame-110
+                window[c.context+start:c.context+start+220]=.005
+                active=window[c.context:c.context+c.hop]
+                # Both non-overlapping frames fall below the old threshold.
+                self.assertLess(float(np.max(np.mean(active.reshape(-1,frame)**2,axis=1))),.003**2)
+                self.assertGreaterEqual(peak_frame_power(active),.003**2)
+                calls=[]
+                stitch=Stitcher(lambda w,i:(calls.append(i),w.copy())[1],c)
+                out=stitch.push(window)
+                self.assertEqual(calls,[0])
+                np.testing.assert_array_equal(out,active)
+                good=np.zeros(c.hop,dtype=np.float32)
+                good[start:start+220]=.00017
+                self.assertLess(float(np.max(np.mean(good.reshape(-1,frame)**2,axis=1))),.0001**2)
+                check=SpeechWatchdog(c)
+                check.observe(window,good)
+                self.assertEqual(check.lost_hops,0)
+                for _ in range(2):check.observe(window,np.zeros_like(good))
+                with self.assertRaisesRegex(RuntimeError,"теряет активную речь"):
+                    check.observe(window,np.zeros_like(good))
+        self.assertAlmostEqual(peak_frame_power(np.full(frame,.1,dtype=np.float32)),.01)
+        for bad in (np.zeros(0),np.zeros(frame-1),np.zeros((1,frame)),np.full(frame,np.nan),np.full(frame,np.inf)):
+            with self.assertRaises(ValueError):peak_frame_power(bad)
+
     def test_short_activity_survives_silence_gate(self):
         for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
             frame=RATE//50
