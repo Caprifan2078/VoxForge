@@ -1,8 +1,18 @@
 import unittest
 import numpy as np
 from scipy.signal import resample_poly
-from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,RAPID,SHORT,CONTEXT_RAPID,STABLE,StreamConfig,probe_profile,CaptureAssembler,auto_profile,OutputLevel,LiveStrength,OUTPUT_RESAMPLER_DELAY_MS,_LIVE_FILTER
+from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,RAPID,SHORT,CONTEXT_RAPID,STABLE,StreamConfig,probe_profile,CaptureAssembler,auto_profile,OutputLevel,LiveStrength,OUTPUT_RESAMPLER_DELAY_MS,_LIVE_FILTER,_model_stage_metrics
 class StreamingTests(unittest.TestCase):
+    def test_model_stage_metrics_are_finite_and_optional(self):
+        measured=_model_stage_metrics({"spectrogram_seconds":.0125,
+            "embedding_seconds":np.float32(.034),"decoder_seconds":.456,
+            "inference_seconds":.512})
+        self.assertEqual(measured,{"stft_ms":12.5,"encoder_ms":34.0,
+                                   "decoder_ms":456.0,"model_ms":512.0})
+        self.assertEqual(_model_stage_metrics(None),{})
+        self.assertEqual(_model_stage_metrics({"spectrogram_seconds":-1,
+            "embedding_seconds":float("nan"),"decoder_seconds":True,
+            "inference_seconds":"bad"}),{})
     def test_identity(self):
         x=np.sin(np.arange(HOP*4+OVERLAP)*.03).astype(np.float32)*.2
         s=Stitcher(lambda v,i:v.copy())
