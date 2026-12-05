@@ -842,10 +842,10 @@ def main(qa=None):
                 else:
                     phase='LIVE активен' if p['phase']=='playing' else 'LIVE: буферизация'
                     delay=p.get('software_delay_ms')
-                    delay_label=f" • задержка ПО ≈ {delay} мс" if delay is not None else ""
+                    delay_label=f" • буфер аудио ПО ≈ {delay} мс" if delay is not None else ""
                     stages=p.get("stages_ms",{})
-                    stage_label=(f" • STFT/ENC/DEC {stages['stft_ms']:.0f}/{stages['encoder_ms']:.0f}/{stages['decoder_ms']:.0f} мс"
-                                 if all(k in stages for k in ("stft_ms","encoder_ms","decoder_ms")) else "")
+                    stage_label=(f" • STFT/ENC/DEC {stages['stft_ms']:.0f}/{stages['encoder_ms']:.0f}/{stages['decoder_ms']:.0f} • модель/прочее {stages['model_ms']:.0f}/{stages['transport_ms']:.0f} мс"
+                                 if all(k in stages for k in ("stft_ms","encoder_ms","decoder_ms","model_ms","transport_ms")) else "")
                     p95_label=f" • p95 {p['p95_compute_ms']:.0f} мс" if "p95_compute_ms" in p else ""
                     miss_label=f" • промахи {p.get('misses_margin',0)}/{p.get('misses_hop',0)}"
                     status.set(f"{phase} • обработка {p['compute_ms']:.0f}/{p['budget_ms']} мс{p95_label}{stage_label}{miss_label} • очередь {p['queued_input_ms']} мс{delay_label}")
@@ -871,8 +871,8 @@ def main(qa=None):
             elif ok and len(data)==2 and data[0]=="live":
                 _,stats=data
                 stages=stats.get("last_stage_ms",{})
-                stage_label=(f" • STFT/ENC/DEC {stages['stft_ms']:.0f}/{stages['encoder_ms']:.0f}/{stages['decoder_ms']:.0f} мс"
-                             if all(k in stages for k in ("stft_ms","encoder_ms","decoder_ms")) else "")
+                stage_label=(f" • STFT/ENC/DEC {stages['stft_ms']:.0f}/{stages['encoder_ms']:.0f}/{stages['decoder_ms']:.0f} • модель/прочее {stages['model_ms']:.0f}/{stages['transport_ms']:.0f} мс"
+                             if all(k in stages for k in ("stft_ms","encoder_ms","decoder_ms","model_ms","transport_ms")) else "")
                 p95=stats.get("p95_compute_ms")
                 p95_label=f" • p95 {p95:.0f} мс" if p95 is not None else ""
                 status.set(f"LIVE остановлен: {stats['hops']} блоков, max {stats['max_compute_seconds']:.2f} с{p95_label} • промахи бюджета {stats.get('misses_margin',0)}/{stats.get('misses_hop',0)}{stage_label}")
