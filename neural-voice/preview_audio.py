@@ -47,8 +47,13 @@ def play_preview(path, platform=None, winsound_module=None,
             if native is not None:
                 try:
                     native.PlaySound(None, 0)
-                except Exception:
-                    pass
+                except Exception as stop_exc:
+                    # Do not start a second backend if the first one may still
+                    # own the output device.
+                    raise RuntimeError(
+                        f"Windows WAV playback failed ({exc}); "
+                        f"could not stop native playback ({stop_exc})"
+                    ) from stop_exc
     try:
         if sounddevice_module is None:
             import sounddevice as sounddevice_module
