@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog
 import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
-from live import Live, export_clip, start_render_task
+from live import Live, export_clip, start_render_task, monitor_format
 from ui import Choice, install_theme, device_parts, notice, edit_preset, preset_values
 from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label, tested_profile_hint
 
@@ -553,17 +553,14 @@ class App:
             try:sd.check_output_settings(device=o,channels=1,dtype="int16",samplerate=RATE)
             except sd.PortAudioError:
                 channels=2;sd.check_output_settings(device=o,channels=2,dtype="int16",samplerate=RATE)
-            monitor=None
+            monitor=None;monitor_warning=None
             if self.monitor_id is not None and self.preview_route is None:
                 m=self.monitor_id
                 if m not in monitor_choices(current,i,o,manual=True) or current[m]!=self.device_rows[m]:
                     self.reset_monitor();raise ValueError("Наушники изменились. Настройте мониторинг заново.")
-                mc=1
-                try:sd.check_output_settings(device=m,channels=1,dtype="int16",samplerate=RATE)
-                except sd.PortAudioError:
-                    mc=2;sd.check_output_settings(device=m,channels=2,dtype="int16",samplerate=RATE)
-                monitor=(m,mc)
+                monitor,monitor_warning=monitor_format(sd,m)
             self.live=Live(self.lib,i,o,channels,self.settings(),effective_preset(self.presets[self.selected_index()],self.dsp_profile)[1],effective_blend(self.blend,self.dsp_profile),monitor,audio=sd)
+            if monitor_warning:self.live.monitor_error=monitor_warning
             self.active_voice=self.selected_index()
             for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset,self.mix_btn,self.preview_btn,self.monitor_btn,self.wav_test_btn,self.profile_choice):w.configure(state="disabled")
             if self.blend is not None:self.mix_btn.configure(state="normal")
@@ -613,11 +610,10 @@ class App:
                 else:
                     self.meter["value"]=min(100,l.input_peak*100)
                     status=f"DSP {l.engine.delay_ms:.0f} мс • обработка до {l.max_ms:.2f} мс • сбои {l.xruns}"
-                    if l.monitor_buffer is not None:
-                        if monitor_error:
-                            status+=" • "+monitor_error
-                        else:
-                            b=l.monitor_buffer;status+=f" • монитор: сбои {l.monitor_xruns+b.underruns+b.overruns}"
+                    if monitor_error:
+                        status+=" • "+monitor_error
+                    elif l.monitor_buffer is not None:
+                        b=l.monitor_buffer;status+=f" • монитор: сбои {l.monitor_xruns+b.underruns+b.overruns}"
                     if l.muted:status+=" • выходы без звука"
                     self.status.set(status)
         except Exception:
