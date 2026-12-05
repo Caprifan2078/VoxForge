@@ -205,6 +205,9 @@ jobs:
             python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/ui.xml'); n=next(n for n in x.iter('node') if n.get('resource-id')=='org.voxforge.lab:id/live_start' and n.get('clickable')=='true'); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-click
             python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/ui.xml'); assert any(n.get('resource-id')=='org.voxforge.lab:id/preview_voice' and n.get('clickable')=='true' for n in x.iter('node')); assert any(n.get('resource-id')=='org.voxforge.lab:id/voice_search' for n in x.iter('node'))"
             python3 android-lab/qa/gallery_ui.py
+            adb shell uiautomator dump /sdcard/voxlab-after-gallery.xml
+            adb pull /sdcard/voxlab-after-gallery.xml emulator-qa/gallery-restored.xml
+            python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/gallery-restored.xml'); n=next(n for n in x.iter('node') if n.get('resource-id')=='org.voxforge.lab:id/live_start'); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-click
             adb shell input tap $(cat /tmp/voxlab-click)
             adb shell uiautomator dump /sdcard/voxlab-after.xml
             adb pull /sdcard/voxlab-after.xml emulator-qa/no-headphones.xml

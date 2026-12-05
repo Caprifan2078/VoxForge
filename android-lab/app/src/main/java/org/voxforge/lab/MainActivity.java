@@ -68,13 +68,16 @@ public final class MainActivity extends Activity {
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
         android.content.res.Configuration config=getResources().getConfiguration();
         boolean compact=config.screenHeightDp<600||config.fontScale>1.2f;
-        if(compact){
-            ScrollView full=new ScrollView(this);full.setFillViewport(true);full.addView(root);
-            shell.addView(full,new LinearLayout.LayoutParams(-1,0,1));
-        }else shell.addView(root);
+        // A fixed full-height LIVE panel can push search below the IME.
+        // Keep only the transport pinned on tall displays; all other
+        // controls share one scroll viewport, including the keyboard case.
+        LinearLayout header=new LinearLayout(this);header.setOrientation(LinearLayout.VERTICAL);
+        ScrollView full=new ScrollView(this);full.setFillViewport(true);full.addView(root);
+        if(compact)root.addView(header);else shell.addView(header);
+        shell.addView(full,new LinearLayout.LayoutParams(-1,0,1));
         shell.setFocusableInTouchMode(true);shell.requestFocus();
-        TextView title=text("VoxForge",27,0xff69e4d7);title.setId(R.id.main_title);root.addView(title);
-        root.addView(text("CLASSIC · OFFLINE  /  Голосовая студия",13,0xffb7c8d8));
+        TextView title=text("VoxForge",27,0xff69e4d7);title.setId(R.id.main_title);header.addView(title);
+        header.addView(text("CLASSIC · OFFLINE  /  Голосовая студия",13,0xffb7c8d8));
         LinearLayout liveCard=new LinearLayout(this);liveCard.setOrientation(LinearLayout.VERTICAL);liveCard.setBackground(UiStyle.bg(liveCard,0xff172431,0xff304252));liveCard.setPadding(dp(9),dp(6),dp(9),dp(6));
         LinearLayout.LayoutParams liveCardLp=new LinearLayout.LayoutParams(-1,-2);liveCardLp.setMargins(0,dp(6),0,dp(6));root.addView(liveCard,liveCardLp);
         status=text("Готов к запуску",14,0xffedf5fb);status.setId(R.id.live_status);liveCard.addView(status);
@@ -85,7 +88,7 @@ public final class MainActivity extends Activity {
         for(Button b:new Button[]{start,stop,studio}){
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(46),1);lp.setMargins(dp(2),dp(3),dp(2),dp(3));transport.addView(b,lp);
         }
-        liveCard.addView(transport);
+        header.addView(transport);
         routeButton=new Button(this);routeButton.setId(R.id.live_route);routeButton.setText("Аудиовыход · выбрать ⌄");UiStyle.action(routeButton,false,false);routeButton.setMaxLines(2);liveCard.addView(routeButton);
         routeButton.setOnClickListener(v->chooseRoute(false));
         studio.setOnClickListener(v->{if(worker==null){stopDemo();startActivity(new android.content.Intent(this,StudioActivity.class).putExtra("voice",voiceIndex));}});
@@ -109,13 +112,10 @@ public final class MainActivity extends Activity {
         favorite.setOnClickListener(v->{picker.toggleFavorite(voiceIndex);updateFavorite();});
         LinearLayout filters=new LinearLayout(this);filters.setGravity(android.view.Gravity.CENTER_VERTICAL);root.addView(filters);
         EditText search=new EditText(this);search.setId(R.id.voice_search);search.setSingleLine(true);search.setTextSize(14);search.setHint("Поиск голоса");UiStyle.field(search);filters.addView(search,new LinearLayout.LayoutParams(0,dp(46),3));
+        search.setOnFocusChangeListener((v,focused)->{if(focused)search.postDelayed(()->{if(search.hasFocus())search.requestRectangleOnScreen(new android.graphics.Rect(0,0,search.getWidth(),search.getHeight()),false);},250);});
         CheckBox favorites=new CheckBox(this);favorites.setText("★");favorites.setContentDescription("Только избранные");filters.addView(favorites,new LinearLayout.LayoutParams(0,dp(46),1));
         LinearLayout library=new LinearLayout(this);library.setOrientation(LinearLayout.VERTICAL);
-        if(compact)root.addView(library);
-        else{
-            ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.addView(library);
-            shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        }
+        root.addView(library);
         TextView libraryTitle=text("БИБЛИОТЕКА  ·  "+VoiceCatalog.ALL.length,14,0xffb7c8d8);libraryTitle.setPadding(dp(4),dp(8),0,dp(4));library.addView(libraryTitle);
         UiStyle.Choice category=new UiStyle.Choice(this,"Категория",new String[]{"Все голоса","Обычные","Персонажи","Кино","Мультфильмы","Аниме","Игры","Пародии"});library.addView(category);
         category.onChange(n->{if(picker!=null)picker.category(n);});
