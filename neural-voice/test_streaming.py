@@ -404,6 +404,30 @@ class StreamingTests(unittest.TestCase):
                         self.assertFalse(b.exchange(inp,out,BLOCK))
                         self.assertIsNone(b.software_delay_ms)
 
+    def test_live_callback_cancellation_and_faults(self):
+        from types import SimpleNamespace
+        from streaming import _exchange_live_block
+        flags=("input_overflow","output_underflow","input_underflow","output_overflow")
+        for channels in (1,2):
+            for case in ("normal","cancel-before","cancel-during","exchange-fail",*flags):
+                with self.subTest(channels=channels,case=case):
+                    state={"cancel":case=="cancel-before","calls":0}
+                    status=SimpleNamespace(**{key:case==key for key in flags})
+                    class Buffers:
+                        error=None
+                        def exchange(self,indata,outdata,frames):
+                            state["calls"]+=1
+                            outdata[:]=b"\x11"*len(outdata)
+                            if case=="cancel-during":state["cancel"]=True
+                            return case!="exchange-fail"
+                    b=Buffers()
+                    out=bytearray(b"\x22"*(BLOCK*channels*2))
+                    ok=_exchange_live_block(b,bytes(BLOCK*2),out,BLOCK,status,lambda:state["cancel"])
+                    self.assertEqual(ok,case=="normal")
+                    self.assertEqual(bool(any(out)),case=="normal")
+                    self.assertEqual(state["calls"],0 if case in ("cancel-before",*flags) else 1)
+                    self.assertEqual(b.error is not None,case in flags)
+
     def test_virtual_clock_jitter(self):
         # 60 s per profile/channel, deterministic 20 ms callback clock.
         # This is simulated scheduling, not a physical audio latency test.
