@@ -270,6 +270,33 @@ class StreamingTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"теряет активную речь"):
             check.observe(source,stitch.push(source))
 
+    def test_short_activity_survives_silence_gate(self):
+        for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            frame=RATE//50
+            for offset in (0,frame//2,c.hop-frame//2,c.hop+c.overlap-frame):
+                with self.subTest(profile=c,offset=offset):
+                    calls=[]
+                    def convert(w,i):
+                        calls.append(i);return w.copy()
+                    window=np.zeros(c.window,dtype=np.float32)
+                    start=c.context+offset
+                    window[start:start+frame//2]=.009
+                    # Reproduce the old whole-window rejection.
+                    self.assertLess(float(np.sqrt(np.mean(window[c.context:]**2))),.003)
+                    stitch=Stitcher(convert,c)
+                    emitted=stitch.push(window)
+                    self.assertEqual(calls,[0])
+                    np.testing.assert_array_equal(emitted,window[c.context:c.context+c.hop])
+                    np.testing.assert_array_equal(stitch.tail,window[c.context+c.hop:])
+            calls=[]
+            def convert(w,i):
+                calls.append(i);return w.copy()
+            quiet=np.full(c.window,.002,dtype=np.float32)
+            quiet[:c.context]=.5
+            stitch=Stitcher(convert,c)
+            self.assertFalse(np.any(stitch.push(quiet)))
+            self.assertEqual(calls,[])
+
     def test_past_context_silence(self):
         def forbidden(x,i):
             self.fail("Silent hop should not call model")
