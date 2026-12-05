@@ -305,6 +305,51 @@ class StreamingTests(unittest.TestCase):
             with self.assertRaises(ValueError):level.set(.51)
             with self.assertRaises(ValueError):level.set(float("nan"))
             self.assertEqual(level.gain,.5)
+    def test_volume_ramp_and_immediate_mute(self):
+        for config in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            for channels in (1,2):
+                with self.subTest(profile=config,channels=channels):
+                    level=OutputLevel(.25)
+                    b=AudioBuffers(channels,config,level)
+                    pcm=np.full((config.device_hop,channels),12000,dtype="<i2").tobytes()
+                    b.output.put_nowait(pcm);b.output.put_nowait(pcm)
+                    out=bytearray(BLOCK*channels*2)
+                    def exchange():
+                        self.assertTrue(b.exchange(bytes(BLOCK*2),out,BLOCK))
+                        b.input.get_nowait()
+                        data=np.frombuffer(out,dtype="<i2").reshape(BLOCK,channels).copy()
+                        if channels==2:np.testing.assert_array_equal(data[:,0],data[:,1])
+                        return data[:,0]
+                    n=b.ramp_frames
+                    self.assertEqual(n,240)
+                    a=exchange()
+                    self.assertEqual(a[0],0)
+                    self.assertEqual(a[n-1],3000)
+                    self.assertTrue(np.all(np.diff(a[:n])>=0))
+                    self.assertTrue(np.all(a[n:]==3000))
+                    self.assertTrue(np.all(exchange()==3000))
+                    level.set(.5)
+                    a=exchange()
+                    self.assertEqual(a[0],3000)
+                    self.assertEqual(a[n-1],6000)
+                    self.assertTrue(np.all(np.diff(a[:n])>=0))
+                    self.assertTrue(np.all(a[n:]==6000))
+                    level.set(.1)
+                    a=exchange()
+                    self.assertEqual(a[0],6000)
+                    self.assertEqual(a[n-1],1200)
+                    self.assertTrue(np.all(np.diff(a[:n])<=0))
+                    level.set(0)
+                    offset=b.offset
+                    self.assertFalse(np.any(exchange()))
+                    self.assertGreater(b.offset,offset)
+                    self.assertEqual(b.applied_gain,0)
+                    level.set(.5)
+                    a=exchange()
+                    self.assertEqual(a[0],0)
+                    self.assertEqual(a[n-1],6000)
+                    self.assertTrue(np.all(a[n:]==6000))
+
     def test_live_strength_slew(self):
         control=LiveStrength(.65)
         control.set(1.)
