@@ -184,6 +184,88 @@ class DesktopDSP(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"Device busy"):
             Live(LIB,1,2,1,(0,0,0,0,.5),0,monitor=(3,1),audio=audio)
         self.assertTrue(all(s.closed for s in audio.opened))
+    def test_full_live_compute_budget(self):
+        import time
+        from live import Live
+        class Audio:
+            class CallbackAbort(Exception):pass
+            class Stream:
+                def start(self):self.active=True
+                def abort(self):self.active=False
+                def close(self):self.active=False
+            def RawStream(self,**kw):return self.Stream()
+            def RawOutputStream(self,**kw):return self.Stream()
+        source=[array.array("h",[int(22000*math.sin(2*math.pi*155*(k*FRAME+i)/48000))
+                      for i in range(FRAME)]).tobytes() for k in range(32)]
+        clip=array.array("h",[22000,-22000]*(FRAME*25)).tobytes()
+        for mode in (2,4,8,10):
+            for channels in (1,2):
+                live=Live(LIB,1,2,channels,(-5,-3,.5,0,.8),mode,
+                          blend=(("Robot",mode,4,2,.5,1),50),monitor=(3,2),audio=Audio())
+                times=[];energy=0
+                try:
+                    out=bytearray(FRAME*channels*2);mon=bytearray(FRAME*4)
+                    for k in range(400):
+                        if k%50==0:live.board.play(clip,.5)
+                        if k%100==75:live.set_muted(True)
+                        if k%100==80:live.set_muted(False)
+                        live.blend=(live.blend[0],k%101)
+                        t=time.perf_counter()
+                        live.callback(source[k%32],out,FRAME,None,False)
+                        live.monitor_callback(mon,FRAME,None,False)
+                        times.append((time.perf_counter()-t)*1000)
+                        a=array.array("h",out);b=array.array("h",mon)
+                        self.assertEqual(len(a),FRAME*channels)
+                        self.assertEqual(b[::2],b[1::2])
+                        if channels==2:self.assertEqual(a[::2],a[1::2])
+                        if live.muted:self.assertFalse(any(out) or any(mon))
+                        energy+=sum(v*v for v in a)
+                    self.assertGreater(energy,0)
+                    self.assertEqual(live.health(),(None,None))
+                    self.assertEqual(live.blocks,400)
+                    self.assertEqual(live.monitor_buffer.overruns,0)
+                    times.sort()
+                    print("Full LIVE mode=%d channels=%d blocks=%d p95_ms=%.3f max_ms=%.3f over_10ms=%d (simulated devices)"%
+                          (mode,channels,len(times),times[int(len(times)*.95)],times[-1],sum(t>10 for t in times)))
+                finally:live.close()
+
+    def test_malformed_callback_byte_lengths(self):
+        from live import Live
+        class Audio:
+            class CallbackAbort(Exception):pass
+            class Stream:
+                def start(self):self.active=True
+                def abort(self):self.active=False
+                def close(self):self.active=False
+            def RawStream(self,**kw):return self.Stream()
+            def RawOutputStream(self,**kw):return self.Stream()
+        for channels in (1,2):
+            for input_bytes,output_bytes in ((FRAME*2-2,FRAME*channels*2),
+                                             (FRAME*2,FRAME*channels*2-2),
+                                             (FRAME*2,FRAME*channels*2+2)):
+                live=Live(LIB,1,2,channels,(0,0,0,0,.5),0,audio=Audio())
+                try:
+                    out=bytearray([255])*output_bytes
+                    with self.assertRaises(Audio.CallbackAbort):
+                        live.callback(bytes(input_bytes),out,FRAME,None,False)
+                    self.assertEqual(len(out),output_bytes)
+                    self.assertFalse(any(out))
+                    self.assertTrue(live.stop_event.is_set())
+                    self.assertEqual(live.blocks,0)
+                finally:live.close()
+            live=Live(LIB,1,2,channels,(0,0,0,0,.5),0,monitor=(3,2),audio=Audio())
+            try:
+                out=bytearray([255])*(FRAME*4-2)
+                with self.assertRaises(Audio.CallbackAbort):live.monitor_callback(out,FRAME,None,False)
+                self.assertEqual(len(out),FRAME*4-2)
+                self.assertFalse(any(out))
+                self.assertFalse(live.stop_event.is_set())
+                self.assertTrue(live.monitor_error)
+                main=bytearray(FRAME*channels*2)
+                live.callback(array.array("h",[12000]*FRAME).tobytes(),main,FRAME,None,False)
+                self.assertEqual(live.blocks,1)
+            finally:live.close()
+
     def test_background_render_task(self):
         import threading
         from live import start_render_task
