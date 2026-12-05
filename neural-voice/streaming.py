@@ -262,7 +262,7 @@ class AudioBuffers:
     def software_delay_ms(self):
         # Callback owns the coherent counter snapshot. No device/driver delay,
         # and no estimate until the first processed block is actually emitted.
-        return None if self.error or self._software_delay_ms is None else self._software_delay_ms+OUTPUT_RESAMPLER_DELAY_MS
+        return None if self.error or self._software_delay_ms is None else round(self._software_delay_ms+OUTPUT_RESAMPLER_DELAY_MS)
     def exchange(self,indata,outdata,frames):
         if frames!=BLOCK or len(indata)!=BLOCK*2 or len(outdata)!=len(self.silence):
             self.error="Unexpected audio block size"
