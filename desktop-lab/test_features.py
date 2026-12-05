@@ -57,6 +57,13 @@ class FeatureTests(unittest.TestCase):
             b.play(clip,.5)
             with self.assertRaises(ValueError):
                 b.mix(out,channels,master_gain=float("nan"))
+    def test_blend_pcm(self):
+        a=array.array("h",[32767,-32768,1000,-1000]);b=array.array("h",[-32768,32767,3000,-3000])
+        blend_pcm16(a,b,25);self.assertEqual(a.tolist(),[16383,-16384,1500,-1500])
+        blend_pcm16(a,b,100);self.assertEqual(a.tolist(),b.tolist())
+        blend_pcm16(a,b,0);self.assertEqual(a.tolist(),b.tolist())
+        with self.assertRaises(ValueError):blend_pcm16(a,b,101)
+        with self.assertRaises(ValueError):blend_pcm16(a,b[:1],50)
     def test_device_catalog(self):
         raw=[{"name":"USB Mic","hostapi":0,"max_input_channels":1,"max_output_channels":0},
              {"name":"CABLE Input","hostapi":0,"max_input_channels":0,"max_output_channels":2},

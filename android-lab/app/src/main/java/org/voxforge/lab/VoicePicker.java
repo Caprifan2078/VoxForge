@@ -15,6 +15,8 @@ final class VoicePicker extends LinearLayout {
     private final SharedPreferences prefs;
     private int selected=0;
     private boolean onlyFavorites=false;
+    private int category=0;
+    void category(int n){category=n;filter(query,onlyFavorites);}
     private String query="";
     private final TextView empty,count;
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
@@ -44,7 +46,7 @@ final class VoicePicker extends LinearLayout {
         query=s==null?"":s;onlyFavorites=favorites;int found=0;
         String[] terms=VoiceCatalog.queryTerms(query);
         for(int i=0;i<buttons.length;i++){
-            boolean match=(!favorites||favorite(i))&&VoiceCatalog.matches(i,terms);
+            boolean match=(!favorites||favorite(i))&&VoiceCatalog.matches(i,terms)&&(category==0||(category==1)==VoiceCatalog.classic(i));
             buttons[i].setVisibility(match?VISIBLE:GONE);if(match)found++;
         }
         for(int i=0;i<rows.length;i++){boolean any=false;for(int j=i*2;j<Math.min(i*2+2,buttons.length);j++)any|=buttons[j].getVisibility()==VISIBLE;rows[i].setVisibility(any?VISIBLE:GONE);}

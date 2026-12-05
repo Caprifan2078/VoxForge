@@ -22,8 +22,23 @@ final class VoiceCatalog {
         new Voice("alien","Пришелец","Пульсирующий инопланетный голос",4,5,-4,0,4),
         new Voice("megaphone","Мегафон","Громкий, перегруженный звук",4,0,0,0,5),
         new Voice("spectre","Призрак","Дрожащий низкий тембр",4,-3,-4,0,6),
-        new Voice("warm","Тёплый голос","Мягкий насыщенный тембр",4,-2,-1,0,7)
+        new Voice("warm","Тёплый голос","Мягкий насыщенный тембр",4,-2,-1,0,7),
+        new Voice("male","Низкий мужской","Низкий естественный тон",4,-4,-1,0,0),
+        new Voice("female","Высокий женский","Светлый тембр",4,5,3,0,0),
+        new Voice("child","Детский","Высокий лёгкий голос",4,7,4,0,0),
+        new Voice("helium","Гелий","Очень высокий тон",4,12,6,0,0),
+        new Voice("anime","Аниме · юный герой","Стилизованный голос",4,6,2,0,0),
+        new Voice("orc","Фэнтези · орк","Грубый низкий голос",4,-7,-5,0,5),
+        new Voice("lord","Космоопера · лорд","Мрачный металлический голос",4,-6,-2,0,1),
+        new Voice("orator","Сатирический оратор","Условная пародийная манера",4,-1,-2,0,7)
     };
+    static boolean classic(int i){
+        switch(valid(i)){case 0:case 1:case 2:case 6:case 7:case 9:case 10:case 11:case 16:case 17:case 18:case 19:return true;default:return false;}
+    }
+    static void blend(short[] a,short[] b,int percent){
+        if(a.length!=b.length||percent<0||percent>100)throw new IllegalArgumentException("Invalid blend");
+        for(int i=0;i<a.length;i++)a[i]=(short)Math.round((a[i]*(100-percent)+b[i]*percent)/100.0);
+    }
     // Search aliases follow stable voice IDs, never the translated display name or array position.
     private static String aliases(String id){
         switch(id){

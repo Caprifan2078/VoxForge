@@ -91,6 +91,16 @@ class Soundboard:
                 out[j]=max(-32768,min(32767,out[j]+value))
         self.position+=count
 
+def blend_pcm16(primary, secondary, percent):
+    """Mix two equal-length PCM16 buffers with bounded convex weights."""
+    if type(percent) is not int or not 0<=percent<=100:
+        raise ValueError("Invalid blend percentage")
+    a=memoryview(primary).cast("B").cast("h")
+    b=memoryview(secondary).cast("B").cast("h")
+    if len(a)!=len(b):raise ValueError("Mismatched audio buffers")
+    for i in range(len(a)):
+        a[i]=round((a[i]*(100-percent)+b[i]*percent)/100)
+
 def device_catalog(devices,hosts,defaults=(-1,-1)):
     """Readable audio labels. Never select or open a device implicitly."""
     rows=[];inputs={};outputs={}

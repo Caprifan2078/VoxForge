@@ -27,3 +27,6 @@ F1–F12 select the first twelve built-in processed voices while the LIVE Studio
 
 ## Classic-first correction
 Built-in pitch/character effects use Signalsmith PitchFast (mode 4) without RNNoise. Original is dry; Clean is explicitly RNNoise. Custom presets opt into RNNoise only with nonzero noise suppression. Saved custom presets retain existing settings. If multiple VB-CABLE pairs are available, explicitly select the wanted playback endpoint before clicking Configure Discord. XLR/USB input remains a physical recording endpoint; hardware loopback must be selected manually. Actual audio quality, end-to-end delay, and interface/Discord compatibility still need hardware verification.
+
+## Voice studio: preview and mixer
+The Classic/Characters/My library filter preserves F1–F12. The two-layer mixer runs two independent PitchFast engines with equal declared DSP latency, then combines PCM with bounded convex weights. It is not a chain of effects, and adds CPU load. Desktop Hear Myself uses explicitly chosen recognized headphones on the selected API; the Discord route is restored when stopped, with safety confirmation reset. Android LIVE is headphone monitoring, not a system-wide microphone. Character presets are generic stylizations, not celebrity voice clones. No hardware or listening verification yet.
