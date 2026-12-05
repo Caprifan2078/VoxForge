@@ -173,6 +173,10 @@ class AudioBuffers:
         try:self.output.put_nowait(pcm.tobytes())
         except queue.Full:raise RuntimeError("Output backlog; stopped")
 
+class SilentActiveOutput(ValueError):
+    """A valid model buffer lost speech in this profile's emitted interval."""
+
+
 def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_counter,rounds=3):
     """Warmup plus 3 timed calls on the selected reference, before mic opens.
     This is a conservative screening test, not a hardware latency guarantee."""
@@ -207,7 +211,7 @@ def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_c
         emitted=z[config.context:config.context+config.hop]
         output_rms=float(np.sqrt(np.mean(emitted.astype(np.float64)**2)))
         if output_rms<.0001:
-            raise ValueError("Neural LIVE preflight produced effectively silent active audio")
+            raise SilentActiveOutput("Neural LIVE preflight produced effectively silent active audio")
         if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
         if i:times.append(elapsed)
     # Reserve 20% for OS scheduling, resampling, callbacks and variation.
@@ -215,20 +219,31 @@ def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_c
     return {"max_seconds":max(times),"limit_seconds":limit,"eligible":max(times)<=limit,"measured_calls":len(times)}
 
 def auto_profile(probe,cancel=lambda:False):
-    """Probe the shared one-second context once, then the stable context if needed."""
-    if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
-    fast=probe(RAPID)
-    elapsed=fast["max_seconds"]
-    if not math.isfinite(elapsed) or elapsed<0:raise ValueError("Invalid preflight timing")
-    if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
-    for profile in (RAPID,FAST):
-        if elapsed<=profile.hop_ms*.8/1000:return profile
-    stable=probe(STABLE)
-    elapsed=stable["max_seconds"]
-    if not math.isfinite(elapsed) or elapsed<0:raise ValueError("Invalid preflight timing")
-    if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
-    if elapsed<=STABLE.hop_ms*.8/1000:return STABLE
-    raise RuntimeError(f"CPU не успевает даже в стабильном режиме ({elapsed*1000:.0f} мс). Микрофон не открыт. Используйте быстрый DSP LIVE или другой CPU/GPU.")
+    """Admit only profiles that passed their own emitted-speech and CPU checks.
+
+    RAPID and FAST share a model window length but emit different intervals.
+    A successful RAPID probe cannot establish FAST output quality or timing.
+    Only a profile-specific loss of speech is recoverable; malformed output,
+    device/model errors and cancellation must never be treated as fallback.
+    """
+    failures=[]
+    for profile in (RAPID,FAST,STABLE):
+        if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
+        try:
+            result=probe(profile)
+        except SilentActiveOutput:
+            if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
+            failures.append(f"{profile.hop_ms} мс: потеря активной речи")
+            continue
+        if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
+        elapsed=result["max_seconds"]
+        if not math.isfinite(elapsed) or elapsed<0:raise ValueError("Invalid preflight timing")
+        limit=profile.hop_ms*.8/1000
+        if elapsed<=limit:return profile
+        failures.append(f"{profile.hop_ms} мс: CPU {elapsed*1000:.0f}/{limit*1000:.0f} мс")
+    raise RuntimeError("Ни один автоматический профиль LIVE не прошёл проверку ("+
+                       "; ".join(failures)+"). Микрофон не открыт. Используйте быстрый DSP LIVE.")
+
 
 def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None,output_level=None,strength_control=None):
     """Actual mic -> selected output. Delayed prototype; requires physical testing."""
