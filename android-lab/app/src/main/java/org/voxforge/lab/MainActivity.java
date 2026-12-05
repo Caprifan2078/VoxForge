@@ -32,6 +32,8 @@ public final class MainActivity extends Activity {
     private final RouteGuard routeGuard=new RouteGuard();
     private final Object outputGate=new Object();
     private final RouteGuard.MonitorMute monitorMute=new RouteGuard.MonitorMute();
+    // Guarded by outputGate; avoid redundant AudioTrack volume calls each frame.
+    private boolean outputAudible;
     private Thread worker;
     private boolean visible;
     private UiStyle.Choice mode;
@@ -236,12 +238,17 @@ public final class MainActivity extends Activity {
         for(AudioDeviceInfo d:outputs())if(d.getId()==id&&(isHeadphone(d)||d.getType()==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))return d;
         return null;
     }
+    private void setOutputAudible(AudioTrack track,boolean audible){
+        if(outputAudible==audible)return;
+        if(track.setVolume(audible?1f:0f)!=AudioTrack.SUCCESS)throw new IllegalStateException("Не удалось изменить громкость выхода");
+        outputAudible=audible;
+    }
     private void toggleMute(){
         synchronized(outputGate){
             AudioTrack track=activeOutput;
             if(!running||track==null||routeGuard.isStopped())return;
             try{
-                track.setVolume(0);
+                setOutputAudible(track,false);
                 monitorMute.toggle(track.getBufferSizeInFrames()+FRAME);
                 muteButton.setText(monitorMute.muted()?"Вернуть звук":"Без звука");
                 muteButton.setContentDescription(monitorMute.muted()?"Вернуть звук мониторинга":"Отключить звук мониторинга");
@@ -307,7 +314,7 @@ public final class MainActivity extends Activity {
         routeGuard.stop();running=false;
         synchronized(outputGate){
             AudioTrack t=activeOutput;
-            if(t!=null)try{t.setVolume(0);}catch(RuntimeException ignored){}
+            if(t!=null)try{setOutputAudible(t,false);}catch(RuntimeException ignored){}
         }
         if(worker!=null){stop.setEnabled(false);muteButton.setEnabled(false);status.setText("Остановка…");}
     }
@@ -347,12 +354,15 @@ public final class MainActivity extends Activity {
             if(target!=null){
             out=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(speaker?AudioAttributes.USAGE_VOICE_COMMUNICATION:AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(outf).setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(Math.max(minOut,FRAME*4)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build();
             if((rec!=null&&rec.getState()!=AudioRecord.STATE_INITIALIZED)||out.getState()!=AudioTrack.STATE_INITIALIZED||!out.setPreferredDevice(target))throw new IllegalStateException("Не удалось открыть выбранное аудиоустройство");
-            activeOutput=out;out.setVolume(0);
+            synchronized(outputGate){
+                if(out.setVolume(0)!=AudioTrack.SUCCESS)throw new IllegalStateException("Не удалось отключить выход при запуске");
+                outputAudible=false;activeOutput=out;
+            }
             final AudioTrack tracked=out;
             out.addOnRoutingChangedListener((router)->{
                 synchronized(outputGate){
                     if(activeOutput==tracked&&!routeGuard.observe(safeRoute(tracked,target))){
-                        try{tracked.setVolume(0);}catch(RuntimeException ignored){}
+                        try{setOutputAudible(tracked,false);}catch(RuntimeException ignored){}
                     }
                 }
             },new android.os.Handler(getMainLooper()));
@@ -377,7 +387,7 @@ public final class MainActivity extends Activity {
                 lastInput=System.nanoTime();
                 pos+=n;if(pos<FRAME)continue;pos=0;
                 if(speaker&&overload.observe(in)){
-                    routeGuard.stop();synchronized(outputGate){if(out!=null)out.setVolume(0);}
+                    routeGuard.stop();synchronized(outputGate){if(out!=null)setOutputAudible(out,false);}
                     throw new IllegalStateException("Длительная перегрузка микрофона. Уменьшите громкость динамика.");
                 }
                 long a=System.nanoTime();
@@ -400,7 +410,7 @@ public final class MainActivity extends Activity {
                     // UI mute action, so a stale callback cannot restore volume.
                     synchronized(outputGate){
                         boolean allowed=routeGuard.observe(safeRoute(out,target))&&running&&monitorMute.allowsSound();
-                        out.setVolume(allowed?1:0);
+                        setOutputAudible(out,allowed);
                         w=out.write(allowed?wet:zeros,offset,FRAME-offset,AudioTrack.WRITE_NON_BLOCKING);
                         if(!allowed&&w>0)monitorMute.wroteSilence(w);
                     }
@@ -425,7 +435,7 @@ public final class MainActivity extends Activity {
             routeGuard.stop();running=false;
             synchronized(outputGate){
                 activeOutput=null;monitorMute.reset();
-                if(out!=null){try{out.setVolume(0);}catch(RuntimeException ignored){}}
+                if(out!=null){try{out.setVolume(0);}catch(RuntimeException ignored){}}outputAudible=false;
             }
             if(out!=null){try{out.pause();out.flush();}catch(RuntimeException ignored){}try{out.release();}catch(RuntimeException ignored){}}
             if(aec!=null){try{aec.release();}catch(RuntimeException ignored){}}

@@ -337,13 +337,14 @@ class App:
     def configure_mix(self):
         if self.live:
             if self.live.second is None or self.blend is None:return
+            session=self.live
             dialog=tk.Toplevel(self.root);dialog.title("Баланс LIVE");dialog.transient(self.root);dialog.grab_set()
             body=ttk.Frame(dialog,padding=18);body.pack(fill="both",expand=True)
             ttk.Label(body,text="Второй голос: "+self.blend[0][0]).pack(anchor="w")
             value=tk.IntVar(value=self.blend[1])
             def apply(v):
                 n=int(float(v))
-                if self.live is None or self.live.second is None:return
+                if self.live is not session or session.second is None:return
                 self.blend=(self.blend[0],n);self.live.blend=self.blend
                 self.mix_btn.configure(text="Микшер · "+str(n)+"%")
             tk.Scale(body,from_=0,to=100,orient="horizontal",variable=value,command=apply,length=260).pack(fill="x")
@@ -458,8 +459,16 @@ class App:
         if not 0<=index<len(self.custom):return
         if not notice(self.root,"Удалить голос?","Собственный пресет будет удалён с этого устройства.",confirm=True):return
         try:
+            removed=self.custom[index]
             values=self.custom[:index]+self.custom[index+1:]
-            save_presets(preset_path(),values);self.custom=values;self.presets=list(PRESETS)+values
+            if not self.qa:save_presets(preset_path(),values)
+            self.custom=values;self.presets=list(PRESETS)+values
+            if self.blend is not None and self.blend[0]==removed:
+                self.blend=None;self.mix_btn.configure(text="Микшер · выкл.")
+            self.favorites.discard(removed[0].casefold())
+            if not self.qa:
+                try:save_favorites(favorites_path(),self.favorites)
+                except Exception as e:self.status.set("Голос удалён, но избранное не сохранено: "+str(e))
             self.category.set("Все");self.search.set("");self.update_catalog(0)
         except Exception as e:notice(self.root,"Пресет",str(e))
     def open_clip(self):
@@ -483,6 +492,7 @@ class App:
             self.live.settings=self.voice_settings(self.active_voice)
     def start(self):
         if self.live or self.wav_job is not None:return
+        if not self.preset.curselection():self.status.set("Выберите голос перед запуском LIVE.");return
         try:
             if not self.safe.get():raise ValueError("Подтвердите безопасный выход")
             i=self.inputs[self.input.get()];o=self.outputs[self.output.get()]
@@ -517,8 +527,11 @@ class App:
                 except Exception:self.status.set("Микрофон активен. Не удалось сохранить выбор устройств.")
         except Exception as e: self.status.set("Не удалось запустить: "+str(e))
     def stop(self):
-        live,self.live=self.live,None
-        previous=self.active_voice;self.active_voice=None
+        live=self.live;previous=self.active_voice
+        # Restore visibility while the active selection still owns its tuning.
+        if live is not None and previous is not None and previous not in self.visible_indices:
+            self.category.set("Все");self.search.set("");self.update_catalog(previous)
+        self.live=None;self.active_voice=None
         if live:
             try:live.close()
             except Exception as e:self.status.set("Ошибка остановки: "+str(e))
@@ -644,7 +657,14 @@ def main():
             app.quick_voice(4);before=app.live.settings
             app.preset.selection_clear(0,"end");app.preset.selection_set(0);app.change_voice()
             if app.active_voice!=5 or app.selected_index()!=5 or app.live.settings!=before:raise AssertionError("Unsafe mode switch not rejected")
-            app.live=None;app.active_voice=None
+            app.tune_pitch.set(1.75);app.apply_tuning()
+            app.search.set("darth vader")
+            app.live.close=lambda:None
+            app.stop()
+            if app.selected_index()!=5 or app.tune_pitch.get()!=1.75 or app.search.get():raise AssertionError("Stop lost hidden active voice")
+            app.search.set("nonexistent");app.start()
+            if app.live is not None or "Выберите голос" not in app.status.get():raise AssertionError("Empty catalog start")
+            app.search.set("");app.quick_voice(4)
             app.gain.set(0);app.set_gain()
             if "0%" not in app.gain_label.get():raise AssertionError("Master gain UI failed")
             root.destroy()
