@@ -7,6 +7,49 @@ import wave
 from features import *
 
 class FeatureTests(unittest.TestCase):
+    def test_live_device_health(self):
+        from live import Live
+        from threading import Event
+        from types import SimpleNamespace
+        class Broken:
+            @property
+            def active(self):raise OSError("device removed")
+        def session(main,monitor=None,enabled=False):
+            l=Live.__new__(Live)
+            l.error=l.monitor_error=None
+            l.stop_event=Event()
+            l.stream=main;l.monitor_stream=monitor
+            l._output_state=(False,object() if enabled else None)
+            return l
+        for main in (None,SimpleNamespace(active=False),Broken()):
+            with self.subTest(main=main):
+                l=session(main)
+                error,monitor_error=l.health()
+                self.assertTrue(error);self.assertIsNone(monitor_error)
+                self.assertTrue(l.stop_event.is_set())
+                l.stream=SimpleNamespace(active=True)
+                self.assertEqual(l.health(),(error,None))
+        for monitor in (None,SimpleNamespace(active=False),Broken()):
+            with self.subTest(monitor=monitor):
+                l=session(SimpleNamespace(active=True),monitor,True)
+                error,monitor_error=l.health()
+                self.assertIsNone(error);self.assertTrue(monitor_error)
+                self.assertFalse(l.stop_event.is_set())
+                l.monitor_stream=SimpleNamespace(active=True)
+                self.assertEqual(l.health(),(None,monitor_error))
+                l.stream=Broken()
+                self.assertTrue(l.health()[0])
+                self.assertTrue(l.stop_event.is_set())
+        l=session(SimpleNamespace(active=True),Broken(),False)
+        for _ in range(1000):
+            self.assertEqual(l.health(),(None,None))
+        self.assertFalse(l.stop_event.is_set())
+        l=session(SimpleNamespace(active=True),SimpleNamespace(active=True),True)
+        self.assertEqual(l.health(),(None,None))
+        l.error="DSP callback failed";l.monitor_error="Monitor callback failed"
+        self.assertEqual(l.health(),("DSP callback failed","Monitor callback failed"))
+        self.assertTrue(l.stop_event.is_set())
+
     def test_measured_hints(self):
         bass=("Глубокий бас",4,-5,-3,0,0)
         vader=("Дарт Вейдер · стиль",4,-7,-3,0,10)
