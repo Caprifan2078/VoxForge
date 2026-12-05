@@ -47,8 +47,13 @@ time.sleep(1)
 adb("shell","am","start","-W","-n","org.voxforge.lab/.MainActivity")
 for _ in range(10):
     ns=nodes()
-    if byid("live_start",ns).get("enabled")=="true" and byid("live_stop",ns).get("enabled")=="false":break
+    if byid("live_start",ns).get("enabled")=="true" and byid("live_stop",ns).get("enabled")=="false":
+        status=next((n for n in ns if n.get("resource-id")=="org.voxforge.lab:id/live_status"),None)
+        if status is not None and status.get("text") in ("Остановлено","Готов к запуску"):break
     time.sleep(.5)
-else:raise AssertionError("Microphone session survived background")
+else:
+    adb("pull","/sdcard/live-qa.xml","emulator-qa/live-background-failure.xml")
+    Path("emulator-qa/live-background-failure.png").write_bytes(subprocess.check_output(["adb","exec-out","screencap","-p"],timeout=30))
+    raise AssertionError("Microphone session survived background or transport status not visible")
 assert "LIVE ·" not in byid("live_status",ns).get("text","")
 print("LIVE restart and background stop PASS")

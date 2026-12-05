@@ -50,6 +50,8 @@ public final class MainActivity extends Activity {
     private int voiceIndex=0;
     private TextView status, meter;
     private ProgressBar signal;
+    private ScrollView mainScroll;
+    private boolean returnToTransport;
     private SeekBar monitorLevel;
     private TextView monitorLabel;
     private Button muteButton;
@@ -72,7 +74,7 @@ public final class MainActivity extends Activity {
         // Keep only the transport pinned on tall displays; all other
         // controls share one scroll viewport, including the keyboard case.
         LinearLayout header=new LinearLayout(this);header.setOrientation(LinearLayout.VERTICAL);
-        ScrollView full=new ScrollView(this);full.setFillViewport(true);full.addView(root);
+        ScrollView full=new ScrollView(this);mainScroll=full;full.setFillViewport(true);full.addView(root);
         if(compact)root.addView(header);else shell.addView(header);
         shell.addView(full,new LinearLayout.LayoutParams(-1,0,1));
         shell.setFocusableInTouchMode(true);shell.requestFocus();
@@ -80,7 +82,7 @@ public final class MainActivity extends Activity {
         header.addView(text("CLASSIC · OFFLINE  /  Голосовая студия",13,0xffb7c8d8));
         LinearLayout liveCard=new LinearLayout(this);liveCard.setOrientation(LinearLayout.VERTICAL);liveCard.setBackground(UiStyle.bg(liveCard,0xff172431,0xff304252));liveCard.setPadding(dp(9),dp(6),dp(9),dp(6));
         LinearLayout.LayoutParams liveCardLp=new LinearLayout.LayoutParams(-1,-2);liveCardLp.setMargins(0,dp(6),0,dp(6));root.addView(liveCard,liveCardLp);
-        status=text("Готов к запуску",14,0xffedf5fb);status.setId(R.id.live_status);liveCard.addView(status);
+        status=text("Готов к запуску",14,0xffedf5fb);status.setId(R.id.live_status);status.setMaxLines(2);header.addView(status);
         LinearLayout transport=new LinearLayout(this);transport.setOrientation(LinearLayout.HORIZONTAL);
         start=new Button(this);start.setId(R.id.live_start);start.setText("● LIVE");UiStyle.action(start,true,false);
         stop=new Button(this);stop.setText("■ Стоп");stop.setId(R.id.live_stop);UiStyle.action(stop,false,true);stop.setEnabled(false);
@@ -215,8 +217,17 @@ public final class MainActivity extends Activity {
         });
     }
     private void updateFavorite(){if(picker==null)return;boolean saved=picker.favorite(voiceIndex);favorite.setText(saved?"★":"☆");favorite.setContentDescription(saved?"Убрать из избранного":"Добавить в избранное");}
-    @Override protected void onStart(){super.onStart();visible=true;}
-    @Override protected void onStop(){visible=false;pendingRoute=-2;stopDemo();halt();super.onStop();}
+    @Override protected void onStart(){
+        super.onStart();visible=true;
+        if(returnToTransport&&mainScroll!=null){
+            returnToTransport=false;
+            mainScroll.post(()->{if(visible)mainScroll.scrollTo(0,0);});
+        }
+    }
+    @Override protected void onStop(){
+        returnToTransport=worker!=null||running;
+        visible=false;pendingRoute=-2;stopDemo();halt();super.onStop();
+    }
     private void stopDemo(){MediaPlayer m=preview;preview=null;if(m!=null)m.release();if(demo!=null)demo.setText("▶ Послушать пример");}
     private void playDemo(){
         if(worker!=null||!visible)return;
