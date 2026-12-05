@@ -322,7 +322,7 @@ def main(qa=None):
     for name,value in (("Речь · 25%",25),("Баланс · 65%",65),("Тембр · 100%",100)):
         btn=ttk.Button(strength_row,text=name,command=lambda v=value:conditioned_preset(v));btn.pack(side="left",expand=True,fill="x",padx=2)
         widgets.append(btn);strength_buttons.append(btn)
-    audition_btn=ttk.Button(studio_action,text="Сравнить 3 варианта",command=lambda:begin_audition());audition_btn.pack(side="right",fill="x",expand=True,padx=(4,0));widgets.append(audition_btn)
+    audition_btn=ttk.Button(studio_action,text="Сравнить 25 / 65 / 100%",command=lambda:begin_audition("clarity"));audition_btn.pack(side="right",fill="x",expand=True,padx=(4,0));widgets.append(audition_btn)
     match_volume=tk.BooleanVar(value=True)
     volume_btn=ttk.Checkbutton(advanced,text="Согласовать громкость результата с исходником",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
     clarity_btn=ttk.Checkbutton(recording,text="WAV · подготовка уровня речи",variable=clarity_mode);clarity_btn.pack(anchor="w");widgets.append(clarity_btn)
@@ -483,9 +483,10 @@ def main(qa=None):
         if busy:return
         if not consent.get() or not all(vals[k].get() for k in ("models","source","reference")):
             status.set("Для сравнения выберите исходную речь, образец и подтвердите разрешение.");return
-        if kind not in ("strength","mix"):raise ValueError("Unknown comparison")
+        if kind not in ("strength","mix","clarity"):raise ValueError("Unknown comparison")
         args={k:vals[k].get() for k in ("models","source","reference")};args["comparison"]=kind
         threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;amount=round(strength.get())/100
+        if kind=="clarity":speech_mode=True;wet=1.;level=True
         busy=True;cancelled.clear();comparison_step=1;stop_audio()
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled");stop.configure(state="normal")
@@ -499,7 +500,7 @@ def main(qa=None):
                 temp=tempfile.TemporaryDirectory(prefix="vox-audition-")
                 model=get_model(args["models"],threads,pooled,speech_mode)
                 if kind=="mix":rows=audition_mix(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level)
-                else:rows=audition(model,args["source"],args["reference"],temp.name,cancelled.is_set,progress,trim,level,wet_mix=wet)
+                else:rows=audition(model,args["source"],args["reference"],temp.name,cancelled.is_set,progress,trim,level,wet_mix=wet,strengths=(.25,.65,1.) if kind=="clarity" else (.45,.65,1.))
                 if cancelled.is_set():raise InterruptedError("Сравнение отменено")
                 results.put((True,("audition",temp,rows,args)))
             except Exception as e:
@@ -513,6 +514,7 @@ def main(qa=None):
         panel=ttk.Frame(dialog,padding=16);panel.pack(fill="both",expand=True)
         ttk.Label(panel,text="Выберите голос на слух",font=("Segoe UI",16,"bold")).pack(anchor="w")
         description=(f"Один результат модели, три смеси с исходной речью. Тембр: {rows[0]['strength']}%. Только для WAV." if mix_comparison else f"Одна фраза, три силы преобразования. Смесь: {rows[0]['wet_mix']*100:.0f}% нейросеть.")
+        if args.get("comparison")=="clarity":description+=" Подготовка речи включена, исходник не подмешивается."
         ttk.Label(panel,text=description+" Сходство не оценивается автоматически.",wraplength=440).pack(anchor="w",pady=6)
         controls=ttk.Frame(panel);controls.pack(fill="x")
         ttk.Button(controls,text="▶ Исходник",command=lambda:play_file(args["source"])).pack(side="left")
@@ -525,7 +527,10 @@ def main(qa=None):
             if mix_comparison:
                 value=round(row["wet_mix"]*100);set_wet(value);message=f"Смесь WAV: {value}% нейросеть. LIVE не изменён."
             else:
-                value=row["strength"];set_strength(value);message=f"Выбрана сила тембра {value}%. Микрофон выключен."
+                value=row["strength"]
+                if args.get("comparison")=="clarity":conditioned_preset(value)
+                else:set_strength(value)
+                message=f"Выбран тембр {value}%. Микрофон выключен."
             dismiss();status.set(message)
         for row in rows:
             bar=ttk.Frame(panel);bar.pack(fill="x",pady=5)
