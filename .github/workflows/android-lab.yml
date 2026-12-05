@@ -208,8 +208,12 @@ jobs:
             adb shell input tap $(cat /tmp/voxlab-click)
             adb shell uiautomator dump /sdcard/voxlab-after.xml
             adb pull /sdcard/voxlab-after.xml emulator-qa/no-headphones.xml
-            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/no-headphones.xml'); assert any('Нужны' in n.get('text','') and 'наушники' in n.get('text','').lower() for n in x.iter('node'))"
-            python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/no-headphones.xml'); n=next(n for n in x.iter('node') if n.get('resource-id')=='org.voxforge.lab:id/main_studio' and n.get('clickable')=='true'); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-studio
+            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/no-headphones.xml'); assert any('Без звука · LIVE' in n.get('text','') for n in x.iter('node')); assert any('Отмена' in n.get('text','') for n in x.iter('node'))"
+            adb exec-out screencap -p > emulator-qa/live-route.png
+            adb shell input keyevent 4
+            adb shell uiautomator dump /sdcard/voxlab-after.xml
+            adb pull /sdcard/voxlab-after.xml emulator-qa/route-cancel.xml
+            python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/route-cancel.xml'); n=next(n for n in x.iter('node') if n.get('resource-id')=='org.voxforge.lab:id/main_studio' and n.get('clickable')=='true'); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-studio
             adb shell input tap $(cat /tmp/voxlab-studio)
             adb shell uiautomator dump /sdcard/voxlab-studio.xml
             adb pull /sdcard/voxlab-studio.xml emulator-qa/studio.xml

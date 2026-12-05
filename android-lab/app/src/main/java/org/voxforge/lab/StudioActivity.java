@@ -21,7 +21,7 @@ public final class StudioActivity extends Activity {
     private Button record,stop,render,neural,playDry,playWet,export,erase,importWav,tryDemo;
     private TextView resultInfo;
     private String renderedVoice="";
-    private Spinner mode, voice;
+    private UiStyle.Choice mode, voice;
     private int effect;
     private SeekBar pitch,formant,mix,neuralDepth;
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -53,16 +53,13 @@ public final class StudioActivity extends Activity {
         tryDemo=button(root,"Попробовать на примере",()->importSource(()->getAssets().open("voices/original.wav"),true));
         stop=button(root,"■ Стоп",()->{recording=false;cancel=true;stopPlayback();});
         root.addView(label("Выбери готовый голос",18));
-        voice=new Spinner(this);voice.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,VoiceCatalog.labels()));root.addView(voice);
+        voice=new UiStyle.Choice(this,"Голос",VoiceCatalog.labels());root.addView(voice);
         LinearLayout advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);advanced.setVisibility(android.view.View.GONE);
         Button settings=button(root,"Ручные настройки",()->advanced.setVisibility(advanced.getVisibility()==android.view.View.VISIBLE?android.view.View.GONE:android.view.View.VISIBLE));
-        mode=new Spinner(this);mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Оригинал","RNNoise","Signalsmith — студия","Гибрид — студия","Signalsmith — LIVE","Гибрид — LIVE","Адаптивные форманты","Адаптивные форманты + очистка","Отслеживание F0","Отслеживание F0 + очистка"}));mode.setSelection(3);advanced.addView(mode);
+        mode=new UiStyle.Choice(this,"Движок",new String[]{"Оригинал","RNNoise","Signalsmith — студия","Гибрид — студия","Signalsmith — LIVE","Гибрид — LIVE","Адаптивные форманты","Адаптивные форманты + очистка","Отслеживание F0","Отслеживание F0 + очистка"});mode.setSelection(3);advanced.addView(mode);
         pitch=slider(advanced,"Высота", -12,12,0);formant=slider(advanced,"Тембр",-6,6,0);mix=slider(advanced,"Очистка, %",0,100,100);
-        voice.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
-            public void onItemSelected(AdapterView<?> parent,android.view.View view,int n,long id){
-                VoiceCatalog.Voice v=VoiceCatalog.ALL[n];effect=v.effect;mode.setSelection(v.mode);pitch.setProgress(v.pitch+12);formant.setProgress(v.formant+6);mix.setProgress(v.mix);
-            }
-            public void onNothingSelected(AdapterView<?> parent){}
+        voice.onChange(n->{
+            VoiceCatalog.Voice v=VoiceCatalog.ALL[n];effect=v.effect;mode.setSelection(v.mode);pitch.setProgress(v.pitch+12);formant.setProgress(v.formant+6);mix.setProgress(v.mix);
         });
         voice.setSelection(VoiceCatalog.valid(getIntent().getIntExtra("voice",0)));
         render=button(root,"Обработать запись",this::render);

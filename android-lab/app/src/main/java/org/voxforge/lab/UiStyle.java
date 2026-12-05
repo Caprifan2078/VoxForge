@@ -3,11 +3,84 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
-import android.widget.Button;
+import android.widget.*;
+import android.app.Dialog;
+import android.content.Context;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.text.TextWatcher;
+import android.text.Editable;
 final class UiStyle {
-    static int dp(Button b,int n){return Math.round(b.getResources().getDisplayMetrics().density*n);}
-    static GradientDrawable bg(Button b,int color,int stroke){
+    static int dp(View b,int n){return Math.round(b.getResources().getDisplayMetrics().density*n);}
+    static GradientDrawable bg(View b,int color,int stroke){
         GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(b,10));d.setStroke(dp(b,1),stroke);return d;
+    }
+    interface Selection { void selected(int index); }
+    static void field(EditText v){
+        v.setBackground(bg(v,0xff1a2635,0xff40586a));
+        v.setTextColor(0xffedf5fb);v.setHintTextColor(0xffa4b7ca);
+        v.setPadding(dp(v,12),dp(v,7),dp(v,12),dp(v,7));
+    }
+    static void slider(SeekBar s){
+        s.setProgressTintList(ColorStateList.valueOf(0xff69e4d7));
+        s.setThumbTintList(ColorStateList.valueOf(0xff69e4d7));
+        s.setProgressBackgroundTintList(ColorStateList.valueOf(0xff40586a));
+    }
+    static void choose(Context context,String title,String subtitle,String[] names,int selected,Selection choice){
+        Dialog dialog=new Dialog(context);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout panel=new LinearLayout(context);panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(bg(panel,0xff141e2b,0xff40586a));
+        panel.setPadding(dp(panel,16),dp(panel,16),dp(panel,16),dp(panel,12));
+        TextView header=new TextView(context);header.setText(title);header.setTextColor(0xffedf5fb);header.setTextSize(21);header.setTypeface(null,Typeface.BOLD);panel.addView(header);
+        TextView detail=new TextView(context);detail.setText(subtitle);detail.setTextColor(0xffb7c8d8);detail.setTextSize(13);detail.setPadding(0,dp(panel,5),0,dp(panel,12));panel.addView(detail);
+        EditText search=new EditText(context);search.setSingleLine(true);search.setHint("Поиск");field(search);
+        if(names.length>8)panel.addView(search,new LinearLayout.LayoutParams(-1,dp(panel,46)));
+        ScrollView scroll=new ScrollView(context);LinearLayout rows=new LinearLayout(context);rows.setOrientation(LinearLayout.VERTICAL);scroll.addView(rows);
+        int height=Math.min(dp(panel,360),Math.max(dp(panel,120),panel.getResources().getDisplayMetrics().heightPixels/3));
+        panel.addView(scroll,new LinearLayout.LayoutParams(-1,height));
+        Runnable refresh=()->{
+            rows.removeAllViews();
+            String query=search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+            for(int i=0;i<names.length;i++){
+                if(!names[i].toLowerCase(java.util.Locale.ROOT).contains(query))continue;
+                final int index=i;
+                Button row=new Button(context);row.setText((i==selected?"✓  ":"")+names[i]);action(row,i==selected,false);
+                row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);row.setTextSize(14);
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(row,3),0,dp(row,3));rows.addView(row,lp);
+                row.setOnClickListener(v->{dialog.dismiss();choice.selected(index);});
+            }
+            if(rows.getChildCount()==0){TextView empty=new TextView(context);empty.setText("Ничего не найдено");empty.setTextColor(0xffb7c8d8);rows.addView(empty);}
+        };
+        search.addTextChangedListener(new TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){refresh.run();}
+            public void afterTextChanged(Editable e){}
+        });
+        refresh.run();
+        Button cancel=new Button(context);cancel.setText("Отмена");action(cancel,false,false);panel.addView(cancel);cancel.setOnClickListener(v->dialog.dismiss());
+        panel.setFocusableInTouchMode(true);panel.requestFocus();dialog.setContentView(panel);
+        Window window=dialog.getWindow();
+        if(window!=null){window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);}
+        dialog.show();
+        if(window!=null)window.setLayout(Math.min(dp(panel,520),panel.getResources().getDisplayMetrics().widthPixels-dp(panel,24)),-2);
+    }
+    static final class Choice extends Button {
+        private final String title;private final String[] names;private int selected=0;private Selection callback;
+        Choice(Context c,String title,String[] names){
+            super(c);this.title=title;this.names=names.clone();action(this,false,false);setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+            setSelection(0);setOnClickListener(v->choose(c,title,"Выберите один вариант",this.names,selected,this::setSelection));
+        }
+        void setSelection(int index){
+            if(index<0||index>=names.length)return;
+            selected=index;setText(title+"  ·  "+names[index]+"  ⌄");setContentDescription(title+": "+names[index]);
+            if(callback!=null)callback.selected(index);
+        }
+        int getSelectedItemPosition(){return selected;}
+        void onChange(Selection c){callback=c;}
     }
     static void action(Button b,boolean primary,boolean stop){
         int active=primary?0xff69e4d7:stop?0xff56303b:0xff243747;

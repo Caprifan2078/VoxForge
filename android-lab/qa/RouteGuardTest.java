@@ -3,6 +3,9 @@ import java.util.Arrays;
 public final class RouteGuardTest {
     static void req(boolean b,String s){if(!b)throw new AssertionError(s);}
     public static void main(String[] args) throws Exception {
+        req(RouteGuard.monitorGain(1,true)==.10f,"speaker cap");
+        req(RouteGuard.monitorGain(.03f,true)==.03f,"lower gain");
+        req(RouteGuard.monitorGain(Float.NaN,true)==0&&RouteGuard.monitorGain(-1,false)==0,"invalid gain");
         RouteGuard g=new RouteGuard();
         req(!g.observe(false)&&!g.isStopped(),"startup may wait");
         req(g.observe(true),"confirm");

@@ -2,6 +2,7 @@ package org.voxforge.lab;
 import java.util.concurrent.atomic.AtomicInteger;
 /** A confirmed headphone route may never silently resume after loss. */
 final class RouteGuard {
+    static float monitorGain(float value,boolean speaker){if(!Float.isFinite(value))return 0;return Math.max(0,Math.min(speaker?.10f:1f,value));}
     private static final int WAIT=0, CONFIRMED=1, STOPPED=2;
     private final AtomicInteger state=new AtomicInteger(WAIT);
     void reset(){state.set(WAIT);}

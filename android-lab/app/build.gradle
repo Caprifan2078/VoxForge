@@ -7,8 +7,8 @@ android {
         applicationId 'org.voxforge.lab'
         minSdk 26
         targetSdk 35
-        versionCode 13
-        versionName '0.10-neural-studio'
+        versionCode 14
+        versionName '0.11-live-routing'
         testInstrumentationRunner 'org.voxforge.lab.DspInstrumentation'
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64' }
     }
