@@ -4,6 +4,11 @@ on:
     branches: ['lab/**', qa/conditioning-memory-peak-20261205, qa/live-active-window-20261205]
     paths:
       - 'neural-voice/**'
+      - '!neural-voice/meanvc2_onnx_smoke.py'
+      - '!neural-voice/meanvc2_human_qa.py'
+      - '!neural-voice/meanvc2_batch.py'
+      - '!neural-voice/meanvc2_soak.py'
+      - '!neural-voice/README.md'
       - '.github/workflows/neural-voice.yml'
   workflow_dispatch:
 permissions:
