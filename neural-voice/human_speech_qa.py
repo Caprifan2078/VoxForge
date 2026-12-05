@@ -369,7 +369,8 @@ def main():
     out=pathlib.Path(a.report);out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     print("HUMAN AGGREGATE",json.dumps(aggregates,ensure_ascii=False))
-    print("HUMAN MIX AGGREGATE",json.dumps(mix_aggregates,ensure_ascii=False))\n    print("HUMAN SPECTRAL MIX AGGREGATE",json.dumps(spectral_mix_aggregates,ensure_ascii=False))
+    print("HUMAN MIX AGGREGATE",json.dumps(mix_aggregates,ensure_ascii=False))
+    print("HUMAN SPECTRAL MIX AGGREGATE",json.dumps(spectral_mix_aggregates,ensure_ascii=False))
     if a.heldout:
         if len(reliable)!=8 or any(groups.get(g,0)!=HELDOUT_PER_GENDER for g in HELDOUT_GENDERS):
             raise SystemExit("Insufficient balanced eligible heldout speech; no quality conclusion")
