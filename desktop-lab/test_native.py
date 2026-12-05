@@ -105,6 +105,52 @@ class DesktopDSP(unittest.TestCase):
                 self.assertGreater(energy,0)
         times.sort()
         print("Two-engine mixer: 3000 blocks, p95 %.3f ms, max %.3f ms (CI compute only)"%(times[int(len(times)*.95)],times[-1]))
+    def test_live_transport(self):
+        from live import Live
+        class FakeAudio:
+            class CallbackAbort(Exception):pass
+            def __init__(self):self.opened=[];self.fail_main=False
+            class Stream:
+                def __init__(self,owner,kind,config):
+                    self.owner=owner;self.kind=kind;self.config=config
+                    self.active=False;self.closed=False;owner.opened.append(self)
+                def start(self):
+                    if self.kind=="main" and self.owner.fail_main:raise RuntimeError("Device busy")
+                    self.active=True
+                def abort(self):self.active=False
+                def close(self):self.active=False;self.closed=True
+            def RawStream(self,**kw):return self.Stream(self,"main",kw)
+            def RawOutputStream(self,**kw):return self.Stream(self,"monitor",kw)
+        audio=FakeAudio()
+        source=array.array("h",[12000]*FRAME).tobytes()
+        live=Live(LIB,1,2,2,(0,0,0,0,.5),0,monitor=(3,1),audio=audio)
+        try:
+            self.assertEqual(len(audio.opened),2)
+            self.assertEqual(live.stream.config["device"],(1,2))
+            self.assertEqual(live.monitor_stream.config["device"],3)
+            out=bytearray(FRAME*4);monitor=bytearray(FRAME*2)
+            for _ in range(1000):
+                live.callback(source,out,FRAME,None,False)
+                live.monitor_callback(monitor,FRAME,None,False)
+            self.assertEqual(array.array("h",out).tolist(),[6000]*(FRAME*2))
+            self.assertEqual(array.array("h",monitor).tolist(),[3000]*FRAME)
+            self.assertEqual(live.blocks,1000)
+            self.assertEqual(live.monitor_buffer.overruns,0)
+            live.monitor_buffer.push=lambda _:(_ for _ in ()).throw(RuntimeError("Monitor failure"))
+            live.callback(source,out,FRAME,None,False)
+            self.assertEqual(live.monitor_error,"Monitor failure")
+            self.assertFalse(live.stop_event.is_set())
+            self.assertEqual(array.array("h",out)[-1],6000)
+            with self.assertRaises(audio.CallbackAbort):live.monitor_callback(monitor,FRAME,None,False)
+            self.assertFalse(any(monitor))
+            with self.assertRaises(audio.CallbackAbort):live.callback(source,out,FRAME-1,None,False)
+            self.assertFalse(any(out));self.assertTrue(live.stop_event.is_set())
+        finally:live.close()
+        self.assertTrue(all(s.closed for s in audio.opened))
+        audio=FakeAudio();audio.fail_main=True
+        with self.assertRaisesRegex(RuntimeError,"Device busy"):
+            Live(LIB,1,2,1,(0,0,0,0,.5),0,monitor=(3,1),audio=audio)
+        self.assertTrue(all(s.closed for s in audio.opened))
     def test_close(self):
         engine=Engine(LIB,0);engine.close();engine.close()
         with self.assertRaises(RuntimeError):engine.process(bytes(960),bytearray(960),1)
