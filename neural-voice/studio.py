@@ -301,6 +301,7 @@ def main(qa=None):
     field("output","Сохранить результат · WAV","save")
     strength=tk.DoubleVar(value=45)
     clarity_mode=tk.BooleanVar(value=False)
+    live_clarity_mode=tk.BooleanVar(value=False)
     wet_mix=tk.DoubleVar(value=100)
     wet_label=tk.StringVar(value="Смесь записи: 100% нейросеть")
     strength_label=tk.StringVar(value="Сила изменения тембра: 45%")
@@ -325,7 +326,7 @@ def main(qa=None):
     match_volume=tk.BooleanVar(value=True)
     volume_btn=ttk.Checkbutton(advanced,text="Согласовать громкость результата с исходником",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
     clarity_btn=ttk.Checkbutton(recording,text="WAV · подготовка уровня речи",variable=clarity_mode);clarity_btn.pack(anchor="w");widgets.append(clarity_btn)
-    ttk.Label(recording,text="Профили WAV: 25% — меньше ошибок речи, 100% — сильнее тембр. LIVE использует только силу. Сравните на слух.",foreground="#9fb4cb",wraplength=500).pack(anchor="w")
+    ttk.Label(recording,text="Профили WAV: 25% — меньше ошибок речи, 100% — сильнее тембр. LIVE использует отдельную настройку подготовки речи. Сравните на слух.",foreground="#9fb4cb",wraplength=500).pack(anchor="w")
     ttk.Label(advanced,textvariable=wet_label).pack(anchor="w",pady=(6,0))
     def set_wet(value):
         n=max(0,min(100,round(float(value))));wet_mix.set(n)
@@ -341,6 +342,9 @@ def main(qa=None):
         b=ttk.Button(wet_row,text=label,command=action);b.pack(side="left",expand=True,fill="x",padx=2);widgets.append(b)
     mix_audition_btn=ttk.Button(advanced,text="Сравнить смеси · 50 / 75 / 100%",command=lambda:begin_audition("mix"));mix_audition_btn.pack(fill="x",pady=3);widgets.append(mix_audition_btn)
     ttk.Label(advanced,text="Только WAV-обработка. Подмешивание исходника может ослабить сходство или дать фазовые призвуки.",wraplength=480).pack(anchor="w")
+    live_clarity_btn=ttk.Checkbutton(advanced,text="LIVE · подготовка уровня речи (эксперимент)",variable=live_clarity_mode)
+    live_clarity_btn.pack(anchor="w");widgets.append(live_clarity_btn)
+    ttk.Label(advanced,text="Проверяется перед открытием микрофона; может повлиять на задержку. Смесь WAV на LIVE не действует.",wraplength=480).pack(anchor="w")
     trim_ref=tk.BooleanVar(value=False)
     trim_cb=ttk.Checkbutton(advanced,text="Убрать тишину по краям эталона (эксперимент)",variable=trim_ref);trim_cb.pack(anchor="w");widgets.append(trim_cb)
     pooled_ref=tk.BooleanVar(value=False)
@@ -575,6 +579,7 @@ def main(qa=None):
                 route=None;discord_input=None;route_status.set("Выход изменился — настройте заново");raise
             profile=(None,STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID)[profile_choice.current()]
             amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();automatic_cpu=cpu_choice.current()==0;pooled=pooled_ref.get()
+            speech_mode=live_clarity_mode.get()
             if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
             path=Path(vals["models"].get()).resolve();reference_path=vals["reference"].get()
         except Exception as e:status.set(str(e));return
@@ -595,13 +600,14 @@ def main(qa=None):
                 if automatic_cpu:
                     candidates=sorted({1,min(2,os.cpu_count() or 1),default_threads})
                     # No personal recordings or calibration results written to disk.
-                    chosen_threads=auto_threads.select((path,tuple(candidates)),lambda:calibrate(lambda n:get_model(path,n),ref,candidates,cancelled.is_set,publish_progress),cancelled.is_set)
+                    chosen_threads=auto_threads.select((path,tuple(candidates),pooled,speech_mode),lambda:calibrate(lambda n:get_model(path,n,pooled,speech_mode),ref,candidates,cancelled.is_set,publish_progress),cancelled.is_set)
                 if cancelled.is_set():raise InterruptedError("LIVE cancelled before microphone opened")
-                model=get_model(path,chosen_threads,pooled)
+                model=get_model(path,chosen_threads,pooled,speech_mode)
                 devices=current_devices()
                 input_id=confirm_device(input_device,devices);output_id=confirm_device(output_device,devices)
                 stats=live_session(model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match,progress=publish_progress,output_level=live_level,strength_control=live_strength)
                 stats["cpu_threads"]=chosen_threads
+                stats["speech_mode"]=speech_mode
                 results.put((True,("live",stats)))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
@@ -739,6 +745,11 @@ def main(qa=None):
             if not consent.get() or vals["reference"].get()!=str(voices[0][2]):raise AssertionError("Default catalog voice not ready")
             if strength.get()!=45:raise AssertionError("Default strength must start at 45%")
             if wet_mix.get()!=100:raise AssertionError("Default wet mix changed")
+            if live_clarity_mode.get():raise AssertionError("LIVE conditioning must be opt-in")
+            live_clarity_btn.invoke()
+            if not live_clarity_mode.get() or clarity_mode.get():raise AssertionError("LIVE conditioning not independent")
+            live_clarity_btn.invoke()
+            if live_clarity_mode.get():raise AssertionError("LIVE conditioning not disabled")
             clarity_preset()
             if wet_mix.get()!=100 or strength.get()!=25 or not clarity_mode.get() or not match_volume.get():raise AssertionError("Clarity preset failed")
             mixed_preset()
