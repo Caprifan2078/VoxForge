@@ -19,6 +19,11 @@ public final class VoiceSearchTest {
         VoiceCatalog.Settings next=VoiceCatalog.settings(VoiceCatalog.ALL[9]);
         req(old.pitch==-5&&old.effect==0&&next.pitch==-2&&next.effect==1,"preset snapshot");
         req(old.withPitch(6).pitch==6&&old.pitch==-5&&old.withMix(.3f).effect==old.effect,"immutable updates");
+        short[] rampA=new short[480],rampB=new short[480];
+        java.util.Arrays.fill(rampA,(short)10000);java.util.Arrays.fill(rampB,(short)-10000);
+        VoiceCatalog.rampBlend(rampA,rampB,0,100);
+        req(rampA[0]>=9958&&rampA[479]==-10000,"ramp endpoints");
+        for(int i=1;i<480;i++)req(rampA[i]<=rampA[i-1],"monotonic ramp");
         short[] a={32767,-32768,1000,-1000},b={-32768,32767,3000,-3000};
         VoiceCatalog.blend(a,b,25);req(a[0]==16383&&a[1]==-16384&&a[2]==1500&&a[3]==-1500,"PCM blend");
         VoiceCatalog.blend(a,b,100);req(java.util.Arrays.equals(a,b),"100% second");

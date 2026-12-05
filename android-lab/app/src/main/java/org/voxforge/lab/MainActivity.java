@@ -36,7 +36,8 @@ public final class MainActivity extends Activity {
     private Spinner mode;
     private CheckBox oboeInput;
     private Button start, stop, studio, demo, favorite, mixButton;
-    private int mixIndex=-1,mixPercent=35;
+    private int mixIndex=-1;
+    private volatile int mixPercent=35;
     private VoicePicker picker;
     private MediaPlayer preview;
     private int voiceIndex=0;
@@ -161,16 +162,26 @@ public final class MainActivity extends Activity {
         });
     }
     private void chooseMix(){
-        if(worker!=null)return;
+        if(worker!=null){
+            if(mixIndex<0||!running)return;
+            SeekBar slider=new SeekBar(this);slider.setMax(100);slider.setProgress(mixPercent);
+            LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(20),dp(10),dp(20),dp(10));
+            TextView label=text("Второй голос: "+mixPercent+"%",16,Color.WHITE);panel.addView(label);panel.addView(slider);
+            slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                public void onProgressChanged(SeekBar s,int v,boolean user){if(user&&running){mixPercent=v;label.setText("Второй голос: "+v+"%");mixButton.setText("Микшер · "+v+"%");}}
+                public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}
+            });
+            new android.app.AlertDialog.Builder(this).setTitle(VoiceCatalog.ALL[mixIndex].name).setView(panel).setPositiveButton("Готово",null).show();return;
+        }
         String[] names=new String[VoiceCatalog.ALL.length-1];names[0]="Выключить микшер";
         for(int i=2;i<VoiceCatalog.ALL.length;i++)names[i-1]=VoiceCatalog.ALL[i].name;
         new android.app.AlertDialog.Builder(this).setTitle("Второй голос").setItems(names,(d,n)->{
             if(n==0){mixIndex=-1;mixButton.setText("Микшер · выкл.");return;}
-            int next=n+1;SeekBar slider=new SeekBar(this);slider.setMax(98);slider.setProgress(mixPercent-1);
+            int next=n+1;SeekBar slider=new SeekBar(this);slider.setMax(100);slider.setProgress(mixPercent);
             LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(20),dp(10),dp(20),dp(10));
             TextView label=text("Второй голос: "+mixPercent+"%",16,Color.WHITE);panel.addView(label);panel.addView(slider);
-            slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar s,int v,boolean u){label.setText("Второй голос: "+(v+1)+"%");}public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}});
-            new android.app.AlertDialog.Builder(this).setTitle(names[n]).setView(panel).setNegativeButton("Отмена",null).setPositiveButton("Применить",(x,y)->{mixIndex=next;mixPercent=slider.getProgress()+1;mixButton.setText("Микшер · "+mixPercent+"%");}).show();
+            slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar s,int v,boolean u){label.setText("Второй голос: "+v+"%");}public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}});
+            new android.app.AlertDialog.Builder(this).setTitle(names[n]).setView(panel).setNegativeButton("Отмена",null).setPositiveButton("Применить",(x,y)->{mixIndex=next;mixPercent=slider.getProgress();mixButton.setText("Микшер · "+mixPercent+"%");}).show();
         }).show();
     }
     private void updateFavorite(){if(picker==null)return;boolean saved=picker.favorite(voiceIndex);favorite.setText(saved?"★":"☆");favorite.setContentDescription(saved?"Убрать из избранного":"Добавить в избранное");}
@@ -214,7 +225,7 @@ public final class MainActivity extends Activity {
         if(d==null){status.setText("Подключи наушники.");return;}
         int selected=mode.getSelectedItemPosition();
         if(mixIndex>=0&&selected!=4){status.setText("Микшер требует основной голос Classic DSP");return;}
-        mixButton.setEnabled(false);
+        mixButton.setEnabled(mixIndex>=0);
         boolean useOboe=oboeInput.isChecked();oboeInput.setEnabled(false);
         stopDemo();liveMode=selected;picker.setLiveMode(selected);demo.setEnabled(false);favorite.setEnabled(false);routeGuard.reset();running=true;studio.setEnabled(false);start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);
         status.setText("Запуск…");
@@ -239,6 +250,7 @@ public final class MainActivity extends Activity {
             h=create(selected);if(h==0)throw new IllegalStateException("Движок не запустился");
             final int alg=delay(h);
             final VoiceCatalog.Voice extra=mixIndex<0?null:VoiceCatalog.ALL[mixIndex];
+            int lastBlend=mixPercent;
             if(extra!=null){second=create(4);if(second==0||delay(second)!=alg)throw new IllegalStateException("Микшер: несовместимая задержка");}
             int minIn=AudioRecord.getMinBufferSize(RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             int minOut=AudioTrack.getMinBufferSize(RATE,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT);
@@ -282,7 +294,7 @@ public final class MainActivity extends Activity {
                 long a=System.nanoTime();
                 final VoiceCatalog.Settings cfg=settings;
                 if(!processStyled(h,in,wet,cfg.pitch,cfg.formant,cfg.mix,cfg.effect))throw new IllegalStateException("Ошибка DSP");
-                if(extra!=null){if(!processStyled(second,in,other,extra.pitch,extra.formant,0,extra.effect))throw new IllegalStateException("Ошибка второго DSP");VoiceCatalog.blend(wet,other,mixPercent);}
+                if(extra!=null){if(!processStyled(second,in,other,extra.pitch,extra.formant,0,extra.effect))throw new IllegalStateException("Ошибка второго DSP");int targetBlend=mixPercent;VoiceCatalog.rampBlend(wet,other,lastBlend,targetBlend);lastBlend=targetBlend;}
                 long dt=System.nanoTime()-a;sum+=dt;if(dt>10_000_000L)over++;
                 boolean route=routeGuard.observe(safeRoute(out,target));
                 if(!route){if(routeGuard.isStopped()||++routeMiss>100)throw new IllegalStateException("Маршрут в наушники потерян");}

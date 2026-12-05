@@ -64,6 +64,17 @@ class FeatureTests(unittest.TestCase):
         blend_pcm16(a,b,0);self.assertEqual(a.tolist(),b.tolist())
         with self.assertRaises(ValueError):blend_pcm16(a,b,101)
         with self.assertRaises(ValueError):blend_pcm16(a,b[:1],50)
+    def test_ramp_blend(self):
+        for ch in (1,2):
+            a=array.array("h",[10000]*(FRAME*ch));b=array.array("h",[-10000]*(FRAME*ch))
+            ramp_blend_pcm16(a,b,ch,0,100)
+            self.assertLessEqual(abs(a[0]-10000),42)
+            self.assertEqual(a[-1],-10000)
+            self.assertTrue(all(x>=y for x,y in zip(a,a[1:])))
+            if ch==2:self.assertEqual(a[::2],a[1::2])
+            with self.assertRaises(ValueError):ramp_blend_pcm16(a,b,ch,0,101)
+        a=array.array("h",[0]*4);b=array.array("h",[100]*4)
+        ramp_blend_pcm16(a,b,1,25,25);self.assertEqual(a.tolist(),[25]*4)
     def test_monitor_buffer(self):
         for src in (1,2):
             for dst in (1,2):

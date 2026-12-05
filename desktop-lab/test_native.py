@@ -77,7 +77,7 @@ class DesktopDSP(unittest.TestCase):
             outputs.append(b"".join(record))
         self.assertEqual(len(set(outputs[2:])),len(presets)-2)
     def test_two_voice_mixer_stress(self):
-        from features import blend_pcm16
+        from features import ramp_blend_pcm16
         import time
         times=[]
         for channels in (1,2):
@@ -92,12 +92,15 @@ class DesktopDSP(unittest.TestCase):
                     b.process(src,other,channels,4,2,0,1,.5)
                     original=array.array("h",out);secondary=array.array("h",other)
                     ratio=(k//15)%101
-                    blend_pcm16(out,other,ratio)
+                    previous=((k-1)//15)%101 if k else ratio
+                    ramp_blend_pcm16(out,other,channels,previous,ratio)
                     times.append((time.perf_counter()-t)*1000)
                     mixed=array.array("h",out)
                     self.assertLessEqual(max(abs(v) for v in mixed),16384)
                     if channels==2:self.assertEqual(mixed[::2],mixed[1::2])
-                    for j in (0,len(mixed)-1):self.assertEqual(mixed[j],round((original[j]*(100-ratio)+secondary[j]*ratio)/100))
+                    for j in (0,len(mixed)-1):
+                        weight=previous+(ratio-previous)*(j//channels+1)/FRAME
+                        self.assertEqual(mixed[j],round((original[j]*(100-weight)+secondary[j]*weight)/100))
                     energy+=sum(v*v for v in mixed)
                 self.assertGreater(energy,0)
         times.sort()

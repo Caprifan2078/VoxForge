@@ -102,6 +102,22 @@ def blend_pcm16(primary, secondary, percent):
     for i in range(len(a)):
         a[i]=round((a[i]*(100-percent)+b[i]*percent)/100)
 
+def ramp_blend_pcm16(primary, secondary, channels, start, end):
+    """Frame-wise convex mix, identical weights on stereo channels."""
+    if channels not in (1,2) or any(type(p) is not int or not 0<=p<=100 for p in (start,end)):
+        raise ValueError("Invalid ramp")
+    a=memoryview(primary).cast("B").cast("h")
+    b=memoryview(secondary).cast("B").cast("h")
+    if len(a)!=len(b) or len(a)%channels or not len(a):raise ValueError("Mismatched audio buffers")
+    if start==end:
+        blend_pcm16(primary,secondary,end);return
+    frames=len(a)//channels
+    for frame in range(frames):
+        weight=start+(end-start)*(frame+1)/frames
+        for c in range(channels):
+            i=frame*channels+c
+            a[i]=round((a[i]*(100-weight)+b[i]*weight)/100)
+
 class MonitorBuffer:
     """Bounded single-producer/single-consumer PCM queue. CPython deque operations
     are atomic; only the monitor consumer changes the priming state. Never wait

@@ -88,6 +88,14 @@ final class VoiceCatalog {
         if(a.length!=b.length||percent<0||percent>100)throw new IllegalArgumentException("Invalid blend");
         for(int i=0;i<a.length;i++)a[i]=(short)Math.round((a[i]*(100-percent)+b[i]*percent)/100.0);
     }
+    static void rampBlend(short[] a,short[] b,int start,int end){
+        if(a.length!=b.length||a.length==0||start<0||start>100||end<0||end>100)throw new IllegalArgumentException("Invalid ramp");
+        if(start==end){blend(a,b,end);return;}
+        for(int i=0;i<a.length;i++){
+            double w=start+(end-start)*(i+1.0)/a.length;
+            a[i]=(short)Math.round((a[i]*(100-w)+b[i]*w)/100.0);
+        }
+    }
     // Search aliases follow stable voice IDs, never the translated display name or array position.
     private static String aliases(String id){
         switch(id){

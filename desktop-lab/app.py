@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
-from features import Soundboard, load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, blend_pcm16, MonitorBuffer, monitor_choices, voice_matches
+from features import Soundboard, load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, blend_pcm16, ramp_blend_pcm16, MonitorBuffer, monitor_choices, voice_matches
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
@@ -67,7 +67,7 @@ class Live:
         self.max_ms=0.
         self.input_peak=0.
         self.engine=Engine(lib,mode)
-        self.second=None;self.blend=blend
+        self.second=None;self.blend=blend;self.last_blend=blend[1] if blend else 0
         self.board=Soundboard()
         self.channels=channels
         self.settings=settings
@@ -109,7 +109,8 @@ class Live:
             if self.second is not None:
                 p,percent=self.blend
                 self.second.process(indata,self.secondary_buffer,self.channels,*p[2:],settings[-1])
-                blend_pcm16(outdata,self.secondary_buffer,percent)
+                ramp_blend_pcm16(outdata,self.secondary_buffer,self.channels,self.last_blend,percent)
+                self.last_blend=percent
             self.board.mix(outdata,self.channels,master_gain=settings[-1])
             if self.monitor_buffer is not None and not self.monitor_error:
                 try:self.monitor_buffer.push(outdata)
@@ -319,17 +320,31 @@ class App:
             self.preset.selection_set(pos);self.preset.see(pos);self.show_voice()
         else:self.voice_name.set("Нет голосов в разделе")
     def configure_mix(self):
-        if self.live:return
+        if self.live:
+            if self.live.second is None or self.blend is None:return
+            dialog=tk.Toplevel(self.root);dialog.title("Баланс LIVE");dialog.transient(self.root);dialog.grab_set()
+            body=ttk.Frame(dialog,padding=18);body.pack(fill="both",expand=True)
+            ttk.Label(body,text="Второй голос: "+self.blend[0][0]).pack(anchor="w")
+            value=tk.IntVar(value=self.blend[1])
+            def apply(v):
+                n=int(float(v))
+                if self.live is None or self.live.second is None:return
+                self.blend=(self.blend[0],n);self.live.blend=self.blend
+                self.mix_btn.configure(text="Микшер · "+str(n)+"%")
+            tk.Scale(body,from_=0,to=100,orient="horizontal",variable=value,command=apply,length=260).pack(fill="x")
+            ttk.Label(body,text="0% — только основной · 100% — второй").pack(anchor="w")
+            ttk.Button(body,text="Готово",command=dialog.destroy).pack(fill="x",pady=4)
+            return
         choices=[p for p in self.presets if p[1]==4]
         if not choices:return
         dialog=tk.Toplevel(self.root);dialog.title("Микшер Classic");dialog.transient(self.root);dialog.grab_set()
         body=ttk.Frame(dialog,padding=18);body.pack(fill="both",expand=True)
         ttk.Label(body,text="Второй голос • независимый DSP-слой").pack(anchor="w")
         picker=ttk.Combobox(body,state="readonly",values=[p[0] for p in choices],width=32)
-        picker.current(0);picker.pack(fill="x",pady=8)
-        value=tk.IntVar(value=35)
+        picker.current(choices.index(self.blend[0]) if self.blend and self.blend[0] in choices else 0);picker.pack(fill="x",pady=8)
+        value=tk.IntVar(value=self.blend[1] if self.blend else 35)
         ttk.Label(body,text="Доля второго голоса, %").pack(anchor="w")
-        tk.Scale(body,from_=1,to=99,orient="horizontal",variable=value).pack(fill="x")
+        tk.Scale(body,from_=0,to=100,orient="horizontal",variable=value).pack(fill="x")
         def apply():
             self.blend=(choices[picker.current()],value.get());self.mix_btn.configure(text="Микшер · "+str(value.get())+"%");dialog.destroy()
         def clear():
@@ -490,6 +505,7 @@ class App:
             self.live=Live(self.lib,i,o,channels,self.settings(),self.presets[self.selected_index()][1],self.blend,monitor)
             self.active_voice=self.selected_index()
             for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset,self.mix_btn,self.category,self.preview_btn,self.monitor_btn,self.search_entry,self.clear_search_btn):w.configure(state="disabled")
+            if self.blend is not None:self.mix_btn.configure(state="normal")
             self.stop_btn.configure(state="normal");self.mic_state.set("Микрофон включён");self.status.set("Микрофон активен")
             if not self.qa and self.preview_route is None:
                 try:save_route(route_path(),{"input":route_key(current[i]),"output":route_key(current[o])})
