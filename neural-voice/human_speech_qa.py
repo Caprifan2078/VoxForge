@@ -115,6 +115,26 @@ def render_streaming(converter,x,ref,strength):
                 "misses_margin":sum(t>c.hop_ms*.8/1000 for t in times),
                 "misses_hop":sum(t>c.hop_ms/1000 for t in times)}
 
+def check_streaming_diagnostic():
+    """Exercise failure bookkeeping before downloading the speech corpus."""
+    x=np.full(FAST.hop*5,.1,dtype=np.float32)
+    class Fake:
+        def reference_embedding(self,ref):return None
+        def convert(self,v,ref,seed,strength,match_volume):
+            if seed in (1,2,3):raise SilentConvertedVoice("Silent converted voice")
+            return np.full_like(v,.02),{}
+    wet,stats=render_streaming(Fake(),x,x,.25)
+    assert wet.shape==x.shape and np.isfinite(wet).all()
+    assert stats["silent_model_hops"]==[1,2,3] and stats["live_failed"]
+    assert np.max(np.abs(wet))<=.020001  # Never the .1 dry source.
+    class Broken(Fake):
+        def convert(self,*args,**kwargs):raise ValueError("Malformed output")
+    try:render_streaming(Broken(),x,x,.25)
+    except ValueError as exc:
+        assert str(exc)=="Malformed output"
+    else:raise AssertionError("Unexpected model failure was swallowed")
+    print("STREAMING DIAGNOSTIC SELFTEST PASS",flush=True)
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--models",required=True);p.add_argument("--gallery",required=True)
@@ -123,6 +143,7 @@ def main():
     p.add_argument("--streaming",action="store_true",help="Paired FAST LIVE-window simulation on the heldout corpus")
     a=p.parse_args()
     if a.streaming and not a.heldout:p.error("--streaming requires --heldout")
+    if a.streaming:check_streaming_diagnostic()
     SetLogLevel(-1);asr=Model(a.asr);converter=VoiceConverter(pathlib.Path(a.models))
     references={key:read_wav(pathlib.Path(a.gallery)/(key+"-reference.wav")) for key in ("warm","soft_f")}
     rows=[];groups={};screened=[]
