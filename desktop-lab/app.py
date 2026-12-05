@@ -271,8 +271,9 @@ class App:
         # never start the microphone, and never bypass the live mode guard.
         if event is not None and event.widget.winfo_toplevel()!=self.root:return
         if self.root.grab_current() is not None:return
+        if type(slot)!=int or not 1<=slot<=12:return
         index=slot+1
-        if type(slot)!=int or not 1<=slot<=12 or index>=len(PRESETS):return
+        if index>=len(PRESETS):return
         if self.category.get()!="Все" or self.search.get():
             self.category.set("Все");self.search.set("");self.update_catalog(self.active_voice if self.active_voice is not None else index)
         self.preset.selection_clear(0,"end");self.preset.selection_set(self.visible_indices.index(index))
@@ -283,10 +284,11 @@ class App:
         if not selection:raise ValueError("Выберите голос")
         return self.visible_indices[int(selection[0])]
     def show_voice(self):
-        if not self.preset.curselection():return
-        index=self.selected_index()
+        if self.live is not None and self.active_voice is not None:index=self.active_voice
+        elif self.preset.curselection():index=self.selected_index()
+        else:return
         p=self.presets[index]
-        self.voice_name.set(p[0]+"\n"+("Собственный DSP-эффект" if index>=len(PRESETS) else "Встроенный голосовой эффект"))
+        self.voice_name.set(("LIVE · " if self.live is not None else "")+p[0]+"\n"+("Собственный DSP-эффект" if index>=len(PRESETS) else "Встроенный голосовой эффект"))
     def change_voice(self):
         if not self.preset.curselection():return
         index=self.selected_index()
@@ -301,8 +303,8 @@ class App:
             self.active_voice=index
         self.show_voice()
     def change_category(self):
-        if self.live:return
-        self.update_catalog(self.selected_index() if self.preset.curselection() else 0)
+        if self.live is not None and self.active_voice is not None:self.update_catalog(self.active_voice)
+        else:self.update_catalog(self.selected_index() if self.preset.curselection() else 0)
     def update_catalog(self,index):
         basic={0,1,2,3,4,5,6,8,20,21,22,23,47,48}
         category=self.category.get()
@@ -315,9 +317,10 @@ class App:
         self.preset.delete(0,"end")
         for i in self.visible_indices:
             self.preset.insert("end",("F"+str(i-1)+"  " if 2<=i<=13 else "  ")+self.presets[i][0])
-        if self.visible_indices:
+        if self.visible_indices and (index in self.visible_indices or self.live is None):
             pos=self.visible_indices.index(index) if index in self.visible_indices else 0
             self.preset.selection_set(pos);self.preset.see(pos);self.show_voice()
+        elif self.live is not None:self.show_voice()
         else:self.voice_name.set("Нет голосов в разделе")
     def configure_mix(self):
         if self.live:
@@ -504,16 +507,16 @@ class App:
                 monitor=(m,mc)
             self.live=Live(self.lib,i,o,channels,self.settings(),self.presets[self.selected_index()][1],self.blend,monitor)
             self.active_voice=self.selected_index()
-            for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset,self.mix_btn,self.category,self.preview_btn,self.monitor_btn,self.search_entry,self.clear_search_btn):w.configure(state="disabled")
+            for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset,self.mix_btn,self.preview_btn,self.monitor_btn):w.configure(state="disabled")
             if self.blend is not None:self.mix_btn.configure(state="normal")
-            self.stop_btn.configure(state="normal");self.mic_state.set("Микрофон включён");self.status.set("Микрофон активен")
+            self.stop_btn.configure(state="normal");self.mic_state.set("Микрофон включён");self.status.set("Микрофон активен");self.show_voice()
             if not self.qa and self.preview_route is None:
                 try:save_route(route_path(),{"input":route_key(current[i]),"output":route_key(current[o])})
                 except Exception:self.status.set("Микрофон активен. Не удалось сохранить выбор устройств.")
         except Exception as e: self.status.set("Не удалось запустить: "+str(e))
     def stop(self):
         live,self.live=self.live,None
-        self.active_voice=None
+        previous=self.active_voice;self.active_voice=None
         if live:
             try:live.close()
             except Exception as e:self.status.set("Ошибка остановки: "+str(e))
@@ -522,6 +525,7 @@ class App:
         self.preset.configure(state="normal");self.discord_btn.configure(state="normal");self.safe_cb.configure(state="normal");self.meter["value"]=0;self.mic_state.set("Микрофон выключен")
         self.start_btn.configure(state="normal");self.refresh_btn.configure(state="normal");self.stop_btn.configure(state="disabled")
         self.add_preset.configure(state="normal");self.remove_preset.configure(state="normal");self.mix_btn.configure(state="normal");self.category.configure(state="readonly");self.preview_btn.configure(state="normal");self.monitor_btn.configure(state="normal");self.search_entry.configure(state="normal");self.clear_search_btn.configure(state="normal");self.restore_preview()
+        if previous is not None:self.update_catalog(previous)
     def poll(self):
         if self.live:
             l=self.live
@@ -593,6 +597,18 @@ def main():
             app.preset.selection_clear(0,"end");app.preset.selection_set(5);app.change_voice()
             if app.active_voice!=5 or app.live.settings!=app.settings():raise AssertionError("Live compatible voice switch failed")
             before=app.live.settings
+            app.search.set("darth vader")
+            if app.preset.curselection() or app.active_voice!=5 or app.live.settings!=before or PRESETS[5][0] not in app.voice_name.get():raise AssertionError("Search changed active voice")
+            app.search.set("nonexistent")
+            if app.preset.size()!=0 or app.active_voice!=5:raise AssertionError("Empty live search changed active voice")
+            app.search.set("")
+            if app.selected_index()!=5 or app.live.settings!=before:raise AssertionError("Live search restore failed")
+            app.category.set("Кино");app.change_category()
+            if app.active_voice!=5 or app.preset.curselection():raise AssertionError("Category changed active voice")
+            app.preset.selection_set(0);app.change_voice()
+            if app.active_voice!=28:raise AssertionError("Filtered live switch failed")
+            app.category.set("Все");app.change_category()
+            app.quick_voice(4);before=app.live.settings
             app.preset.selection_clear(0,"end");app.preset.selection_set(0);app.change_voice()
             if app.active_voice!=5 or app.selected_index()!=5 or app.live.settings!=before:raise AssertionError("Unsafe mode switch not rejected")
             app.live=None;app.active_voice=None
