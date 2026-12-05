@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
-from features import Soundboard, load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, blend_pcm16
+from features import Soundboard, load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, blend_pcm16, MonitorBuffer, monitor_choices
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
@@ -59,7 +59,7 @@ def sibling_executable(executable, target):
     return candidate
 
 class Live:
-    def __init__(self,lib,input_id,output_id,channels,settings,mode,blend=None):
+    def __init__(self,lib,input_id,output_id,channels,settings,mode,blend=None,monitor=None):
         self.stop_event=threading.Event()
         self.error=None
         self.blocks=0
@@ -72,6 +72,7 @@ class Live:
         self.channels=channels
         self.settings=settings
         self.stream=None
+        self.monitor_stream=None;self.monitor_buffer=None;self.monitor_error=None;self.monitor_xruns=0
         self.silence=bytes(FRAME*channels*2)
         try:
             if blend is not None:
@@ -79,6 +80,12 @@ class Live:
                 self.second=Engine(lib,4)
                 if self.second.delay_ms!=self.engine.delay_ms:raise ValueError("Разная задержка голосов")
                 self.secondary_buffer=bytearray(FRAME*channels*2)
+            if monitor is not None:
+                device,monitor_channels=monitor
+                self.monitor_buffer=MonitorBuffer(channels,monitor_channels)
+                self.monitor_stream=sd.RawOutputStream(device=device,channels=monitor_channels,dtype="int16",
+                    samplerate=RATE,blocksize=FRAME,latency="low",callback=self.monitor_callback)
+                self.monitor_stream.start()
             self.stream=sd.RawStream(device=(input_id,output_id),channels=(1,channels),
                 dtype="int16",samplerate=RATE,blocksize=FRAME,latency="low",callback=self.callback)
             self.stream.start()
@@ -104,6 +111,8 @@ class Live:
                 self.second.process(indata,self.secondary_buffer,self.channels,*p[2:],settings[-1])
                 blend_pcm16(outdata,self.secondary_buffer,percent)
             self.board.mix(outdata,self.channels,master_gain=settings[-1])
+            if self.monitor_buffer is not None and not self.monitor_error:
+                self.monitor_buffer.push(outdata)
             self.max_ms=max(self.max_ms,(time.perf_counter()-started)*1000)
             self.blocks+=1
             if status: self.xruns+=1
@@ -112,6 +121,16 @@ class Live:
             self.error=str(e)
             self.stop_event.set()
             raise sd.CallbackAbort
+    def monitor_callback(self,outdata,frames,timing,status):
+        if frames!=FRAME:
+            outdata[:]=bytes(len(outdata));self.monitor_error="Unexpected monitor block size";raise sd.CallbackAbort
+        outdata[:]=self.monitor_buffer.silence
+        if self.stop_event.is_set():raise sd.CallbackAbort
+        try:
+            if status:self.monitor_xruns+=1
+            outdata[:]=self.monitor_buffer.pull()
+        except Exception as e:
+            outdata[:]=self.monitor_buffer.silence;self.monitor_error=str(e);raise sd.CallbackAbort
     def close(self):
         self.stop_event.set()
         try:
@@ -120,9 +139,15 @@ class Live:
                 finally: self.stream.close()
         finally:
             self.stream=None
-            try:self.engine.close()
+            try:
+                if self.monitor_stream is not None:
+                    try:self.monitor_stream.abort()
+                    finally:self.monitor_stream.close()
             finally:
-                if self.second is not None:self.second.close();self.second=None
+                self.monitor_stream=None
+                try:self.engine.close()
+                finally:
+                    if self.second is not None:self.second.close();self.second=None
 
 class App:
     def __init__(self,root,lib,qa=False):
@@ -147,7 +172,7 @@ class App:
         root.option_add("*TCombobox*Listbox.foreground","#e5edf8")
         root.geometry("940x650");root.minsize(820,610)
         self.device_rows=[];self.active_voice=None;self.qa=qa
-        self.custom=[];self.clip=None;self.blend=None;self.preview_route=None;self.visible_indices=[]
+        self.custom=[];self.clip=None;self.blend=None;self.preview_route=None;self.visible_indices=[];self.monitor_id=None
         try:self.custom=[] if qa else load_presets(preset_path())
         except Exception as e:messagebox.showwarning("Пресеты","Не удалось прочитать свои пресеты: "+str(e))
         self.presets=list(PRESETS)+self.custom
@@ -191,10 +216,11 @@ class App:
         self.refresh_btn=ttk.Button(route,text="Обновить",command=self.refresh);self.refresh_btn.pack(side="left")
         self.discord_btn=ttk.Button(route,text="Discord",command=self.setup_discord);self.discord_btn.pack(side="right")
         self.preview_btn=ttk.Button(route,text="Слышать себя",command=self.preview_self);self.preview_btn.pack(side="left",padx=5)
+        self.monitor_btn=ttk.Button(route,text="Монитор: выкл.",command=self.configure_monitor);self.monitor_btn.pack(side="left")
         self.safe=tk.BooleanVar(value=False)
         self.safe_cb=ttk.Checkbutton(right,text="Выход безопасен: наушники / кабель",variable=self.safe);self.safe_cb.pack(anchor="w")
-        self.output.bind("<<ComboboxSelected>>",lambda _:self.safe.set(False))
-        self.input.bind("<<ComboboxSelected>>",lambda _:self.safe.set(False))
+        self.output.bind("<<ComboboxSelected>>",lambda _:self.reset_monitor())
+        self.input.bind("<<ComboboxSelected>>",lambda _:self.reset_monitor())
         self.mic_state=tk.StringVar(value="Микрофон выключен")
         ttk.Label(right,textvariable=self.mic_state,style="Panel.TLabel",font=("Segoe UI",11,"bold")).pack(anchor="w",pady=(8,3))
         self.meter=ttk.Progressbar(right,maximum=100,style="Meter.Horizontal.TProgressbar");self.meter.pack(fill="x")
@@ -299,6 +325,30 @@ class App:
             self.blend=None;self.mix_btn.configure(text="Микшер · выкл.");dialog.destroy()
         ttk.Button(body,text="Применить",command=apply).pack(fill="x",pady=3)
         ttk.Button(body,text="Выключить микшер",command=clear).pack(fill="x")
+    def reset_monitor(self):
+        self.safe.set(False);self.monitor_id=None;self.monitor_btn.configure(text="Монитор: выкл.")
+    def configure_monitor(self):
+        if self.live:return
+        try:
+            i=self.inputs[self.input.get()];o=self.outputs[self.output.get()]
+            valid=monitor_choices(self.device_rows,i,o)
+            choices={label:n for label,n in self.outputs.items() if n in valid}
+            dialog=tk.Toplevel(self.root);dialog.title("Мониторинг вместе с Discord");dialog.transient(self.root);dialog.grab_set()
+            panel=ttk.Frame(dialog,padding=18);panel.pack(fill="both",expand=True)
+            ttk.Label(panel,text="Второй выход: только надетые наушники.\nГромкость мониторинга — 50% от основного сигнала.",justify="left").pack(anchor="w")
+            selector=ttk.Combobox(panel,values=list(choices),state="readonly",width=58);selector.pack(fill="x",pady=8)
+            if choices:selector.current(0)
+            else:ttk.Label(panel,text="Отдельные наушники не найдены. Проверьте устройства.").pack(anchor="w")
+            confirm=tk.BooleanVar(value=False)
+            ttk.Checkbutton(panel,text="Наушники надеты, динамики выключены",variable=confirm).pack(anchor="w")
+            def apply():
+                if not confirm.get() or selector.get() not in choices:return
+                self.monitor_id=choices[selector.get()];self.monitor_btn.configure(text="Монитор: вкл.");dialog.destroy()
+            def clear():
+                self.monitor_id=None;self.monitor_btn.configure(text="Монитор: выкл.");dialog.destroy()
+            ttk.Button(panel,text="Включить мониторинг при запуске",command=apply).pack(fill="x",pady=3)
+            ttk.Button(panel,text="Выключить мониторинг",command=clear).pack(fill="x")
+        except Exception:self.status.set("Выберите микрофон и основной выход.")
     def preview_self(self):
         if self.live:return
         try:
@@ -328,7 +378,7 @@ class App:
         try:
             self.device_rows,self.inputs,self.outputs=device_catalog(sd.query_devices(),sd.query_hostapis(),tuple(sd.default.device))
             self.input.configure(values=list(self.inputs));self.output.configure(values=list(self.outputs))
-            self.input.set("");self.output.set("");self.safe.set(False)
+            self.input.set("");self.output.set("");self.reset_monitor()
             if not self.qa:
                 saved=load_route(route_path())
                 restored=resolve_route(self.device_rows,saved)
@@ -347,7 +397,7 @@ class App:
             if pair is None:raise ValueError("Не найдена единственная пара VB-CABLE на том же аудио API. Если кабелей несколько, сначала выберите нужный CABLE Input в поле «Выход». Если кабеля нет — установите драйвер или выберите Loopback вашего интерфейса вручную.")
             output_id,peer=pair
             self.output.set(next(k for k,v in self.outputs.items() if v==output_id))
-            self.safe.set(False)
+            self.reset_monitor()
             self.status.set("Discord → Голос и видео → Вход: "+peer+". Выход Discord: ваши наушники. Подтвердите безопасный выход.")
         except Exception as e:self.status.set(str(e))
     def create_preset(self):
@@ -416,9 +466,19 @@ class App:
             try:sd.check_output_settings(device=o,channels=1,dtype="int16",samplerate=RATE)
             except sd.PortAudioError:
                 channels=2;sd.check_output_settings(device=o,channels=2,dtype="int16",samplerate=RATE)
-            self.live=Live(self.lib,i,o,channels,self.settings(),self.presets[self.selected_index()][1],self.blend)
+            monitor=None
+            if self.monitor_id is not None and self.preview_route is None:
+                m=self.monitor_id
+                if m not in monitor_choices(current,i,o) or current[m]!=self.device_rows[m]:
+                    self.reset_monitor();raise ValueError("Наушники изменились. Настройте мониторинг заново.")
+                mc=1
+                try:sd.check_output_settings(device=m,channels=1,dtype="int16",samplerate=RATE)
+                except sd.PortAudioError:
+                    mc=2;sd.check_output_settings(device=m,channels=2,dtype="int16",samplerate=RATE)
+                monitor=(m,mc)
+            self.live=Live(self.lib,i,o,channels,self.settings(),self.presets[self.selected_index()][1],self.blend,monitor)
             self.active_voice=self.selected_index()
-            for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset,self.mix_btn,self.category,self.preview_btn):w.configure(state="disabled")
+            for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset,self.mix_btn,self.category,self.preview_btn,self.monitor_btn):w.configure(state="disabled")
             self.stop_btn.configure(state="normal");self.mic_state.set("Микрофон включён");self.status.set("Микрофон активен")
             if not self.qa and self.preview_route is None:
                 try:save_route(route_path(),{"input":route_key(current[i]),"output":route_key(current[o])})
@@ -434,7 +494,7 @@ class App:
         for w in (self.input,self.output):w.configure(state="readonly")
         self.preset.configure(state="normal");self.discord_btn.configure(state="normal");self.safe_cb.configure(state="normal");self.meter["value"]=0;self.mic_state.set("Микрофон выключен")
         self.start_btn.configure(state="normal");self.refresh_btn.configure(state="normal");self.stop_btn.configure(state="disabled")
-        self.add_preset.configure(state="normal");self.remove_preset.configure(state="normal");self.mix_btn.configure(state="normal");self.category.configure(state="readonly");self.preview_btn.configure(state="normal");self.restore_preview()
+        self.add_preset.configure(state="normal");self.remove_preset.configure(state="normal");self.mix_btn.configure(state="normal");self.category.configure(state="readonly");self.preview_btn.configure(state="normal");self.monitor_btn.configure(state="normal");self.restore_preview()
     def poll(self):
         if self.live:
             l=self.live
@@ -443,7 +503,13 @@ class App:
                 self.stop();self.status.set(error)
             else:
                 self.meter["value"]=min(100,l.input_peak*100)
-                self.status.set(f"DSP {l.engine.delay_ms:.0f} мс • обработка до {l.max_ms:.2f} мс • сбои {l.xruns}")
+                status=f"DSP {l.engine.delay_ms:.0f} мс • обработка до {l.max_ms:.2f} мс • сбои {l.xruns}"
+                if l.monitor_buffer is not None:
+                    if l.monitor_error or not l.monitor_stream.active:
+                        status+=" • монитор остановлен"
+                    else:
+                        b=l.monitor_buffer;status+=f" • монитор: сбои {l.monitor_xruns+b.underruns+b.overruns}"
+                self.status.set(status)
         self.root.after(250,self.poll)
     def quit(self):
         self.stop();self.root.destroy()
@@ -465,7 +531,7 @@ def main():
             root=tk.Tk();app=App(root,args.library,qa=True)
             for size in ("820x610","940x650"):
                 root.geometry(size);root.update()
-                for w in (app.preset,app.input,app.output,app.start_btn,app.stop_btn,app.meter,app.discord_btn):
+                for w in (app.preset,app.input,app.output,app.start_btn,app.stop_btn,app.meter,app.discord_btn,app.monitor_btn):
                     if not w.winfo_ismapped():raise AssertionError("Unmapped main control")
                     x=w.winfo_rootx()-root.winfo_rootx();y=w.winfo_rooty()-root.winfo_rooty()
                     if min(x,y)<0 or x+w.winfo_width()>root.winfo_width() or y+w.winfo_height()>root.winfo_height():

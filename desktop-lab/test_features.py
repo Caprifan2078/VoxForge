@@ -64,6 +64,27 @@ class FeatureTests(unittest.TestCase):
         blend_pcm16(a,b,0);self.assertEqual(a.tolist(),b.tolist())
         with self.assertRaises(ValueError):blend_pcm16(a,b,101)
         with self.assertRaises(ValueError):blend_pcm16(a,b[:1],50)
+    def test_monitor_buffer(self):
+        for src in (1,2):
+            for dst in (1,2):
+                q=MonitorBuffer(src,dst,capacity=6,prime=2)
+                block=lambda n:array.array("h",[n]*(FRAME*src)).tobytes()
+                self.assertEqual(q.pull(),q.silence)
+                q.push(block(2000));self.assertEqual(q.pull(),q.silence)
+                q.push(block(4000))
+                self.assertEqual(array.array("h",q.pull()).tolist(),[1000]*(FRAME*dst))
+                self.assertEqual(array.array("h",q.pull()).tolist(),[2000]*(FRAME*dst))
+                self.assertEqual(q.pull(),q.silence);self.assertEqual(q.underruns,1)
+                for k in range(1000):q.push(block(k*2))
+                self.assertEqual(len(q.queue),6);self.assertEqual(q.overruns,994)
+                self.assertEqual(array.array("h",q.pull())[0],994)
+                with self.assertRaises(ValueError):q.push(bytes(2))
+    def test_monitor_choices(self):
+        rows=[(0,"XLR mic",1,"WASAPI",1,0),(1,"CABLE Input",1,"WASAPI",0,2),
+              (2,"Headphones",1,"WASAPI",0,2),(3,"Speakers",1,"WASAPI",0,2),
+              (4,"Virtual Headset",1,"WASAPI",0,2),(5,"Headset",2,"MME",0,2)]
+        self.assertEqual(monitor_choices(rows,0,1),[2])
+        self.assertEqual(monitor_choices(rows,0,2),[])
     def test_device_catalog(self):
         raw=[{"name":"USB Mic","hostapi":0,"max_input_channels":1,"max_output_channels":0},
              {"name":"CABLE Input","hostapi":0,"max_input_channels":0,"max_output_channels":2},

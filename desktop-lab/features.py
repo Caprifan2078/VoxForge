@@ -1,5 +1,6 @@
 """Local custom presets and bounded soundboard. No audio devices or third-party imports."""
 import array
+from collections import deque
 import json
 import math
 import os
@@ -100,6 +101,46 @@ def blend_pcm16(primary, secondary, percent):
     if len(a)!=len(b):raise ValueError("Mismatched audio buffers")
     for i in range(len(a)):
         a[i]=round((a[i]*(100-percent)+b[i]*percent)/100)
+
+class MonitorBuffer:
+    """Bounded single-producer/single-consumer PCM queue. CPython deque operations
+    are atomic; only the monitor consumer changes the priming state. Never wait
+    for the other audio callback. Independent device clocks may cause drops."""
+    def __init__(self,source_channels,channels,capacity=6,prime=2):
+        if source_channels not in (1,2) or channels not in (1,2) or not 1<=prime<=capacity<=20:
+            raise ValueError("Invalid monitor configuration")
+        self.source_channels=source_channels;self.channels=channels
+        self.queue=deque(maxlen=capacity);self.prime=prime
+        self.ready=False;self.underruns=0;self.overruns=0
+        self.silence=bytes(FRAME*channels*2)
+    def push(self,source):
+        a=memoryview(source).cast("B").cast("h")
+        if len(a)!=FRAME*self.source_channels:raise ValueError("Invalid monitor input")
+        out=array.array("h")
+        for i in range(0,len(a),self.source_channels):
+            # Main DSP is dual mono. Average if a stereo soundboard changes this later.
+            sample=a[i] if self.source_channels==1 else (a[i]+a[i+1])//2
+            value=round(sample*.5)
+            out.append(value)
+            if self.channels==2:out.append(value)
+        if len(self.queue)==self.queue.maxlen:self.overruns+=1
+        self.queue.append(out.tobytes())
+    def pull(self):
+        if not self.ready:
+            if len(self.queue)<self.prime:return self.silence
+            self.ready=True
+        try:return self.queue.popleft()
+        except IndexError:
+            self.underruns+=1;self.ready=False;return self.silence
+
+def monitor_choices(rows,input_id,output_id):
+    """Offer explicit physical headphone-like endpoints only, never a cable or speaker."""
+    import re
+    source=next((x for x in rows if x[0]==input_id and x[4]>0),None)
+    if source is None:return []
+    return [r[0] for r in rows if r[0] not in (input_id,output_id) and r[2]==source[2] and r[5]>0
+        and not re.search(r"cable|loopback|virtual|виртуаль",r[1],re.I)
+        and any(k in r[1].casefold() for k in ("headphone","headset","наушник","гарнитур"))]
 
 def device_catalog(devices,hosts,defaults=(-1,-1)):
     """Readable audio labels. Never select or open a device implicitly."""
