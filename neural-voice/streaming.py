@@ -53,15 +53,30 @@ SHORT=StreamConfig(300,60,240)
 CONTEXT_RAPID=StreamConfig(400,80,920)
 
 
-def has_active_frame(samples):
-    """20 ms energy gate, not a speech classifier.
+def peak_frame_power(samples):
+    """Peak 20 ms mean-square energy, including half-frame shifted windows.
 
-    Never average short activity across a full silent hop. The caller excludes
-    discarded left context; validated timing profiles contain whole frames.
+    Overlap avoids suppressing brief activity merely because it straddles a
+    frame boundary. No padding or audio from discarded context is introduced.
+    All streaming profiles contain a whole number of 20 ms frames.
     """
     frame=RATE//50
+    if samples.ndim!=1 or not len(samples) or len(samples)%frame:
+        raise ValueError("Invalid activity frame length")
     frames=samples.reshape(-1,frame)
-    return bool(np.any(np.mean(frames*frames,axis=1,dtype=np.float64)>=.003**2))
+    peak=float(np.max(np.einsum("ij,ij->i",frames,frames,dtype=np.float64)/frame))
+    if len(samples)>frame:
+        shift=frame//2
+        shifted=samples[shift:shift+len(samples)-frame].reshape(-1,frame)
+        other=float(np.max(np.einsum("ij,ij->i",shifted,shifted,dtype=np.float64)/frame))
+        if not math.isfinite(other):raise ValueError("Invalid activity audio")
+        peak=max(peak,other)
+    if not math.isfinite(peak):raise ValueError("Invalid activity audio")
+    return peak
+
+def has_active_frame(samples):
+    """Energy gate only, not a speech classifier."""
+    return peak_frame_power(samples)>=.003**2
 
 
 class Stitcher:
@@ -115,15 +130,11 @@ class SpeechWatchdog:
         active=source[c.context:c.context+c.hop]
         # Match the short-activity gate: a whole-hop average can hide a
         # lost syllable, and can also misclassify valid short output as silence.
-        frame=RATE//50
-        def peak_frame_power(x):
-            frames=x.reshape(-1,frame)
-            power=np.einsum('ij,ij->i',frames,frames,dtype=np.float64)/frame
-            return float(np.max(power))
-        input_power=peak_frame_power(active)
-        output_power=peak_frame_power(output)
-        if not math.isfinite(input_power) or not math.isfinite(output_power):
-            raise ValueError("Invalid speech watchdog audio")
+        try:
+            input_power=peak_frame_power(active)
+            output_power=peak_frame_power(output)
+        except ValueError as exc:
+            raise ValueError("Invalid speech watchdog audio") from exc
         if input_power>=.003**2 and output_power<.0001**2:
             self.lost_hops+=1
             if self.lost_hops>=3:
