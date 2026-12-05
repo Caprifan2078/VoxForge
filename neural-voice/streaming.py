@@ -340,6 +340,17 @@ def auto_profile(probe,cancel=lambda:False):
                        "; ".join(failures)+"). Микрофон не открыт. Используйте быстрый DSP LIVE.")
 
 
+def _exchange_live_block(buffers,indata,outdata,frames,status,cancel):
+    if cancel():
+        outdata[:]=bytes(len(outdata));return False
+    if status.input_overflow or status.output_underflow or status.input_underflow or status.output_overflow:
+        buffers.error="Audio device overflow/underflow"
+        outdata[:]=bytes(len(outdata));return False
+    if not buffers.exchange(indata,outdata,frames) or cancel():
+        outdata[:]=bytes(len(outdata));return False
+    return True
+
+
 def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None,output_level=None,strength_control=None):
     """Actual mic -> selected output. Delayed prototype; requires physical testing."""
     import sounddevice as sd
@@ -375,15 +386,12 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     stitch=Stitcher(convert_live,config)
     watchdog=SpeechWatchdog(config)
     def callback(indata,outdata,frames,timing,status):
-        if cancel():
-            outdata[:]=bytes(len(outdata));raise sd.CallbackAbort
-        if status.input_overflow or status.output_underflow or status.input_underflow or status.output_overflow:
-            buffers.error="Audio device overflow/underflow"
-            outdata[:]=bytes(len(outdata));raise sd.CallbackAbort
-        if not buffers.exchange(indata,outdata,frames):raise sd.CallbackAbort
+        if not _exchange_live_block(buffers,indata,outdata,frames,status,cancel):
+            raise sd.CallbackAbort
     # Worker holds at most one window plus a capture block. No unbounded queue.
     assembler=CaptureAssembler(config);max_compute=0.
     if progress:progress({"phase":"buffering","hops":0,"profile_ms":config.hop_ms})
+    if cancel():return {"hops":0,"max_compute_seconds":0.}
     with sd.RawStream(device=(input_id,output_id),channels=(1,channels),
                       dtype="int16",samplerate=DEVICE_RATE,blocksize=BLOCK,
                       latency="high",callback=callback) as stream:
@@ -393,6 +401,7 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
                 if not stream.active:raise RuntimeError("Audio stream stopped")
                 try:pcm=buffers.input.get(timeout=.1)
                 except queue.Empty:continue
+                if cancel():break
                 begin=time.perf_counter()
                 source=assembler.push(pcm)
                 if source is None:continue
