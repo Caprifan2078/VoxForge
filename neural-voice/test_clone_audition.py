@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 import numpy as np
+import clone_audition
 from clone_audition import audition,audition_mix
 
 class FakeModel:
@@ -30,7 +31,7 @@ class AuditionTests(unittest.TestCase):
             with self.subTest(compare=compare), tempfile.TemporaryDirectory() as tmp:
                 model=FakeModel();source=np.full(22050,.1,dtype=np.float32)
                 with patch("clone_audition.read_wav",return_value=source), \
-                     patch("clone_audition.mix_rendered_by_method",wraps=__import__("clone_audition").mix_rendered_by_method) as blend:
+                     patch("clone_audition.mix_rendered_by_method",wraps=clone_audition.mix_rendered_by_method) as blend:
                     if compare=="strengths":
                         rows=audition(model,"source","reference",tmp,wet_mix=.5,
                                       strengths=(.25,.65,1.),mix_method="source_phase_spectral")
