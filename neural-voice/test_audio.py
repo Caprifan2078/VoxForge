@@ -101,6 +101,33 @@ class AudioTests(unittest.TestCase):
             stats=run_extended(a,b,out,root,model=model,wet_mix=.75)
             self.assertTrue(stats["long_render"])
             np.testing.assert_allclose(read_wav(out,max_seconds=120),-.5*read_wav(a,max_seconds=120),atol=4e-5)
+    def test_long_render_preserves_brief_activity(self):
+        from long_render import render_long,HOP,OVERLAP
+        class Model:
+            def __init__(self):self.calls=[]
+            def convert(self,x,reference,**kw):
+                self.calls.append(kw);return x.copy(),{}
+        ref=np.full(RATE,.1,np.float32)
+        frame=RATE//50
+        for offset in (0,1,frame-110,2*frame,OVERLAP-110,OVERLAP+110,HOP//2,HOP-220,HOP-110):
+            for amp in (.005,.009,.02):
+                with self.subTest(offset=offset,amp=amp):
+                    x=np.zeros(3*HOP+123,np.float32);x[:RATE]=.1
+                    start=HOP+offset;x[start:start+220]=amp
+                    out,_=render_long(x,ref,Model(),.65,True)
+                    np.testing.assert_allclose(out,x,atol=1e-5,rtol=0)
+        for tail in (1,110,220,441,OVERLAP):
+            with self.subTest(tail=tail):
+                x=np.zeros(3*HOP+tail,np.float32);x[:RATE]=.1;x[-tail:]=.02
+                out,_=render_long(x,ref,Model(),.65,True)
+                np.testing.assert_allclose(out,x,atol=1e-5,rtol=0)
+        for amp in (0.,.001,.002):
+            with self.subTest(quiet=amp):
+                x=np.zeros(3*HOP,np.float32);x[:RATE]=.1;x[HOP:2*HOP]=amp
+                out,stats=render_long(x,ref,Model(),.65,True)
+                self.assertEqual(stats["model_calls"],1)
+                self.assertFalse(np.any(out[HOP+OVERLAP:2*HOP]))
+
     def test_transaction(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"a.wav";q=Path(d)/"b.wav"
