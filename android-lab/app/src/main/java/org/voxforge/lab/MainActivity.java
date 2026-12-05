@@ -97,10 +97,10 @@ public final class MainActivity extends Activity {
         category.onChange(n->{if(picker!=null)picker.category(n);});
         mixButton=new Button(this);mixButton.setText("Микшер · выкл.");UiStyle.action(mixButton,false,false);library.addView(mixButton);mixButton.setOnClickListener(v->chooseMix());
         
-        LinearLayout catalog=new LinearLayout(this);catalog.setOrientation(LinearLayout.VERTICAL);library.addView(catalog);
-        Button advancedToggle=new Button(this);advancedToggle.setText("⚙ Ручные настройки");UiStyle.action(advancedToggle,false,false);library.addView(advancedToggle);
+        LinearLayout catalog=new LinearLayout(this);catalog.setOrientation(LinearLayout.VERTICAL);
+        Button advancedToggle=new Button(this);advancedToggle.setText("Настроить голос ⌄");UiStyle.action(advancedToggle,false,false);library.addView(advancedToggle);
         LinearLayout advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);advanced.setVisibility(View.GONE);library.addView(advanced);
-        advancedToggle.setOnClickListener(v->advanced.setVisibility(advanced.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
+        advancedToggle.setOnClickListener(v->{boolean open=advanced.getVisibility()!=View.VISIBLE;advanced.setVisibility(open?View.VISIBLE:View.GONE);advancedToggle.setText(open?"Настроить голос ⌃":"Настроить голос ⌄");});
         mode=new UiStyle.Choice(this,"Движок",new String[]{"Оригинал (контроль)","RNNoise: очистка","Signalsmith: тон","Гибрид: очистка + тон","Signalsmith LIVE: быстрый","Гибрид LIVE: быстрый","Адаптивный тембр","Адаптивный тембр + очистка","Отслеживание F0","Отслеживание F0 + очистка"});
         advanced.addView(mode);
         oboeInput=new CheckBox(this);oboeInput.setText("Oboe: экспериментальный захват микрофона");oboeInput.setTextColor(Color.WHITE);
@@ -139,6 +139,7 @@ public final class MainActivity extends Activity {
         Button reset=new Button(this);reset.setText("Сброс настроек звука");UiStyle.action(reset,false,false);advanced.addView(reset);
         reset.setOnClickListener(v->{VoiceCatalog.Settings old=settings;settings=new VoiceCatalog.Settings(0,0,1,old.effect);p.setProgress(12);f.setProgress(6);mix.setProgress(100);g.setProgress(25);});
         advanced.addView(text("48 кГц • кадры 10 мс • локально, без записи и Интернета. Не системный микрофон. Быстрые режимы экспериментальные. Голоса одного движка можно менять на ходу. Смена движка требует остановки.",14,0xffb7c8d8));
+        library.addView(catalog);
         picker=new VoicePicker(this,index->{
             if(!VoiceCatalog.canSwitch(liveMode,index))return;
             stopDemo();voiceIndex=index;VoiceCatalog.Voice v=VoiceCatalog.ALL[index];
@@ -164,7 +165,7 @@ public final class MainActivity extends Activity {
                     b.append(name).append("\n").append(new String(data.toByteArray(),java.nio.charset.StandardCharsets.UTF_8)).append("\n\n");
                 }catch(Exception e){b.append(name).append(": недоступно\n");}
             }
-            new android.app.AlertDialog.Builder(this).setTitle("Открытые лицензии").setMessage(b.toString()).setPositiveButton("Закрыть",null).show();
+            UiStyle.sheet(this,"Открытые лицензии",b.toString(),null,null,"Закрыть",null);
         });
     }
     private void chooseMix(){
@@ -177,7 +178,7 @@ public final class MainActivity extends Activity {
                 public void onProgressChanged(SeekBar s,int v,boolean user){if(user&&running){mixPercent=v;label.setText("Второй голос: "+v+"%");mixButton.setText("Микшер · "+v+"%");}}
                 public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}
             });
-            new android.app.AlertDialog.Builder(this).setTitle(VoiceCatalog.ALL[mixIndex].name).setView(panel).setPositiveButton("Готово",null).show();return;
+            UiStyle.slider(slider);UiStyle.sheet(this,VoiceCatalog.ALL[mixIndex].name,"Баланс меняется во время LIVE",panel,null,"Готово",null);return;
         }
         String[] names=new String[VoiceCatalog.ALL.length-1];names[0]="Выключить микшер";
         for(int i=2;i<VoiceCatalog.ALL.length;i++)names[i-1]=VoiceCatalog.ALL[i].name;
@@ -187,7 +188,7 @@ public final class MainActivity extends Activity {
             LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(20),dp(10),dp(20),dp(10));
             TextView label=text("Второй голос: "+mixPercent+"%",16,Color.WHITE);panel.addView(label);panel.addView(slider);
             slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar s,int v,boolean u){label.setText("Второй голос: "+v+"%");}public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}});
-            new android.app.AlertDialog.Builder(this).setTitle(names[n]).setView(panel).setNegativeButton("Отмена",null).setPositiveButton("Применить",(x,y)->{mixIndex=next;mixPercent=slider.getProgress();mixButton.setText("Микшер · "+mixPercent+"%");}).show();
+            UiStyle.slider(slider);UiStyle.sheet(this,names[n],"Выберите долю второго голоса",panel,"Отмена","Применить",()->{mixIndex=next;mixPercent=slider.getProgress();mixButton.setText("Микшер · "+mixPercent+"%");});
         });
     }
     private void updateFavorite(){if(picker==null)return;boolean saved=picker.favorite(voiceIndex);favorite.setText(saved?"★":"☆");favorite.setContentDescription(saved?"Убрать из избранного":"Добавить в избранное");}
@@ -231,9 +232,7 @@ public final class MainActivity extends Activity {
                 if(launch)requestStart();
             };
             if(device!=null&&device.getType()==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER){
-                new android.app.AlertDialog.Builder(this).setTitle("Тихий динамик")
-                    .setMessage("Микрофон может слышать динамик и вызвать свист. Уменьшите системную громкость. Мониторинг ограничен 10%. При смене маршрута звук остановится.")
-                    .setNegativeButton("Отмена",null).setPositiveButton("Включить динамик",(d,w)->apply.run()).show();
+                UiStyle.sheet(this,"Тихий динамик","Микрофон может слышать динамик и вызвать свист. Уменьшите системную громкость. Мониторинг ограничен 10%. При смене маршрута звук остановится.",null,"Отмена","Включить динамик",apply);
             }else apply.run();
         });
     }
@@ -277,7 +276,7 @@ public final class MainActivity extends Activity {
         AudioDeviceInfo d=t.getRoutedDevice();return d!=null&&d.getId()==target.getId();
     }
     private void loop(int selected,AudioDeviceInfo target,boolean useOboe,boolean speaker){
-        AudioRecord rec=null;AudioTrack out=null;long h=0, second=0, capture=0;
+        AudioRecord rec=null;AudioTrack out=null;android.media.audiofx.AcousticEchoCanceler aec=null;long h=0, second=0, capture=0;
         String end="Остановлено";
         try{
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
@@ -295,10 +294,19 @@ public final class MainActivity extends Activity {
                 throw new SecurityException("Разрешение микрофона отозвано");
             if(useOboe)capture=openOboe();
             if(capture==0)rec=new AudioRecord.Builder().setAudioSource(speaker?MediaRecorder.AudioSource.VOICE_COMMUNICATION:MediaRecorder.AudioSource.VOICE_RECOGNITION).setAudioFormat(inf).setBufferSizeInBytes(Math.max(minIn,FRAME*4)).build();
-            final String backend=capture!=0?"Oboe":useOboe?"AudioRecord (резерв)":"AudioRecord";
+            boolean echoCancel=false;
+            if(speaker&&rec!=null&&rec.getState()==AudioRecord.STATE_INITIALIZED){
+                try{
+                    if(android.media.audiofx.AcousticEchoCanceler.isAvailable()){
+                        aec=android.media.audiofx.AcousticEchoCanceler.create(rec.getAudioSessionId());
+                        echoCancel=aec!=null&&aec.setEnabled(true)==android.media.audiofx.AudioEffect.SUCCESS&&aec.getEnabled();
+                    }
+                }catch(RuntimeException ignored){}
+            }
+            final String backend=capture!=0?"Oboe":useOboe?"AudioRecord (резерв)":speaker?(echoCancel?"AudioRecord · AEC":"AudioRecord · без AEC"):"AudioRecord";
             if(rec!=null&&rec.getState()!=AudioRecord.STATE_INITIALIZED)throw new IllegalStateException("Не удалось открыть микрофон");
             if(target!=null){
-            out=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(outf).setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(Math.max(minOut,FRAME*4)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build();
+            out=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(speaker?AudioAttributes.USAGE_VOICE_COMMUNICATION:AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(outf).setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(Math.max(minOut,FRAME*4)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build();
             if((rec!=null&&rec.getState()!=AudioRecord.STATE_INITIALIZED)||out.getState()!=AudioTrack.STATE_INITIALIZED||!out.setPreferredDevice(target))throw new IllegalStateException("Не удалось открыть выбранное аудиоустройство");
             activeOutput=out;out.setVolume(0);
             final AudioTrack tracked=out;
@@ -375,6 +383,7 @@ public final class MainActivity extends Activity {
                 if(out!=null){try{out.setVolume(0);}catch(RuntimeException ignored){}}
             }
             if(out!=null){try{out.pause();out.flush();}catch(RuntimeException ignored){}try{out.release();}catch(RuntimeException ignored){}}
+            if(aec!=null){try{aec.release();}catch(RuntimeException ignored){}}
             if(rec!=null){try{rec.stop();}catch(RuntimeException ignored){}try{rec.release();}catch(RuntimeException ignored){}}
             if(capture!=0)closeOboe(capture);
             if(second!=0)destroy(second);

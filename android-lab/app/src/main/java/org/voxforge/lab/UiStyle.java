@@ -30,6 +30,32 @@ final class UiStyle {
         s.setThumbTintList(ColorStateList.valueOf(0xff69e4d7));
         s.setProgressBackgroundTintList(ColorStateList.valueOf(0xff40586a));
     }
+    static void sheet(Context context,String title,String message,View body,String negative,String positive,Runnable apply){
+        Dialog dialog=new Dialog(context);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout panel=new LinearLayout(context);panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(bg(panel,0xff141e2b,0xff40586a));
+        panel.setPadding(dp(panel,16),dp(panel,16),dp(panel,16),dp(panel,12));
+        TextView header=new TextView(context);header.setText(title);header.setTextColor(0xffedf5fb);header.setTextSize(21);header.setTypeface(null,Typeface.BOLD);panel.addView(header);
+        if(message!=null&&!message.isEmpty()){
+            TextView detail=new TextView(context);detail.setText(message);detail.setTextColor(0xffb7c8d8);detail.setTextSize(14);detail.setPadding(0,dp(panel,8),0,dp(panel,12));
+            ScrollView scroll=new ScrollView(context);scroll.addView(detail);
+            panel.addView(scroll,new LinearLayout.LayoutParams(-1,message.length()>500?Math.min(dp(panel,330),panel.getResources().getDisplayMetrics().heightPixels/3):-2));
+        }
+        if(body!=null)panel.addView(body,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout actions=new LinearLayout(context);actions.setGravity(Gravity.END);panel.addView(actions);
+        if(negative!=null){
+            Button cancel=new Button(context);cancel.setText(negative);action(cancel,false,false);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.setMargins(0,dp(panel,6),dp(panel,6),0);actions.addView(cancel,lp);
+            cancel.setOnClickListener(v->dialog.dismiss());
+        }
+        Button ok=new Button(context);ok.setText(positive);action(ok,true,false);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.setMargins(0,dp(panel,6),0,0);actions.addView(ok,lp);
+        ok.setOnClickListener(v->{dialog.dismiss();if(apply!=null)apply.run();});
+        panel.setFocusableInTouchMode(true);panel.requestFocus();dialog.setContentView(panel);
+        Window window=dialog.getWindow();
+        if(window!=null){window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);}
+        dialog.show();if(window!=null)window.setLayout(Math.min(dp(panel,520),Math.max(dp(panel,220),panel.getResources().getDisplayMetrics().widthPixels-dp(panel,24))),-2);
+    }
     static void choose(Context context,String title,String subtitle,String[] names,int selected,Selection choice){
         Dialog dialog=new Dialog(context);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout panel=new LinearLayout(context);panel.setOrientation(LinearLayout.VERTICAL);
