@@ -203,11 +203,17 @@ class AudioBuffers:
         self.silence=bytes(BLOCK*channels*2)
         self.error=None
         self.captured_blocks=0;self.played_blocks=0
+        self._software_delay_ms=None
         # A short sample-wise ramp avoids a gain step on the processed audio.
         # Callback owns the last applied gain; mute still takes effect immediately.
         self.applied_gain=0.
         self.ramp_frames=DEVICE_RATE//200  # 5 ms, inside one 20 ms block
         self.ramp=np.linspace(0.,1.,self.ramp_frames,dtype=np.float32)
+    @property
+    def software_delay_ms(self):
+        # Callback owns the coherent counter snapshot. No device/driver delay,
+        # and no estimate until the first processed block is actually emitted.
+        return None if self.error else self._software_delay_ms
     def exchange(self,indata,outdata,frames):
         if frames!=BLOCK or len(indata)!=BLOCK*2 or len(outdata)!=len(self.silence):
             self.error="Unexpected audio block size"
@@ -249,6 +255,7 @@ class AudioBuffers:
                 if self.output_level.gain==0:
                     outdata[:]=self.silence
                     self.applied_gain=0.
+        self._software_delay_ms=(self.captured_blocks-self.played_blocks)*BLOCK*1000//DEVICE_RATE
         return True
     def publish(self,mono,gain=.25):
         if not math.isfinite(gain) or not 0<=gain<=(1. if self.output_level is not None else .5):raise ValueError("Unsafe output gain")
@@ -358,6 +365,17 @@ def preflight_model_profile(model,reference,profile,strength,adjustable,match_vo
             "eligible":len(results)==len(strengths) and all(r["eligible"] for r in results),
             "measured_calls":sum(r["measured_calls"] for r in results)}
 
+def _exchange_live_block(buffers,indata,outdata,frames,status,cancel):
+    if cancel():
+        outdata[:]=bytes(len(outdata));return False
+    if status.input_overflow or status.output_underflow or status.input_underflow or status.output_overflow:
+        buffers.error="Audio device overflow/underflow"
+        outdata[:]=bytes(len(outdata));return False
+    if not buffers.exchange(indata,outdata,frames) or cancel():
+        outdata[:]=bytes(len(outdata));return False
+    return True
+
+
 def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None,output_level=None,strength_control=None):
     """Actual mic -> selected output. Delayed prototype; requires physical testing."""
     import sounddevice as sd
@@ -395,15 +413,12 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     stitch=Stitcher(convert_live,config)
     watchdog=SpeechWatchdog(config)
     def callback(indata,outdata,frames,timing,status):
-        if cancel():
-            outdata[:]=bytes(len(outdata));raise sd.CallbackAbort
-        if status.input_overflow or status.output_underflow or status.input_underflow or status.output_overflow:
-            buffers.error="Audio device overflow/underflow"
-            outdata[:]=bytes(len(outdata));raise sd.CallbackAbort
-        if not buffers.exchange(indata,outdata,frames):raise sd.CallbackAbort
+        if not _exchange_live_block(buffers,indata,outdata,frames,status,cancel):
+            raise sd.CallbackAbort
     # Worker holds at most one window plus a capture block. No unbounded queue.
     assembler=CaptureAssembler(config);max_compute=0.
     if progress:progress({"phase":"buffering","hops":0,"profile_ms":config.hop_ms})
+    if cancel():return {"hops":0,"max_compute_seconds":0.}
     with sd.RawStream(device=(input_id,output_id),channels=(1,channels),
                       dtype="int16",samplerate=DEVICE_RATE,blocksize=BLOCK,
                       latency="high",callback=callback) as stream:
@@ -413,20 +428,23 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
                 if not stream.active:raise RuntimeError("Audio stream stopped")
                 try:pcm=buffers.input.get(timeout=.1)
                 except queue.Empty:continue
+                if cancel():break
                 begin=time.perf_counter()
                 source=assembler.push(pcm)
                 if source is None:continue
                 out=stitch.push(source)
                 watchdog.observe(source,out)
-                compute=time.perf_counter()-begin
-                max_compute=max(max_compute,compute)
                 if cancel():break
                 if buffers.error:raise RuntimeError(buffers.error)
                 buffers.publish(out,1.)
+                # Include output resampling, PCM conversion and queue publication.
+                compute=time.perf_counter()-begin
+                max_compute=max(max_compute,compute)
+                if cancel():break
                 if progress:
                     progress({"phase":"playing" if buffers.started else "buffering","hops":stitch.count,
                               "compute_ms":compute*1000,"budget_ms":config.hop_ms,
-                              "queued_input_ms":buffers.input.qsize()*20,
+                              "queued_input_ms":buffers.input.qsize()*20,"software_delay_ms":buffers.software_delay_ms,
                               "played_seconds":buffers.played_blocks*.02})
         finally:
             # Never drain buffered transformed speech after Stop/error.
