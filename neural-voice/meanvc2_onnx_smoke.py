@@ -34,11 +34,18 @@ def read_wav(path,maximum):
     if np.sqrt(np.mean(x*x))<.003:raise ValueError("Silent source")
     return x
 
+def peak_safe(x):
+    if x.ndim!=1 or not np.isfinite(x).all() or not len(x):raise ValueError("Bad output")
+    peak=float(np.max(np.abs(x)))
+    gain=min(1.,.98/max(peak,1e-12))
+    return np.asarray(x*gain,dtype=np.float32),gain
+
 def write_wav(path,x):
     if x.ndim!=1 or not np.isfinite(x).all() or not len(x):raise ValueError("Bad output")
+    x,_=peak_safe(x)
     with wave.open(str(path),"wb") as w:
         w.setparams((1,2,RATE,0,"NONE","not compressed"))
-        w.writeframes(np.rint(np.clip(x,-.98,.98)*32767).astype("<i2").tobytes())
+        w.writeframes(np.rint(x*32767).astype("<i2").tobytes())
 
 def encode(root,references):
     options=ort.SessionOptions();options.intra_op_num_threads=2;options.inter_op_num_threads=1
