@@ -8,7 +8,7 @@ import pyarrow.parquet as pq
 from vosk import Model,SetLogLevel
 from quality_eval import norm,edit,recognize,acoustic
 from voice_converter import VoiceConverter,SilentConvertedVoice,read_wav,RATE,spectrogram,mix_rendered,mix_rendered_spectral
-from streaming import Stitcher,SpeechWatchdog,FAST,peak_frame_power
+from streaming import Stitcher,SpeechWatchdog,FAST,STABLE,peak_frame_power
 
 # Disjoint exploratory validation subset: never reuse the initial rows used
 # to select the clarity strength. No dry waveform in this experiment.
@@ -99,9 +99,9 @@ def diagnose_silent_window(converter,window,ref,strength,index,config):
                                    "compute_ms":(time.perf_counter()-start)*1000,**detail})
     return report
 
-def render_streaming(converter,x,ref,strength):
+def render_streaming(converter,x,ref,strength,config=FAST):
     """Same model windows and crossfade as LIVE, without driver or dry audio."""
-    c=FAST
+    c=config
     count=(len(x)+c.hop-1)//c.hop
     padded=np.pad(x,(c.context,count*c.hop-len(x)+c.overlap))
     converter.reference_embedding(ref)
@@ -151,26 +151,28 @@ def render_streaming(converter,x,ref,strength):
                 "misses_hop":sum(t>c.hop_ms/1000 for t in times)}
 
 def check_streaming_diagnostic():
-    """Exercise failure bookkeeping before downloading the speech corpus."""
-    x=np.full(FAST.hop*5,.1,dtype=np.float32)
+    """Exercise failure bookkeeping for both the stress and auto-selected profiles."""
     class Fake:
         def reference_embedding(self,ref):return None
         def convert(self,v,ref,seed,strength,match_volume):
             if seed in (1,2,3):raise SilentConvertedVoice("Silent converted voice")
             return np.full_like(v,.02),{}
-    wet,stats=render_streaming(Fake(),x,x,.25)
-    assert wet.shape==x.shape and np.isfinite(wet).all()
-    assert stats["silent_model_hops"]==[1,2,3] and stats["live_failed"]
-    assert len(stats["silent_diagnostics"])==3
-    for item in stats["silent_diagnostics"]:
-        seed,gain=item["attempts"]
-        assert seed["usable_emitted_energy"] and not gain["usable_emitted_energy"]
-        assert seed["seed"]==item["hop"]+100000 and gain["gain"]==4.
-        assert seed["combined_with_original_ms"]>=seed["compute_ms"]
-    assert np.max(np.abs(wet))<=.020001  # Never the .1 dry source.
+    for config in (FAST,STABLE):
+        x=np.full(config.hop*5,.1,dtype=np.float32)
+        wet,stats=render_streaming(Fake(),x,x,.25,config)
+        assert wet.shape==x.shape and np.isfinite(wet).all()
+        assert stats["silent_model_hops"]==[1,2,3] and stats["live_failed"]
+        assert len(stats["silent_diagnostics"])==3
+        for item in stats["silent_diagnostics"]:
+            seed,gain=item["attempts"]
+            assert seed["usable_emitted_energy"] and not gain["usable_emitted_energy"]
+            assert seed["seed"]==item["hop"]+100000 and gain["gain"]==4.
+            assert seed["combined_with_original_ms"]>=seed["compute_ms"]
+        assert np.max(np.abs(wet))<=.020001  # Never the .1 dry source.
     class Broken(Fake):
         def convert(self,*args,**kwargs):raise ValueError("Malformed output")
-    try:render_streaming(Broken(),x,x,.25)
+    x=np.full(STABLE.hop*5,.1,dtype=np.float32)
+    try:render_streaming(Broken(),x,x,.25,STABLE)
     except ValueError as exc:
         assert str(exc)=="Malformed output"
     else:raise AssertionError("Unexpected model failure was swallowed")
@@ -182,6 +184,7 @@ def main():
     p.add_argument("--asr",required=True);p.add_argument("--report",required=True)
     p.add_argument("--heldout",action="store_true",help="Disjoint Russian clarity validation with baseline-only row selection")
     p.add_argument("--streaming",action="store_true",help="Paired FAST LIVE-window simulation on the heldout corpus")
+    p.add_argument("--streaming-profile",choices=("fast","stable"),default="stable",help="Profile for heldout LIVE-window simulation; stable mirrors the automatic safe fallback")
     p.add_argument("--dry-wet-mix",action="store_true",help="Post-conversion dry/wet WER experiment on the same heldout clips")
     a=p.parse_args()
     if a.streaming and not a.heldout:p.error("--streaming requires --heldout")
@@ -226,7 +229,7 @@ def main():
                 for strength,mode in grid:
                     converter.speech_mode=(mode=="conditioned")
                     if a.streaming:
-                        wet,stats=render_streaming(converter,x,ref,strength)
+                        wet,stats=render_streaming(converter,x,ref,strength,STABLE if a.streaming_profile=="stable" else FAST)
                     else:
                         wet,stats=converter.convert(x,ref,seed=0,strength=strength,match_volume=True)
                     if not a.heldout and strength==.45 and mode=="conditioned":
@@ -362,7 +365,7 @@ def main():
                     "note":"Experimental STFT magnitude blend using dry-source phase; not a waveform mix or human listening."})
     report={"dataset":"google/fleurs","license":"CC BY 4.0","split":"ru_ru/test","source":URL,"revision":REVISION,
             "parquet_sha256":source_hash,"rows":rows,"aggregate":aggregates,"dry_wet_mix_aggregate":mix_aggregates,"spectral_dry_wet_mix_aggregate":spectral_mix_aggregates,
-            "heldout":a.heldout,"dry_wet_mix_experiment":a.dry_wet_mix,"streaming_profile":"FAST" if a.streaming else None,"row_range":[HELDOUT_START,HELDOUT_END] if a.heldout else None,
+            "heldout":a.heldout,"dry_wet_mix_experiment":a.dry_wet_mix,"streaming_profile":a.streaming_profile.upper() if a.streaming else None,"row_range":[HELDOUT_START,HELDOUT_END] if a.heldout else None,
             "baseline_screening":screened if a.heldout else None,"accepted_by_gender":groups,
             "reference_pcm_sha256":{k:hashlib.sha256(np.ascontiguousarray(v,dtype="<f4").tobytes()).hexdigest() for k,v in references.items()},
             "note":"Vosk is an ASR proxy, not MOS or human listening; eight heldout clips are exploratory and selected by source-only baseline screening. Optional waveform dry/wet blends are applied after conversion and are not phase-aligned. The experimental spectral blend retains dry-source phase while mixing converted magnitudes; neither blend is a human listening assessment. Same-model cosine is diagnostic only. Streaming uses actual model windows and watchdog, no driver; diagnostic WER includes silence substituted for fatal silent model blocks and audio after a simulated stop; failed_clips must be zero for any LIVE candidate. All other errors remain fatal."}
