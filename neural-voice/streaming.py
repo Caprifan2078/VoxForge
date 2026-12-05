@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import queue
 import time
 import numpy as np
-from scipy.signal import resample_poly
+from scipy.signal import firwin, resample_poly
 
 RATE=22050
 DEVICE_RATE=48000
@@ -16,6 +16,15 @@ DEVICE_OVERLAP=DEVICE_RATE//5
 DEVICE_WINDOW=DEVICE_HOP+DEVICE_OVERLAP
 BLOCK=960
 BLOCKS_PER_HOP=DEVICE_HOP//BLOCK
+
+# Both 48 kHz <-> 22.05 kHz directions use the same reduced max factor.
+# Match scipy.signal.resample_poly's default float32 Kaiser FIR exactly.
+def _live_filter():
+    taps=firwin(6401,1./320,window=('kaiser',5.)).astype(np.float32)
+    taps.setflags(write=False)
+    return taps
+
+_LIVE_FILTER=_live_filter()
 
 @dataclass(frozen=True)
 class StreamConfig:
@@ -156,7 +165,7 @@ class CaptureAssembler:
         if len(self.pending)!=c.device_window*2:raise ValueError("Capture framing drift")
         window=np.frombuffer(self.pending[:c.device_window*2],dtype="<i2").astype(np.float32)/32768
         del self.pending[:c.device_hop*2]
-        x=resample_poly(window,147,320).astype(np.float32)
+        x=resample_poly(window,147,320,window=_LIVE_FILTER).astype(np.float32)
         if x.shape!=(c.window,):raise ValueError("Capture resampling length")
         return x
 
@@ -245,7 +254,7 @@ class AudioBuffers:
         if not math.isfinite(gain) or not 0<=gain<=(1. if self.output_level is not None else .5):raise ValueError("Unsafe output gain")
         mono=np.asarray(mono,dtype=np.float32)
         if mono.shape!=(self.config.hop,) or not np.isfinite(mono).all():raise ValueError("Invalid output hop")
-        x=resample_poly(mono,320,147)
+        x=resample_poly(mono,320,147,window=_LIVE_FILTER)
         if x.shape!=(self.config.device_hop,):raise ValueError("Output resampling length")
         pcm=np.rint(np.clip(x*gain,-.98,.98)*32767).astype("<i2")
         if self.channels==2:pcm=np.repeat(pcm,2)
