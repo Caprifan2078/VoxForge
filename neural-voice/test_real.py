@@ -98,7 +98,7 @@ with tempfile.TemporaryDirectory() as td:
     v.reference_mode="whole"
     steps=[]
     rows=audition(v,source,ref,td,progress=steps.append)
-    assert steps==[1,2,3] and [r["strength"] for r in rows]==[65,80,100]
+    assert steps==[1,2,3] and [r["strength"] for r in rows]==[45,65,100]
     assert all(read_wav(r["path"]).shape==x.shape for r in rows)
     assert len({r["path"].read_bytes() for r in rows})==3
 with tempfile.TemporaryDirectory() as td:
