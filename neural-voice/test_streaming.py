@@ -279,6 +279,41 @@ class StreamingTests(unittest.TestCase):
                         self.assertAlmostEqual(result["max_seconds"],(cost+.08)*budget)
                         self.assertEqual(events,[(320,147)]+[(147,320),"model",(320,147)]*4)
 
+    def test_preflight_stops_after_definitive_overrun(self):
+        for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            rounds=12 if c in (SHORT,CONTEXT_RAPID) else 3
+            for channels in (1,2):
+                for slow in (None,0,1,2,rounds):
+                    with self.subTest(profile=c,channels=channels,slow=slow):
+                        def measure(early):
+                            now=[0.];calls=[]
+                            def convert(x,i):
+                                calls.append(i)
+                                now[0]+=(.95 if i==slow else .50)*c.hop_ms/1000
+                                return x.copy()
+                            result=probe_profile(convert,np.full(c.window,.15,np.float32),c,
+                                clock=lambda:now[0],rounds=rounds,transport_channels=channels,
+                                stop_on_overrun=early)
+                            return result,calls
+                        original,old_calls=measure(False)
+                        optimized,calls=measure(True)
+                        self.assertEqual(original["eligible"],slow in (None,0))
+                        self.assertEqual(optimized["eligible"],original["eligible"])
+                        self.assertAlmostEqual(optimized["max_seconds"],original["max_seconds"])
+                        self.assertEqual(len(old_calls),rounds+1)
+                        self.assertEqual(len(calls),slow+1 if slow not in (None,0) else rounds+1)
+                for case in ("bad","cancel"):
+                    now=[0.];calls=[]
+                    def convert(x,i):
+                        calls.append(i)
+                        now[0]+=.95*c.hop_ms/1000
+                        return np.full_like(x,np.nan) if case=="bad" and i==1 else x.copy()
+                    with self.assertRaises(ValueError if case=="bad" else InterruptedError):
+                        probe_profile(convert,np.full(c.window,.15,np.float32),c,
+                            cancel=lambda:case=="cancel" and len(calls)>=2,
+                            clock=lambda:now[0],rounds=rounds,transport_channels=channels,
+                            stop_on_overrun=True)
+
     def test_preflight_leading_silence(self):
         ref=np.concatenate((np.zeros(2*RATE,dtype=np.float32),np.full(FAST.window,.2,dtype=np.float32),np.zeros(RATE,dtype=np.float32)))
         calls=[]
