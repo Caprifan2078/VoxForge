@@ -11,7 +11,7 @@ import time
 import wave
 import numpy as np
 from scipy.signal import resample_poly
-from scipy.fft import rfft
+from scipy.fft import rfft,irfft
 import onnxruntime as ort
 from math import gcd
 from level import match_level
@@ -177,6 +177,51 @@ def mix_rendered(source,converted,wet_mix=1.):
     peak=float(np.max(np.abs(z)))
     if peak>.98:z*=np.float32(.98/peak)
     return z
+
+
+def mix_rendered_spectral(source,converted,wet_mix=1.):
+    """Experimental magnitude blend using source phase to avoid waveform cancellation.
+
+    This is an offline diagnostic, not phase alignment or a production default.
+    It shares the converter's STFT framing and preserves the source's temporal
+    phase while interpolating source/converted spectral magnitudes.
+    """
+    mix=validate_wet_mix(wet_mix)
+    x=np.asarray(source,dtype=np.float32);y=np.asarray(converted,dtype=np.float32)
+    if x.ndim!=1 or x.shape!=y.shape or len(x)<FFT or not np.isfinite(x).all() or not np.isfinite(y).all():
+        raise ValueError("Invalid spectral dry/wet signals")
+    if mix==0:return x.copy()
+    padded_x=np.pad(x,(384,384),mode="reflect")
+    padded_y=np.pad(y,(384,384),mode="reflect")
+    frames_x=np.lib.stride_tricks.sliding_window_view(padded_x,FFT)[::HOP]
+    frames_y=np.lib.stride_tricks.sliding_window_view(padded_y,FFT)[::HOP]
+    zx=rfft(frames_x*_HANN,axis=-1)
+    zy=rfft(frames_y*_HANN,axis=-1)
+    mag_x=np.abs(zx)
+    mag_y=np.abs(zy)
+    phase=np.ones_like(zx)
+    np.divide(zx,mag_x,out=phase,where=mag_x>1e-8)
+    magnitude=mag_x*np.float32(1.-mix)+mag_y*np.float32(mix)
+    blended=(magnitude*phase).astype(np.complex64,copy=False)
+    frames=irfft(blended,n=FFT,axis=-1).astype(np.float32,copy=False)
+    padded_length=len(x)+768
+    output=np.zeros(padded_length,dtype=np.float64)
+    normalization=np.zeros(padded_length,dtype=np.float64)
+    window=_HANN.astype(np.float64)
+    window_sq=window*window
+    for index,frame in enumerate(frames):
+        start=index*HOP
+        end=start+FFT
+        output[start:end]+=frame.astype(np.float64)*window
+        normalization[start:end]+=window_sq
+    start=384;end=start+len(x)
+    weights=normalization[start:end]
+    if np.any(weights<1e-12):raise ValueError("Incomplete spectral overlap-add")
+    result=(output[start:end]/weights).astype(np.float32)
+    if not np.isfinite(result).all():raise ValueError("Non-finite spectral blend")
+    peak=float(np.max(np.abs(result)))
+    if peak>.98:result*=np.float32(.98/peak)
+    return result
 
 def write_wav(path,x,max_seconds=MAX_SECONDS):
     if max_seconds not in (MAX_SECONDS,120):raise ValueError('Invalid WAV duration limit')
