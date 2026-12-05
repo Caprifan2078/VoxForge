@@ -133,6 +133,25 @@ class MonitorBuffer:
         except IndexError:
             self.underruns+=1;self.ready=False;return self.silence
 
+def voice_matches(name,query):
+    import re
+    def normalize(s):
+        return re.sub(r"[^\w]+"," ",s.casefold().replace("ё","е")).strip()
+    aliases={
+        "дарт вейдер":"darth vader star wars",
+        "йода":"yoda star wars","бэтмен":"batman",
+        "голлум":"gollum lord of the rings","оптимус прайм":"optimus prime transformers",
+        "шрек":"shrek","губка боб":"spongebob sponge bob","миньон":"minion",
+        "микки маус":"mickey mouse","наруто":"naruto","гоку":"goku",
+        "годзе":"gojo","кратос":"kratos","геральт":"geralt witcher",
+        "палач рока":"doom slayer","санс":"sans undertale","робот":"robot",
+        "глубокий бас":"deep bass","гелий":"helium","эхо":"echo","малая комната":"reverb room"
+    }
+    value=normalize(name)
+    for key,alias in aliases.items():
+        if value==key or value.startswith(key+" "):value+=" "+alias;break
+    return all(term in value for term in normalize(query).split())
+
 def monitor_choices(rows,input_id,output_id):
     """Offer explicit physical headphone-like endpoints only, never a cable or speaker."""
     import re

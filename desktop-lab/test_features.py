@@ -85,6 +85,12 @@ class FeatureTests(unittest.TestCase):
               (4,"Virtual Headset",1,"WASAPI",0,2),(5,"Headset",2,"MME",0,2)]
         self.assertEqual(monitor_choices(rows,0,1),[2])
         self.assertEqual(monitor_choices(rows,0,2),[])
+    def test_voice_search(self):
+        self.assertTrue(voice_matches("Дарт Вейдер · стиль","darth vader"))
+        self.assertTrue(voice_matches("Годзё · стиль","годзе"))
+        self.assertTrue(voice_matches("Геральт · стиль","witcher геральт"))
+        self.assertFalse(voice_matches("Робот","vader"))
+        self.assertTrue(voice_matches("Свой голос",""))
     def test_device_catalog(self):
         raw=[{"name":"USB Mic","hostapi":0,"max_input_channels":1,"max_output_channels":0},
              {"name":"CABLE Input","hostapi":0,"max_input_channels":0,"max_output_channels":2},

@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
-from features import Soundboard, load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, blend_pcm16, MonitorBuffer, monitor_choices
+from features import Soundboard, load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, blend_pcm16, MonitorBuffer, monitor_choices, voice_matches
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
@@ -112,7 +112,8 @@ class Live:
                 blend_pcm16(outdata,self.secondary_buffer,percent)
             self.board.mix(outdata,self.channels,master_gain=settings[-1])
             if self.monitor_buffer is not None and not self.monitor_error:
-                self.monitor_buffer.push(outdata)
+                try:self.monitor_buffer.push(outdata)
+                except Exception as e:self.monitor_error=str(e)
             self.max_ms=max(self.max_ms,(time.perf_counter()-started)*1000)
             self.blocks+=1
             if status: self.xruns+=1
@@ -125,7 +126,7 @@ class Live:
         if frames!=FRAME:
             outdata[:]=bytes(len(outdata));self.monitor_error="Unexpected monitor block size";raise sd.CallbackAbort
         outdata[:]=self.monitor_buffer.silence
-        if self.stop_event.is_set():raise sd.CallbackAbort
+        if self.stop_event.is_set() or self.monitor_error:raise sd.CallbackAbort
         try:
             if status:self.monitor_xruns+=1
             outdata[:]=self.monitor_buffer.pull()
@@ -193,6 +194,14 @@ class App:
         ttk.Label(left,text="Голоса",style="Title.TLabel").pack(anchor="w")
         self.category=ttk.Combobox(left,state="readonly",values=("Все","Classic","Characters","Кино","Мультфильмы","Аниме","Игры","Пародии","Мои"),width=20)
         self.category.set("Все");self.category.pack(fill="x",pady=(2,5));self.category.bind("<<ComboboxSelected>>",lambda _:self.change_category())
+        self.search=tk.StringVar()
+        self.search_entry=ttk.Entry(left,textvariable=self.search,width=22)
+        self.search_entry.pack(fill="x",pady=(0,4))
+        search_row=ttk.Frame(left,style="Panel.TFrame");search_row.pack(fill="x")
+        self.result_count=tk.StringVar(value="Все голоса")
+        ttk.Label(search_row,textvariable=self.result_count,style="Muted.TLabel").pack(side="left")
+        self.clear_search_btn=ttk.Button(search_row,text="Сброс",command=lambda:self.search.set(""));self.clear_search_btn.pack(side="right")
+        self.search.trace_add("write",lambda *_:self.change_category())
         list_row=ttk.Frame(left,style="Panel.TFrame");list_row.pack(fill="both",expand=True)
         self.preset=tk.Listbox(list_row,background="#202e43",foreground="#e5edf8",selectbackground="#147c70",
             selectforeground="#ffffff",highlightthickness=0,borderwidth=0,activestyle="none",exportselection=False,font=("Segoe UI",11),height=8,width=22)
@@ -263,7 +272,8 @@ class App:
         if self.root.grab_current() is not None:return
         index=slot+1
         if type(slot)!=int or not 1<=slot<=12 or index>=len(PRESETS):return
-        if self.category.get()!="Все":self.category.set("Все");self.update_catalog(self.active_voice if self.active_voice is not None else index)
+        if self.category.get()!="Все" or self.search.get():
+            self.category.set("Все");self.search.set("");self.update_catalog(self.active_voice if self.active_voice is not None else index)
         self.preset.selection_clear(0,"end");self.preset.selection_set(self.visible_indices.index(index))
         self.preset.see(self.visible_indices.index(index));self.change_voice()
         return "break"
@@ -283,7 +293,7 @@ class App:
             current=self.active_voice
             if current is None:return
             if not live_voice_choice(self.presets[current],self.presets[index]):
-                self.category.set("Все");self.update_catalog(current)
+                self.category.set("Все");self.search.set("");self.update_catalog(current)
                 self.status.set("Для этого голоса остановите микрофон: требуется другой DSP-режим.")
                 return
             self.live.settings=self.settings()
@@ -296,10 +306,11 @@ class App:
         basic={0,1,2,3,4,5,6,8,20,21,22,23,47,48}
         category=self.category.get()
         groups={"Кино":range(28,33),"Мультфильмы":range(33,37),"Аниме":range(37,40),"Игры":range(40,45),"Пародии":range(45,47)}
-        self.visible_indices=[i for i in range(len(self.presets)) if category=="Все" or
+        self.visible_indices=[i for i in range(len(self.presets)) if (category=="Все" or
             (category=="Classic" and i in basic) or
             (category=="Characters" and i<len(PRESETS) and i not in basic) or
-            (category=="Мои" and i>=len(PRESETS)) or i in groups.get(category,())]
+            (category=="Мои" and i>=len(PRESETS)) or i in groups.get(category,())) and voice_matches(self.presets[i][0],self.search.get())]
+        self.result_count.set(f"Голоса: {len(self.visible_indices)} / {len(self.presets)}")
         self.preset.delete(0,"end")
         for i in self.visible_indices:
             self.preset.insert("end",("F"+str(i-1)+"  " if 2<=i<=13 else "  ")+self.presets[i][0])
@@ -416,7 +427,7 @@ class App:
             if p[0].casefold() in {v[0].casefold() for v in self.presets}:raise ValueError("Название уже существует")
             values=self.custom+[p]
             save_presets(preset_path(),values);self.custom=values;self.presets=list(PRESETS)+values
-            self.category.set("Мои");self.update_catalog(len(self.presets)-1)
+            self.category.set("Мои");self.search.set("");self.update_catalog(len(self.presets)-1)
         except Exception as e:messagebox.showerror("Пресет",str(e))
     def delete_preset(self):
         if self.live:return
@@ -427,7 +438,7 @@ class App:
         try:
             values=self.custom[:index]+self.custom[index+1:]
             save_presets(preset_path(),values);self.custom=values;self.presets=list(PRESETS)+values
-            self.category.set("Все");self.update_catalog(0)
+            self.category.set("Все");self.search.set("");self.update_catalog(0)
         except Exception as e:messagebox.showerror("Пресет",str(e))
     def open_clip(self):
         path=filedialog.askopenfilename(filetypes=[("PCM WAV","*.wav")])
@@ -478,7 +489,7 @@ class App:
                 monitor=(m,mc)
             self.live=Live(self.lib,i,o,channels,self.settings(),self.presets[self.selected_index()][1],self.blend,monitor)
             self.active_voice=self.selected_index()
-            for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset,self.mix_btn,self.category,self.preview_btn,self.monitor_btn):w.configure(state="disabled")
+            for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset,self.mix_btn,self.category,self.preview_btn,self.monitor_btn,self.search_entry,self.clear_search_btn):w.configure(state="disabled")
             self.stop_btn.configure(state="normal");self.mic_state.set("Микрофон включён");self.status.set("Микрофон активен")
             if not self.qa and self.preview_route is None:
                 try:save_route(route_path(),{"input":route_key(current[i]),"output":route_key(current[o])})
@@ -494,7 +505,7 @@ class App:
         for w in (self.input,self.output):w.configure(state="readonly")
         self.preset.configure(state="normal");self.discord_btn.configure(state="normal");self.safe_cb.configure(state="normal");self.meter["value"]=0;self.mic_state.set("Микрофон выключен")
         self.start_btn.configure(state="normal");self.refresh_btn.configure(state="normal");self.stop_btn.configure(state="disabled")
-        self.add_preset.configure(state="normal");self.remove_preset.configure(state="normal");self.mix_btn.configure(state="normal");self.category.configure(state="readonly");self.preview_btn.configure(state="normal");self.monitor_btn.configure(state="normal");self.restore_preview()
+        self.add_preset.configure(state="normal");self.remove_preset.configure(state="normal");self.mix_btn.configure(state="normal");self.category.configure(state="readonly");self.preview_btn.configure(state="normal");self.monitor_btn.configure(state="normal");self.search_entry.configure(state="normal");self.clear_search_btn.configure(state="normal");self.restore_preview()
     def poll(self):
         if self.live:
             l=self.live
@@ -531,13 +542,19 @@ def main():
             root=tk.Tk();app=App(root,args.library,qa=True)
             for size in ("820x610","940x650"):
                 root.geometry(size);root.update()
-                for w in (app.preset,app.input,app.output,app.start_btn,app.stop_btn,app.meter,app.discord_btn,app.monitor_btn):
+                for w in (app.preset,app.input,app.output,app.start_btn,app.stop_btn,app.meter,app.discord_btn,app.monitor_btn,app.search_entry):
                     if not w.winfo_ismapped():raise AssertionError("Unmapped main control")
                     x=w.winfo_rootx()-root.winfo_rootx();y=w.winfo_rooty()-root.winfo_rooty()
                     if min(x,y)<0 or x+w.winfo_width()>root.winfo_width() or y+w.winfo_height()>root.winfo_height():
                         raise AssertionError("Control clipped at "+size+": "+str(w))
                 if app.preset.size()!=len(PRESETS):raise AssertionError("Voice catalog incomplete")
                 if app.mic_state.get()!="Микрофон выключен" or app.live is not None:raise AssertionError("Mic not off")
+            app.search.set("darth vader")
+            if len(app.visible_indices)!=1 or "Вейдер" not in app.voice_name.get():raise AssertionError("Search alias failed")
+            app.search.set("not-a-real-voice")
+            if app.preset.size()!=0:raise AssertionError("Empty search failed")
+            app.quick_voice(1)
+            if app.search.get() or app.selected_index()!=2:raise AssertionError("Shortcut after empty search failed")
             app.category.set("Classic");app.change_category()
             if 24 in app.visible_indices or 20 not in app.visible_indices:raise AssertionError("Classic filter")
             app.category.set("Characters");app.change_category()
