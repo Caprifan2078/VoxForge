@@ -1,0 +1,104 @@
+"""Experimental real MeanVC2 ONNX smoke, using pinned public upstream runtime.
+Only synthetic test speech. No microphone, user data or model redistribution."""
+import argparse,hashlib,json,math,sys,time,wave
+from pathlib import Path
+import numpy as np
+import onnxruntime as ort
+
+REVISION="2db97430c6e315a819daa30e255e14615205a3d1"
+FILES={
+    "fbank.onnx":(908339,"ecbe193170abe98a8c0ba9299e8fe21b418145aca924e351c667b9257c3e28c8"),
+    "asr.int8.onnx":(28655587,"553869e3159af4497582072e66f09c16032a3b98ac2bad5c195b7443627616be"),
+    "gtm.onnx":(17441893,"f03ff1e9da3c373445f7518fa36fc99980fe4326447235fa89ea1923f57ee224"),
+    "dit.int8.onnx":(13849138,"52ac682ed1790b196333d1dbf99fa2806b6c52076c85e438c9dede968572675a"),
+    "vocos.int8.onnx":(12998461,"a0dbd4c83708f6e787ceebf1c1b0833398dbdea6af770887d27b19119bba2e16"),
+    "speaker/speaker.int8.onnx":(387106790,"ccd31b45eb2162937b94921d6e64fdd2cf5bf77193ad6f738e85f06a914a95ca"),
+}
+RATE=16000
+CHUNK=2560
+
+def verify(root):
+    for name,(size,digest) in FILES.items():
+        path=root/name
+        if not path.is_file() or path.stat().st_size!=size:raise ValueError("Missing or wrong size: "+name)
+        with path.open("rb") as f:actual=hashlib.file_digest(f,"sha256").hexdigest()
+        if actual!=digest:raise ValueError("Hash mismatch: "+name)
+
+def read_wav(path,maximum):
+    with wave.open(str(path),"rb") as w:
+        n=w.getnframes()
+        if (w.getframerate(),w.getnchannels(),w.getsampwidth())!=(RATE,1,2) or not 3*RATE<=n<=maximum*RATE:raise ValueError("Expected 16 kHz PCM16 mono")
+        raw=w.readframes(n)
+    if len(raw)!=2*n:raise ValueError("Truncated WAV")
+    x=np.frombuffer(raw,dtype="<i2").astype(np.float32)/32768
+    if np.sqrt(np.mean(x*x))<.003:raise ValueError("Silent source")
+    return x
+
+def write_wav(path,x):
+    if x.ndim!=1 or not np.isfinite(x).all() or not len(x):raise ValueError("Bad output")
+    with wave.open(str(path),"wb") as w:
+        w.setparams((1,2,RATE,0,"NONE","not compressed"))
+        w.writeframes(np.rint(np.clip(x,-.98,.98)*32767).astype("<i2").tobytes())
+
+def encode(root,references):
+    options=ort.SessionOptions();options.intra_op_num_threads=2;options.inter_op_num_threads=1
+    started=time.perf_counter()
+    session=ort.InferenceSession(str(root/"speaker/speaker.int8.onnx"),options,providers=["CPUExecutionProvider"])
+    load=time.perf_counter()-started;rows=[]
+    for x in references:
+        started=time.perf_counter();z=session.run(["embedding"],{"wav":x[None,:]})[0]
+        if z.shape!=(1,256) or not np.isfinite(z).all() or np.linalg.norm(z)<1e-8:raise ValueError("Bad embedding")
+        rows.append((z,time.perf_counter()-started))
+    return load,rows
+
+def render(vc,x,embedding):
+    vc.set_target(embedding);vc.rng=np.random.default_rng(42)
+    pieces=[];times=[];first=None;fed=0
+    n=len(x);padded=np.pad(x,(0,(-n)%CHUNK))
+    for k in range(len(padded)//CHUNK+4):
+        chunk=padded[k*CHUNK:(k+1)*CHUNK] if k*CHUNK<len(padded) else np.zeros(CHUNK,np.float32)
+        start=time.perf_counter();y=vc.process(chunk);ms=(time.perf_counter()-start)*1000;fed+=CHUNK
+        if not np.isfinite(y).all():raise ValueError("Nonfinite output")
+        if k*CHUNK<len(padded):times.append(ms)
+        if len(y):
+            if first is None:first=fed/RATE*1000+ms
+            pieces.append(y)
+    if not pieces:raise ValueError("No converted audio")
+    raw=np.concatenate(pieces)
+    if len(raw)<n:raise ValueError("Insufficient output after flush")
+    # Keep first n output samples; no assertion of sample-perfect alignment.
+    y=raw[:n]
+    if np.sqrt(np.mean(y*y))<.001:raise ValueError("Silent conversion")
+    return y,{"input_seconds":n/RATE,"raw_output_seconds":len(raw)/RATE,"output_seconds":len(y)/RATE,
+        "first_output_buffer_plus_compute_ms":first,"p50_ms":float(np.percentile(times,50)),
+        "p95_ms":float(np.percentile(times,95)),"max_ms":max(times),"deadline_misses":sum(v>160 for v in times),
+        "chunks":len(times),"peak":float(np.max(np.abs(y))),"rms":float(np.sqrt(np.mean(y*y)))}
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--models",type=Path,required=True);p.add_argument("--host",type=Path,required=True)
+    p.add_argument("--source",type=Path,required=True);p.add_argument("--references",type=Path,nargs=2,required=True)
+    p.add_argument("--output",type=Path,required=True);a=p.parse_args()
+    verify(a.models)
+    sys.path.insert(0,str(a.host.resolve()))
+    from onnx_stream import OnnxStreamingVC
+    x=read_wav(a.source,30);refs=[read_wav(f,20) for f in a.references]
+    speaker_load,embeddings=encode(a.models,refs)
+    if np.array_equal(embeddings[0][0],embeddings[1][0]):raise ValueError("Identical reference embeddings")
+    vc=OnnxStreamingVC(a.models,suffix={g:".int8" for g in ("asr","dit","vocos")},threads=2,steps=3)
+    a.output.mkdir(parents=True,exist_ok=True)
+    ys=[];rows=[]
+    for i,(embedding,seconds) in enumerate(embeddings):
+        y,report=render(vc,x,embedding);ys.append(y)
+        report.update(reference=i+1,embedding_seconds=seconds);rows.append(report)
+        write_wav(a.output/f"voice-{i+1}.wav",y)
+    delta=float(np.sqrt(np.mean((ys[0]-ys[1])**2)))
+    if delta<.001:raise ValueError("Outputs do not respond to different reference embeddings")
+    write_wav(a.output/"source.wav",x)
+    report={"revision":REVISION,"runtime":ort.__version__,"speaker_load_seconds":speaker_load,
+            "stream_load_seconds":vc.load_seconds,"model_bytes":sum(size for size,_ in FILES.values()),
+            "pair_rms_difference":delta,"rows":rows,
+            "note":"Real INT8 graph execution on CI CPU with synthetic Russian speech. Not perceptual voice similarity, Russian WER, phone latency or sustained realtime readiness. No model weights included in artifacts."}
+    (a.output/"report.json").write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
+    print("MEANVC2 REAL ONNX "+json.dumps(report,allow_nan=False),flush=True)
+if __name__=="__main__":main()
