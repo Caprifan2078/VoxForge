@@ -8,7 +8,7 @@ import pyarrow.parquet as pq
 from vosk import Model,SetLogLevel
 from quality_eval import norm,edit,recognize,acoustic
 from voice_converter import VoiceConverter,SilentConvertedVoice,read_wav,RATE,spectrogram,mix_rendered
-from streaming import Stitcher,SpeechWatchdog,FAST
+from streaming import Stitcher,SpeechWatchdog,FAST,peak_frame_power
 
 # Disjoint exploratory validation subset: never reuse the initial rows used
 # to select the clarity strength. No dry waveform in this experiment.
@@ -74,6 +74,31 @@ def cosine(a,b):
     denom=float(np.linalg.norm(a)*np.linalg.norm(b))
     return float(np.dot(a,b)/denom) if denom>1e-12 else None
 
+def diagnose_silent_window(converter,window,ref,strength,index,config):
+    """Offline counterfactuals only; never feed retries into production audio."""
+    active=window[config.context:config.context+config.hop]
+    report={"hop":index,"input_peak":float(np.max(np.abs(window))),
+            "input_rms":float(np.sqrt(np.mean(window.astype(np.float64)**2))),
+            "emitted_input_peak_frame_rms":float(np.sqrt(peak_frame_power(active))),
+            "lookahead_peak_frame_rms":float(np.sqrt(peak_frame_power(window[-config.overlap:]))),
+            "attempts":[]}
+    boost=max(1.,min(4.,.95/max(report["input_peak"],1e-9)))
+    for label,seed,gain in (("alternate_seed",index+100000,1.),("bounded_gain",index,boost)):
+        start=time.perf_counter()
+        try:
+            z,_=converter.convert(window*np.float32(gain),ref,seed=seed,strength=strength,match_volume=True)
+            z=np.asarray(z,dtype=np.float32)
+            if z.shape!=window.shape or not np.isfinite(z).all() or np.max(np.abs(z))>1.001:
+                raise ValueError("Invalid diagnostic model output")
+            power=peak_frame_power(z[config.context:config.context+config.hop]/np.float32(gain))
+            usable=power>=.0001**2
+            detail={"usable_emitted_energy":usable,"output_peak_frame_rms":float(np.sqrt(power))}
+        except SilentConvertedVoice:
+            detail={"usable_emitted_energy":False,"output_peak_frame_rms":0.}
+        report["attempts"].append({"kind":label,"gain":gain,"seed":seed,
+                                   "compute_ms":(time.perf_counter()-start)*1000,**detail})
+    return report
+
 def render_streaming(converter,x,ref,strength):
     """Same model windows and crossfade as LIVE, without driver or dry audio."""
     c=FAST
@@ -106,10 +131,20 @@ def render_streaming(converter,x,ref,strength):
         times.append(time.perf_counter()-start)
         pieces.append(z)
     wet=np.concatenate(pieces)[:len(x)]
+    # Run after collecting original timing and output. Retries are never used
+    # to improve the reported baseline WER or erase a failed LIVE condition.
+    diagnostics=[]
+    for i in silent_model_hops:
+        item=diagnose_silent_window(converter,padded[i*c.hop:i*c.hop+c.window],ref,strength,i,c)
+        item["original_compute_ms"]=times[i]*1000
+        for attempt in item["attempts"]:
+            attempt["combined_with_original_ms"]=item["original_compute_ms"]+attempt["compute_ms"]
+            attempt["within_margin"]=attempt["combined_with_original_ms"]<=c.hop_ms*.8
+        diagnostics.append(item)
     return wet,{"inference_seconds":sum(times),"seconds":len(x)/RATE,
                 "input_gain_db":None,"hops":count,"lost_hops":lost,
                 "would_stop":would_stop,"silent_model_hops":silent_model_hops,
-                "live_failed":bool(would_stop or silent_model_hops),
+                "live_failed":bool(would_stop or silent_model_hops),"silent_diagnostics":diagnostics,
                 "p95_ms":float(np.percentile(times,95))*1000,
                 "max_ms":max(times)*1000,
                 "misses_margin":sum(t>c.hop_ms*.8/1000 for t in times),
@@ -126,6 +161,12 @@ def check_streaming_diagnostic():
     wet,stats=render_streaming(Fake(),x,x,.25)
     assert wet.shape==x.shape and np.isfinite(wet).all()
     assert stats["silent_model_hops"]==[1,2,3] and stats["live_failed"]
+    assert len(stats["silent_diagnostics"])==3
+    for item in stats["silent_diagnostics"]:
+        seed,gain=item["attempts"]
+        assert seed["usable_emitted_energy"] and not gain["usable_emitted_energy"]
+        assert seed["seed"]==item["hop"]+100000 and gain["gain"]==4.
+        assert seed["combined_with_original_ms"]>=seed["compute_ms"]
     assert np.max(np.abs(wet))<=.020001  # Never the .1 dry source.
     class Broken(Fake):
         def convert(self,*args,**kwargs):raise ValueError("Malformed output")
@@ -241,6 +282,10 @@ def main():
                     "would_stop":sum(c["streaming"]["would_stop"] for c in selected),
                     "silent_model_hops":sum(len(c["streaming"]["silent_model_hops"]) for c in selected),
                     "failed_clips":sum(c["streaming"]["live_failed"] for c in selected),
+                    "retry_diagnostics":{kind:{"attempts":sum(1 for c in selected for h in c["streaming"]["silent_diagnostics"] for t in h["attempts"] if t["kind"]==kind),
+                        "energy_recovered":sum(t["usable_emitted_energy"] for c in selected for h in c["streaming"]["silent_diagnostics"] for t in h["attempts"] if t["kind"]==kind),
+                        "energy_recovered_within_margin":sum(t["usable_emitted_energy"] and t["within_margin"] for c in selected for h in c["streaming"]["silent_diagnostics"] for t in h["attempts"] if t["kind"]==kind)}
+                        for kind in ("alternate_seed","bounded_gain")},
                     "worst_clip_p95_ms":max(c["streaming"]["p95_ms"] for c in selected),
                     "max_ms":max(c["streaming"]["max_ms"] for c in selected),
                     "misses_margin":sum(c["streaming"]["misses_margin"] for c in selected),

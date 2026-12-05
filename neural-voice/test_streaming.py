@@ -249,6 +249,36 @@ class StreamingTests(unittest.TestCase):
             preflight_model_profile(model,ref,FAST,.25,True,False,lambda:len(model.calls)>=4,clock=clock())
         self.assertEqual(len(model.calls),4)
 
+    def test_preflight_includes_pcm_transport_budget(self):
+        import streaming
+        from unittest.mock import patch
+        actual_resample=streaming.resample_poly
+        for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            budget=c.hop_ms/1000
+            for channels in (1,2):
+                for cost,eligible in ((.65,True),(.75,False)):
+                    with self.subTest(profile=c,channels=channels,cost=cost):
+                        now=[0.];events=[]
+                        def resample(x,up,down,**kwargs):
+                            events.append((up,down))
+                            now[0]+=.04*budget
+                            return actual_resample(x,up,down,**kwargs)
+                        def model(x,i):
+                            self.assertEqual(x.shape,(c.window,))
+                            self.assertEqual(x.dtype,np.float32)
+                            now[0]+=cost*budget
+                            events.append("model")
+                            return x.copy()
+                        ref=np.full(c.window,.15,dtype=np.float32)
+                        baseline=probe_profile(model,ref,c,clock=lambda:now[0])
+                        self.assertTrue(baseline["eligible"])
+                        events.clear()
+                        with patch.object(streaming,"resample_poly",side_effect=resample):
+                            result=probe_profile(model,ref,c,clock=lambda:now[0],transport_channels=channels)
+                        self.assertEqual(result["eligible"],eligible)
+                        self.assertAlmostEqual(result["max_seconds"],(cost+.08)*budget)
+                        self.assertEqual(events,[(320,147)]+[(147,320),"model",(320,147)]*4)
+
     def test_preflight_leading_silence(self):
         ref=np.concatenate((np.zeros(2*RATE,dtype=np.float32),np.full(FAST.window,.2,dtype=np.float32),np.zeros(RATE,dtype=np.float32)))
         calls=[]
@@ -427,6 +457,56 @@ class StreamingTests(unittest.TestCase):
             expected=(6000*BLOCK+c.device_context-c.device_window)//c.device_hop+1
             self.assertEqual(count,expected)
             with self.assertRaises(ValueError):a.push(b"x")
+    def test_software_delay_follows_callback_timeline(self):
+        for config in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            for channels in (1,2):
+                for extra in (0,1,7):
+                    with self.subTest(profile=config,channels=channels,extra=extra):
+                        level=OutputLevel()
+                        b=AudioBuffers(channels,config,level)
+                        inp=bytes(BLOCK*2)
+                        out=bytearray(BLOCK*channels*2)
+                        startup=(2*config.hop_ms+config.overlap_ms)//20+extra
+                        for _ in range(startup):
+                            self.assertTrue(b.exchange(inp,out,BLOCK))
+                            b.input.get_nowait()
+                            self.assertIsNone(b.software_delay_ms)
+                            self.assertFalse(any(out))
+                        pcm=np.full((config.device_hop,channels),12000,dtype="<i2").tobytes()
+                        b.output.put_nowait(pcm);b.output.put_nowait(pcm)
+                        for i in range(2*config.hop_ms//20):
+                            level.set(0. if i%2 else .25)
+                            self.assertTrue(b.exchange(inp,out,BLOCK))
+                            b.input.get_nowait()
+                            self.assertEqual(b.software_delay_ms,startup*20)
+                            if i%2:self.assertFalse(any(out))
+                        self.assertFalse(b.exchange(inp,out,BLOCK))
+                        self.assertIsNone(b.software_delay_ms)
+
+    def test_live_callback_cancellation_and_faults(self):
+        from types import SimpleNamespace
+        from streaming import _exchange_live_block
+        flags=("input_overflow","output_underflow","input_underflow","output_overflow")
+        for channels in (1,2):
+            for case in ("normal","cancel-before","cancel-during","exchange-fail",*flags):
+                with self.subTest(channels=channels,case=case):
+                    state={"cancel":case=="cancel-before","calls":0}
+                    status=SimpleNamespace(**{key:case==key for key in flags})
+                    class Buffers:
+                        error=None
+                        def exchange(self,indata,outdata,frames):
+                            state["calls"]+=1
+                            outdata[:]=b"\x11"*len(outdata)
+                            if case=="cancel-during":state["cancel"]=True
+                            return case!="exchange-fail"
+                    b=Buffers()
+                    out=bytearray(b"\x22"*(BLOCK*channels*2))
+                    ok=_exchange_live_block(b,bytes(BLOCK*2),out,BLOCK,status,lambda:state["cancel"])
+                    self.assertEqual(ok,case=="normal")
+                    self.assertEqual(bool(any(out)),case=="normal")
+                    self.assertEqual(state["calls"],0 if case in ("cancel-before",*flags) else 1)
+                    self.assertEqual(b.error is not None,case in flags)
+
     def test_virtual_clock_jitter(self):
         # 60 s per profile/channel, deterministic 20 ms callback clock.
         # This is simulated scheduling, not a physical audio latency test.
