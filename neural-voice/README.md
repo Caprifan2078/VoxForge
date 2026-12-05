@@ -98,3 +98,12 @@ Neural Studio adopts dark searchable dropdowns for CPU, category, voice and LIVE
 Fixed a missing closing parenthesis introduced in the skipped-import dialog migration (CI py_compile failure). Long modal messages now scroll, with window size bounded to screen and nested modal grab restored; GUI smoke checks explicit cancel/accept and restoration without accessing microphone or files.
 
 Neural Studio offers a second offline audition axis: wet mix 50/75/100% at the selected fixed strength. All three alternatives use exactly one inference output, avoiding repeat model calls and confounded conversion differences; applying the result changes only WAV mix, not LIVE. The comparison dialog now also has an explicit stop playback button and Escape dismissal. Existing consent requirement and temp-directory cleanup preserved. Real model tests count calls, compare each PCM result to its expected mix, and verify cancel before conversion.
+
+## Optional second engine laboratory: MeanVC2
+Competitor quality targets: Voicemod / Voice.ai for LIVE, ElevenLabs for natural speech. Do not copy closed models or paid assets. Official MeanVC2 (https://github.com/ASLP-lab/MeanVC2) provides infer_e2e.py; the optional adapter uses an explicitly supplied trusted checkout and Python environment, no install/download step, and requires reference permission. Example:
+
+```
+python neural-voice/meanvc2_adapter.py --root /path/to/MeanVC2 --python /path/to/venv/python --source source.wav --reference reference.wav --output meanvc2.wav --model 120ms --steps 3 --consent
+```
+
+Preinstall the upstream weights/dependencies according to its README. Offline flags are advisory, not a network sandbox. Output must be a new valid PCM16 WAV, duration checked, originals unchanged. The subprocess adapter is tested with mocks; actual model inference, Russian quality, resource consumption and LIVE integration are **not yet verified**. Use engine_comparison.py to compare identical utterance/reference pairs with OpenVoice. Third-party kiarina/MeanVC2-ONNX is a candidate for mobile runtime (56 MB int8 streaming graphs; separate speaker encoder license/size must be checked); do not bundle it without verification. No change to production DSP or neural runtime.
