@@ -24,12 +24,12 @@ class PreviewTests(unittest.TestCase):
         native.SND_ASYNC = 2
         native.SND_NODEFAULT = 4
         self.assertEqual(play_preview(self.path, "win32", native,
-                                      read_audio=lambda _: np.zeros(RATE, dtype=np.float32)), "winsound")
+                                      read_audio=lambda _: np.full(RATE, 0.1, dtype=np.float32)), "winsound")
         native.PlaySound.assert_called_once_with(str(self.path.resolve()), 7)
 
     def test_non_windows_uses_sounddevice_nonblocking(self):
         audio = Mock()
-        samples = np.zeros(RATE, dtype=np.float32)
+        samples = np.full(RATE, 0.1, dtype=np.float32)
         backend = play_preview(self.path, "linux", sounddevice_module=audio,
                                read_audio=lambda _: samples)
         self.assertEqual(backend, "sounddevice")
@@ -37,12 +37,12 @@ class PreviewTests(unittest.TestCase):
         np.testing.assert_array_equal(args[0], samples)
         self.assertEqual(kwargs, {"samplerate": RATE, "blocking": False})
 
-    def _write_pcm16(self, path, frames=RATE, channels=1, truncate=0):
+    def _write_pcm16(self, path, frames=RATE, channels=1, truncate=0, amplitude=4096):
         with wave.open(str(path), "wb") as w:
             w.setnchannels(channels)
             w.setsampwidth(2)
             w.setframerate(RATE)
-            w.writeframes(np.full((frames, channels), 4096, dtype="<i2").tobytes())
+            w.writeframes(np.full((frames, channels), amplitude, dtype="<i2").tobytes())
         if truncate:
             path.write_bytes(path.read_bytes()[:-truncate])
 
@@ -60,15 +60,16 @@ class PreviewTests(unittest.TestCase):
         native.reset_mock()
         self.assertEqual(play_preview(long_source,"win32",native),"winsound")
         native.PlaySound.assert_called_once_with(str(long_source.resolve()),7)
-        for label,frames,channels,truncate in (
-            ("short", RATE-1, 1, 0),
-            ("over-limit", RATE*120+1, 1, 0),
-            ("stereo-too-short", RATE-1, 2, 0),
-            ("truncated", RATE, 1, 4),
+        for label,frames,channels,truncate,amplitude in (
+            ("short", RATE-1, 1, 0, 4096),
+            ("over-limit", RATE*120+1, 1, 0, 4096),
+            ("stereo-too-short", RATE-1, 2, 0, 4096),
+            ("truncated", RATE, 1, 4, 4096),
+            ("silent", RATE, 1, 0, 0),
         ):
             with self.subTest(case=label):
                 bad=Path(self.temp.name)/(label+".wav")
-                self._write_pcm16(bad,frames,channels,truncate)
+                self._write_pcm16(bad,frames,channels,truncate,amplitude)
                 native.reset_mock()
                 with self.assertRaises((ValueError, EOFError)):
                     play_preview(bad,"win32",native)
@@ -96,7 +97,7 @@ class PreviewTests(unittest.TestCase):
         calls = []
         def read(_):
             calls.append("read")
-            return np.zeros(RATE, dtype=np.float32)
+            return np.full(RATE, 0.1, dtype=np.float32)
         native = Mock()
         native.SND_FILENAME = 1
         native.SND_ASYNC = 2
@@ -113,7 +114,7 @@ class PreviewTests(unittest.TestCase):
         native.PlaySound.side_effect = RuntimeError("unsupported WAV")
         audio = Mock()
         self.assertEqual(play_preview(self.path, "win32", native, audio,
-                                      lambda _: np.zeros(RATE, dtype=np.float32)),
+                                      lambda _: np.full(RATE, 0.1, dtype=np.float32)),
                          "sounddevice")
         audio.play.assert_called_once()
 
@@ -141,7 +142,7 @@ class PreviewTests(unittest.TestCase):
         except (OSError, NotImplementedError):
             self.skipTest("Symlinks unavailable")
         self.assertEqual(play_preview(link, "linux", sounddevice_module=audio,
-                                      read_audio=lambda _: np.zeros(RATE, dtype=np.float32)),
+                                      read_audio=lambda _: np.full(RATE, 0.1, dtype=np.float32)),
                          "sounddevice")
         audio.play.assert_called_once()
 
