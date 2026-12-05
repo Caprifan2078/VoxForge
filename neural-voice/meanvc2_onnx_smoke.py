@@ -58,8 +58,12 @@ def encode(root,references):
         rows.append((z,time.perf_counter()-started))
     return load,rows
 
-def render(vc,x,embedding):
-    vc.set_target(embedding);vc.rng=np.random.default_rng(42)
+def render(vc,x,embedding=None):
+    if embedding is not None:vc.set_target(embedding)
+    else:
+        if vc.spk is None:raise ValueError("Prepare a target voice first")
+        vc.reset()
+    vc.rng=np.random.default_rng(42)
     pieces=[];times=[];first=None;fed=0
     n=len(x);padded=np.pad(x,(0,(-n)%CHUNK))
     for k in range(len(padded)//CHUNK+4):
