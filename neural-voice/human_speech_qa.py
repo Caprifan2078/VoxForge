@@ -7,7 +7,7 @@ import numpy as np
 import pyarrow.parquet as pq
 from vosk import Model,SetLogLevel
 from quality_eval import norm,edit,recognize,acoustic
-from voice_converter import VoiceConverter,SilentConvertedVoice,read_wav,RATE,spectrogram,mix_rendered
+from voice_converter import VoiceConverter,SilentConvertedVoice,read_wav,RATE,spectrogram,mix_rendered,mix_rendered_spectral
 from streaming import Stitcher,SpeechWatchdog,FAST,peak_frame_power
 
 # Disjoint exploratory validation subset: never reuse the initial rows used
@@ -277,6 +277,24 @@ def main():
                         "wer":errors/len(truth),"delta_wer":(errors-baseline_errors)/len(truth),
                         "same_model_target_cosine":cosine(embedding,target_embedding),
                         "rms_dbfs":audio["rms_dbfs"],"peak":audio["peak"]})
+            record["spectral_mix_conditions"]=[]
+            for (key,strength),wet in conditioned_wet.items():
+                converter.speech_mode=True
+                target_embedding,_=converter.reference_embedding(references[key])
+                for wet_mix in (.25,.5,.75):
+                    mixed=mix_rendered_spectral(x,wet,wet_mix)
+                    audio=acoustic(mixed,RATE)
+                    if audio["clipped_samples"]!=0 or not np.isfinite(mixed).all():
+                        raise ValueError("Invalid spectral dry/wet blend")
+                    transcript=recognize(asr,mixed,RATE)
+                    errors=edit(truth,norm(transcript))
+                    embedding=converter.embed(spectrogram(mixed))
+                    record["spectral_mix_conditions"].append({"target":key,"strength":strength,
+                        "mode":"conditioned","wet_mix":wet_mix,"transcript":transcript,
+                        "word_errors":errors,"wer":errors/len(truth),
+                        "delta_wer":(errors-baseline_errors)/len(truth),
+                        "same_model_target_cosine":cosine(embedding,target_embedding),
+                        "rms_dbfs":audio["rms_dbfs"],"peak":audio["peak"]})
             rows.append(record);groups[gender]=groups.get(gender,0)+1
             print("HUMAN QA",json.dumps(record,ensure_ascii=False),flush=True)
             if len(rows)==8:break
@@ -325,16 +343,33 @@ def main():
                     "mixed_wer":after/n if n else None,"delta_wer":(after-before)/n if n else None,
                     "mean_same_model_target_cosine":sum(cosines)/len(cosines) if cosines else None,
                     "note":"Post-conversion blend only; signals are not phase-aligned; same-model embedding is diagnostic, not independent speaker similarity."})
+    spectral_mix_aggregates=[]
+    for target in mix_targets:
+        for strength in mix_strengths:
+            for wet_mix in (.25,.5,.75):
+                n=sum(r["reference_words"] for r in reliable)
+                before=sum(r["baseline_word_errors"] for r in reliable)
+                selected=[c for r in reliable for c in r.get("spectral_mix_conditions",[])
+                          if c["target"]==target and c["strength"]==strength and c["wet_mix"]==wet_mix]
+                if len(selected)!=len(reliable):raise ValueError("Unpaired spectral blend evaluation")
+                after=sum(c["word_errors"] for c in selected)
+                cosines=[c["same_model_target_cosine"] for c in selected if c["same_model_target_cosine"] is not None]
+                spectral_mix_aggregates.append({"target":target,"strength":strength,"mode":"conditioned",
+                    "wet_mix":wet_mix,"eligible_clips":len(selected),"reference_words":n,
+                    "baseline_wer":before/n if n else None,"mixed_wer":after/n if n else None,
+                    "delta_wer":(after-before)/n if n else None,
+                    "mean_same_model_target_cosine":sum(cosines)/len(cosines) if cosines else None,
+                    "note":"Experimental STFT magnitude blend using dry-source phase; not a waveform mix or human listening."})
     report={"dataset":"google/fleurs","license":"CC BY 4.0","split":"ru_ru/test","source":URL,"revision":REVISION,
-            "parquet_sha256":source_hash,"rows":rows,"aggregate":aggregates,"dry_wet_mix_aggregate":mix_aggregates,
+            "parquet_sha256":source_hash,"rows":rows,"aggregate":aggregates,"dry_wet_mix_aggregate":mix_aggregates,"spectral_dry_wet_mix_aggregate":spectral_mix_aggregates,
             "heldout":a.heldout,"dry_wet_mix_experiment":a.dry_wet_mix,"streaming_profile":"FAST" if a.streaming else None,"row_range":[HELDOUT_START,HELDOUT_END] if a.heldout else None,
             "baseline_screening":screened if a.heldout else None,"accepted_by_gender":groups,
             "reference_pcm_sha256":{k:hashlib.sha256(np.ascontiguousarray(v,dtype="<f4").tobytes()).hexdigest() for k,v in references.items()},
-            "note":"Vosk is an ASR proxy, not MOS or human listening; eight heldout clips are exploratory and selected by source-only baseline screening. Optional dry/wet blends are applied after conversion, never fed into the model, and are not phase-aligned. Same-model cosine is diagnostic only. Streaming uses actual model windows and watchdog, no driver; diagnostic WER includes silence substituted for fatal silent model blocks and audio after a simulated stop; failed_clips must be zero for any LIVE candidate. All other errors remain fatal."}
+            "note":"Vosk is an ASR proxy, not MOS or human listening; eight heldout clips are exploratory and selected by source-only baseline screening. Optional waveform dry/wet blends are applied after conversion and are not phase-aligned. The experimental spectral blend retains dry-source phase while mixing converted magnitudes; neither blend is a human listening assessment. Same-model cosine is diagnostic only. Streaming uses actual model windows and watchdog, no driver; diagnostic WER includes silence substituted for fatal silent model blocks and audio after a simulated stop; failed_clips must be zero for any LIVE candidate. All other errors remain fatal."}
     out=pathlib.Path(a.report);out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     print("HUMAN AGGREGATE",json.dumps(aggregates,ensure_ascii=False))
-    print("HUMAN MIX AGGREGATE",json.dumps(mix_aggregates,ensure_ascii=False))
+    print("HUMAN MIX AGGREGATE",json.dumps(mix_aggregates,ensure_ascii=False))\n    print("HUMAN SPECTRAL MIX AGGREGATE",json.dumps(spectral_mix_aggregates,ensure_ascii=False))
     if a.heldout:
         if len(reliable)!=8 or any(groups.get(g,0)!=HELDOUT_PER_GENDER for g in HELDOUT_GENDERS):
             raise SystemExit("Insufficient balanced eligible heldout speech; no quality conclusion")
