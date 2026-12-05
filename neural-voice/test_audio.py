@@ -76,6 +76,17 @@ class AudioTests(unittest.TestCase):
         with self.assertRaises(ValueError):mix_rendered(x,y[:1],.5)
         with self.assertRaises(ValueError):mix_rendered(x,np.array([0,0,np.nan,0]),.5)
         self.assertLessEqual(float(np.max(np.abs(mix_rendered(np.ones(4),np.ones(4),.5)))),.981)
+    def test_spectral_mix_max_duration_chunking(self):
+        n=120*RATE
+        time=np.arange(n,dtype=np.float32)/RATE
+        source=(.12*np.sin(2*np.pi*185*time)+.035*np.sin(2*np.pi*370*time)).astype(np.float32)
+        converted=-source
+        result=mix_rendered_spectral(source,converted,.5)
+        self.assertEqual(result.shape,source.shape)
+        self.assertEqual(result.dtype,np.float32)
+        self.assertTrue(np.isfinite(result).all())
+        np.testing.assert_allclose(result,source,atol=5e-5,rtol=0)
+
     def test_spectral_dry_wet(self):
         rng=np.random.default_rng(2026)
         x=rng.normal(0,.1,RATE).astype(np.float32)
