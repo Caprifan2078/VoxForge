@@ -22,7 +22,8 @@ class PreviewTests(unittest.TestCase):
         native.SND_FILENAME = 1
         native.SND_ASYNC = 2
         native.SND_NODEFAULT = 4
-        self.assertEqual(play_preview(self.path, "win32", native), "winsound")
+        self.assertEqual(play_preview(self.path, "win32", native,
+                                      read_audio=lambda _: np.zeros(RATE, dtype=np.float32)), "winsound")
         native.PlaySound.assert_called_once_with(str(self.path.resolve()), 7)
 
     def test_non_windows_uses_sounddevice_nonblocking(self):
@@ -34,6 +35,37 @@ class PreviewTests(unittest.TestCase):
         args, kwargs = audio.play.call_args
         np.testing.assert_array_equal(args[0], samples)
         self.assertEqual(kwargs, {"samplerate": RATE, "blocking": False})
+
+    def test_windows_rejects_malformed_wav_before_native_or_fallback(self):
+        native = Mock()
+        native.SND_FILENAME = 1
+        native.SND_ASYNC = 2
+        native.SND_NODEFAULT = 4
+        audio = Mock()
+        for samples in (np.zeros(RATE - 1), np.zeros((RATE, 2)),
+                        np.full(RATE, np.nan), np.full(RATE, 1.1)):
+            with self.subTest(shape=samples.shape):
+                native.reset_mock()
+                audio.reset_mock()
+                with self.assertRaises(ValueError):
+                    play_preview(self.path, "win32", native, audio,
+                                 lambda _, x=samples: x)
+                native.PlaySound.assert_not_called()
+                audio.play.assert_not_called()
+                audio.stop.assert_not_called()
+
+    def test_wav_validation_happens_before_backend_import(self):
+        calls = []
+        def read(_):
+            calls.append("read")
+            return np.zeros(RATE, dtype=np.float32)
+        native = Mock()
+        native.SND_FILENAME = 1
+        native.SND_ASYNC = 2
+        native.SND_NODEFAULT = 4
+        self.assertEqual(play_preview(self.path, "win32", native, read_audio=read), "winsound")
+        self.assertEqual(calls, ["read"])
+        native.PlaySound.assert_called_once()
 
     def test_windows_native_failure_falls_back(self):
         native = Mock()
