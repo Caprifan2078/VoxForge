@@ -200,6 +200,55 @@ class StreamingTests(unittest.TestCase):
             values=iter([v for i in range(4) for v in (float(i),float(i)+.05)])
             self.assertTrue(probe_profile(lambda x,i:x*.1,ref,config,clock=lambda:next(values))["eligible"])
 
+    def test_preflight_model_strength_and_silent_fallback(self):
+        from streaming import preflight_model_profile,SilentActiveOutput
+        from voice_converter import SilentConvertedVoice
+        from itertools import count
+        ref=np.full(STABLE.window,.1,dtype=np.float32)
+        class Model:
+            def __init__(self):self.calls=[];self.failure=None
+            def convert(self,x,reference,seed,strength,match_volume):
+                self.calls.append((len(x),strength,seed,match_volume))
+                if self.failure:self.failure(strength,seed)
+                return x.copy(),{}
+        def clock():
+            ticks=count()
+            return lambda:next(ticks)*.01
+        for profile in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            rounds=12 if profile in (SHORT,CONTEXT_RAPID) else 3
+            for strength,adjustable in ((.25,True),(.65,True),(1.,True),(.25,False)):
+                with self.subTest(profile=profile,strength=strength,adjustable=adjustable):
+                    model=Model()
+                    r=preflight_model_profile(model,ref,profile,strength,adjustable,True,clock=clock())
+                    amounts=(strength,1.) if adjustable and strength!=1. else (strength,)
+                    self.assertTrue(r["eligible"])
+                    self.assertEqual(r["measured_calls"],rounds*len(amounts))
+                    self.assertEqual(model.calls,[(profile.window,v,i,True) for v in amounts for i in range(rounds+1)])
+        for fail_amount in (.25,1.):
+            model=Model()
+            def fail(amount,seed):
+                if amount==fail_amount:raise SilentConvertedVoice("silent")
+            model.failure=fail
+            with self.assertRaises(SilentActiveOutput):
+                preflight_model_profile(model,ref,FAST,.25,True,False,clock=clock())
+        model=Model()
+        def malformed(amount,seed):raise ValueError("Malformed output")
+        model.failure=malformed
+        with self.assertRaisesRegex(ValueError,"Malformed output"):
+            preflight_model_profile(model,ref,FAST,.25,True,False,clock=clock())
+        calls=[]
+        def measure(profile):
+            calls.append(profile)
+            model=Model()
+            if profile==RAPID:model.failure=lambda a,i:(_ for _ in ()).throw(SilentConvertedVoice("silent"))
+            return preflight_model_profile(model,ref,profile,.25,True,False,clock=clock())
+        self.assertEqual(auto_profile(measure),FAST)
+        self.assertEqual(calls,[RAPID,FAST])
+        model=Model()
+        with self.assertRaises(InterruptedError):
+            preflight_model_profile(model,ref,FAST,.25,True,False,lambda:len(model.calls)>=4,clock=clock())
+        self.assertEqual(len(model.calls),4)
+
     def test_preflight_leading_silence(self):
         ref=np.concatenate((np.zeros(2*RATE,dtype=np.float32),np.full(FAST.window,.2,dtype=np.float32),np.zeros(RATE,dtype=np.float32)))
         calls=[]
