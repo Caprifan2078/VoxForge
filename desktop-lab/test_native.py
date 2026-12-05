@@ -151,6 +151,32 @@ class DesktopDSP(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"Device busy"):
             Live(LIB,1,2,1,(0,0,0,0,.5),0,monitor=(3,1),audio=audio)
         self.assertTrue(all(s.closed for s in audio.opened))
+    def test_offline_preview(self):
+        import tempfile,wave
+        from pathlib import Path
+        from live import render_clip,export_clip
+        n=480*101+17
+        data=array.array("h",[int(10000*math.sin(2*math.pi*220*i/48000)) for i in range(n)]).tobytes()
+        dry=("Dry",0,0,0,0,0);classic=("Bass",4,-5,-3,0,0);other=("Robot",4,4,2,0,1)
+        self.assertEqual(render_clip(LIB,data,dry,gain=1),data)
+        self.assertEqual(render_clip(LIB,data,dry,gain=0),bytes(len(data)))
+        z=render_clip(LIB,data,classic,(other,35),.5)
+        self.assertEqual(len(z),len(data));self.assertTrue(any(z))
+        self.assertLessEqual(max(abs(v) for v in array.array("h",z)),16384)
+        with self.assertRaises(ValueError):render_clip(LIB,data,dry,(other,50))
+        with self.assertRaises(ValueError):render_clip(LIB,data,classic,gain=float("nan"))
+        with tempfile.TemporaryDirectory() as d:
+            src=Path(d)/"source.wav";out=Path(d)/"result.wav"
+            with wave.open(str(src),"wb") as w:
+                w.setparams((1,2,48000,0,"NONE",""));w.writeframes(data)
+            self.assertEqual(export_clip(LIB,src,out,dry,gain=1),n)
+            with wave.open(str(out),"rb") as w:
+                self.assertEqual((w.getnchannels(),w.getframerate(),w.getnframes()),(1,48000,n))
+                self.assertEqual(w.readframes(n),data)
+            original=src.read_bytes();saved=out.read_bytes()
+            with self.assertRaises(ValueError):export_clip(LIB,src,src,dry)
+            with self.assertRaises(ValueError):export_clip(LIB,src,out,dry,(other,50))
+            self.assertEqual(src.read_bytes(),original);self.assertEqual(out.read_bytes(),saved)
     def test_close(self):
         engine=Engine(LIB,0);engine.close();engine.close()
         with self.assertRaises(RuntimeError):engine.process(bytes(960),bytearray(960),1)

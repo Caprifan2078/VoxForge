@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
-from live import Live
+from live import Live, export_clip
 from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites
 
 PRESETS=(
@@ -101,6 +101,7 @@ class App:
         header=ttk.Frame(frame);header.pack(fill="x",pady=(0,12))
         ttk.Label(header,text="VoxForge",font=("Segoe UI",24,"bold")).pack(side="left")
         ttk.Button(header,text="AI Studio →",command=self.open_neural).pack(side="right")
+        self.wav_test_btn=ttk.Button(header,text="WAV-тест",command=self.wav_test);self.wav_test_btn.pack(side="right",padx=5)
         ttk.Label(header,text="CLASSIC · ОФЛАЙН",foreground="#9fb4cb").pack(side="right",padx=10)
         body=ttk.Frame(frame);body.pack(fill="both",expand=True)
         body.columnconfigure(0,weight=0,minsize=230);body.columnconfigure(1,weight=1);body.rowconfigure(0,weight=1)
@@ -183,6 +184,26 @@ class App:
         ttk.Label(frame,text="DSP · 48 кГц · без облака    |    Для Discord требуется виртуальный аудиокабель.",foreground="#9fb4cb").pack(anchor="w",pady=(8,0))
         for slot in range(1,13):root.bind(f"<F{slot}>",lambda event,n=slot:self.quick_voice(n,event))
         if not qa:self.refresh();root.after(250,self.poll)
+    def wav_test(self):
+        if self.live is not None:
+            self.status.set("Остановите микрофон перед WAV-тестом.");return
+        if not self.preset.curselection():
+            self.status.set("Выберите голос для WAV-теста.");return
+        from pathlib import Path
+        index=self.selected_index()
+        p=self.presets[index];pitch,formant,mix,effect,gain=self.voice_settings(index)
+        preset=(p[0],p[1],pitch,formant,mix,effect)
+        source=filedialog.askopenfilename(parent=self.root,title="Исходная речь: PCM16 WAV, 48 кГц, до 10 с",filetypes=[("PCM WAV","*.wav")])
+        if not source:return
+        output=filedialog.asksaveasfilename(parent=self.root,title="Сохранить обработанный голос",defaultextension=".wav",initialfile=Path(source).stem+"-vox.wav",filetypes=[("PCM WAV","*.wav")])
+        if not output:return
+        try:
+            self.root.configure(cursor="watch");self.root.update_idletasks()
+            n=export_clip(self.lib,source,output,preset,self.blend,gain)
+            self.status.set(f"WAV сохранён · {n/RATE:.2f} с · {p[0]}. Микрофон выключен.")
+            messagebox.showinfo("WAV-тест","Обработка завершена. Откройте сохранённый WAV в плеере. Микрофон не использовался.",parent=self.root)
+        except Exception as e:self.status.set("WAV-тест: "+str(e))
+        finally:self.root.configure(cursor="")
     def open_neural(self):
         if self.live is not None:
             self.status.set("Сначала остановите микрофон, затем смените режим.");return
@@ -474,7 +495,7 @@ class App:
                 monitor=(m,mc)
             self.live=Live(self.lib,i,o,channels,self.settings(),self.presets[self.selected_index()][1],self.blend,monitor,audio=sd)
             self.active_voice=self.selected_index()
-            for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset,self.mix_btn,self.preview_btn,self.monitor_btn):w.configure(state="disabled")
+            for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset,self.mix_btn,self.preview_btn,self.monitor_btn,self.wav_test_btn):w.configure(state="disabled")
             if self.blend is not None:self.mix_btn.configure(state="normal")
             self.stop_btn.configure(state="normal");self.mic_state.set("Микрофон включён");self.status.set("Микрофон активен");self.show_voice()
             if not self.qa and self.preview_route is None:
@@ -491,7 +512,7 @@ class App:
         for w in (self.input,self.output):w.configure(state="readonly")
         self.preset.configure(state="normal");self.discord_btn.configure(state="normal");self.safe_cb.configure(state="normal");self.meter["value"]=0;self.mic_state.set("Микрофон выключен")
         self.start_btn.configure(state="normal");self.refresh_btn.configure(state="normal");self.stop_btn.configure(state="disabled")
-        self.add_preset.configure(state="normal");self.remove_preset.configure(state="normal");self.mix_btn.configure(state="normal");self.category.configure(state="readonly");self.preview_btn.configure(state="normal");self.monitor_btn.configure(state="normal");self.search_entry.configure(state="normal");self.clear_search_btn.configure(state="normal");self.restore_preview()
+        self.add_preset.configure(state="normal");self.remove_preset.configure(state="normal");self.mix_btn.configure(state="normal");self.category.configure(state="readonly");self.preview_btn.configure(state="normal");self.monitor_btn.configure(state="normal");self.search_entry.configure(state="normal");self.clear_search_btn.configure(state="normal");self.wav_test_btn.configure(state="normal");self.restore_preview()
         if previous is not None:self.update_catalog(previous)
     def poll(self):
         if self.live:
@@ -529,7 +550,7 @@ def main():
             root=tk.Tk();app=App(root,args.library,qa=True)
             for size in ("820x610","940x650"):
                 root.geometry(size);root.update()
-                for w in (app.preset,app.input,app.output,app.start_btn,app.stop_btn,app.meter,app.discord_btn,app.monitor_btn,app.search_entry,app.favorite_btn,app.pitch_scale,app.formant_scale,app.tune_reset):
+                for w in (app.preset,app.input,app.output,app.start_btn,app.stop_btn,app.meter,app.discord_btn,app.monitor_btn,app.search_entry,app.favorite_btn,app.pitch_scale,app.formant_scale,app.tune_reset,app.wav_test_btn):
                     if not w.winfo_ismapped():raise AssertionError("Unmapped main control")
                     x=w.winfo_rootx()-root.winfo_rootx();y=w.winfo_rooty()-root.winfo_rooty()
                     if min(x,y)<0 or x+w.winfo_width()>root.winfo_width() or y+w.winfo_height()>root.winfo_height():

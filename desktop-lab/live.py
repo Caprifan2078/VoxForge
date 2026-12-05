@@ -2,7 +2,14 @@
 import threading
 import time
 from native import Engine, FRAME, RATE
-from features import Soundboard, ramp_blend_pcm16, MonitorBuffer
+from features import Soundboard, ramp_blend_pcm16, MonitorBuffer, load_clip, validate_preset, MAX_CLIP
+from contextlib import ExitStack
+from pathlib import Path
+import array
+import os
+import sys
+import tempfile
+import wave
 
 class Live:
     def __init__(self,lib,input_id,output_id,channels,settings,mode,blend=None,monitor=None,*,audio):
@@ -97,3 +104,55 @@ class Live:
                 try:self.engine.close()
                 finally:
                     if self.second is not None:self.second.close();self.second=None
+
+def render_clip(lib,source,preset,blend=None,gain=.25):
+    """Render bounded PCM without opening devices; compensate declared DSP delay."""
+    import math
+    p=validate_preset(preset)
+    if type(gain) not in (int,float) or not math.isfinite(gain) or not 0<=gain<=1:
+        raise ValueError("Invalid gain")
+    if not isinstance(source,bytes) or not 0<len(source)<=MAX_CLIP*2 or len(source)%2:
+        raise ValueError("Invalid source PCM")
+    with ExitStack() as stack:
+        primary=stack.enter_context(Engine(lib,p[1]))
+        secondary=None
+        if blend is not None:
+            extra,ratio=blend;extra=validate_preset(extra)
+            if p[1]!=4 or extra[1]!=4 or type(ratio)!=int or not 0<=ratio<=100:
+                raise ValueError("Invalid Classic mixer")
+            secondary=stack.enter_context(Engine(lib,4))
+            if secondary.delay_ms!=primary.delay_ms:raise ValueError("Incompatible delay")
+        delay=round(primary.delay_ms*48)
+        if not 0<=delay<=RATE:raise ValueError("Unexpected DSP delay")
+        # Warm the gain ramp with silence before the actual source.
+        silence=bytes(FRAME*2);out=bytearray(FRAME*2);other=bytearray(FRAME*2)
+        primary.process(silence,out,1,*p[2:],gain)
+        if secondary is not None:secondary.process(silence,other,1,*extra[2:],gain)
+        n=len(source)//2
+        total=((n+delay+FRAME-1)//FRAME)*FRAME
+        padded=source+bytes(2*(total-n));rendered=bytearray()
+        for start in range(0,len(padded),FRAME*2):
+            block=padded[start:start+FRAME*2]
+            primary.process(block,out,1,*p[2:],gain)
+            if secondary is not None:
+                secondary.process(block,other,1,*extra[2:],gain)
+                ramp_blend_pcm16(out,other,1,ratio,ratio)
+            rendered.extend(out)
+        return bytes(rendered[delay*2:(delay+n)*2])
+
+def export_clip(lib,source,output,preset,blend=None,gain=.25):
+    """Atomically export exact-duration 48 kHz mono WAV; never overwrite source."""
+    src=Path(source).resolve();dest=Path(output).resolve()
+    if src==dest or dest.suffix.lower()!=".wav" or not dest.parent.is_dir():
+        raise ValueError("Choose a separate WAV output")
+    data=render_clip(lib,load_clip(src),preset,blend,gain)
+    if sys.byteorder!="little":
+        pcm=array.array("h");pcm.frombytes(data);pcm.byteswap();data=pcm.tobytes()
+    fd,tmp=tempfile.mkstemp(prefix=".vox-preview-",suffix=".wav",dir=dest.parent);os.close(fd)
+    try:
+        with wave.open(tmp,"wb") as w:
+            w.setparams((1,2,RATE,0,"NONE",""));w.writeframes(data)
+        os.replace(tmp,dest)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+    return len(data)//2
