@@ -1,6 +1,7 @@
 """Small local GUI for the experimental OpenVoice voice converter."""
 import tkinter as tk
-from tkinter import ttk,filedialog,messagebox,simpledialog
+from tkinter import ttk,filedialog
+from studio_ui import Choice,install_theme,notice,ask_text,ask_integer
 from pathlib import Path
 import threading
 import queue
@@ -68,6 +69,7 @@ def main(qa=None):
     root.option_add("*TCombobox*Listbox.background","#202b3b")
     root.option_add("*TCombobox*Listbox.foreground","#e5edf8")
     root.option_add("*TCombobox*Listbox.selectBackground","#16734e")
+    install_theme(root)
     width=max(650,min(850,root.winfo_screenwidth()-80))
     height=max(500,min(760,root.winfo_screenheight()-100))
     root.geometry("650x500" if qa is not None else f"{width}x{height}")
@@ -126,7 +128,7 @@ def main(qa=None):
     cpu_row=ttk.Frame(advanced);cpu_row.pack(fill="x",pady=4)
     ttk.Label(cpu_row,text="Потоки CPU:").pack(side="left")
     default_threads=min(4,os.cpu_count() or 1)
-    cpu_choice=ttk.Combobox(cpu_row,state="readonly",width=24,values=["Авто CPU"]+[str(n) for n in range(1,min(8,os.cpu_count() or 1)+1)])
+    cpu_choice=Choice(cpu_row,state="readonly",title="Потоки процессора",width=20,values=["Авто CPU"]+[str(n) for n in range(1,min(8,os.cpu_count() or 1)+1)])
     cpu_choice.current(0);cpu_choice.pack(side="left",padx=6);widgets.append(cpu_choice)
     calibrate_btn=ttk.Button(cpu_row,text="Подобрать CPU",command=lambda:calibrate_cpu());calibrate_btn.pack(side="left");widgets.append(calibrate_btn)
     def selected_threads():
@@ -139,13 +141,13 @@ def main(qa=None):
     voices=available(gallery_root())
     gallery=voice_panel
     category_row=ttk.Frame(gallery);category_row.pack(fill="x",pady=(0,5))
-    category=ttk.Combobox(category_row,state="readonly",width=15,values=["Все голоса","Мужские","Женские","Игровые"])
+    category=Choice(category_row,state="readonly",title="Категория голосов",width=15,values=["Все голоса","Мужские","Женские","Игровые"])
     category.current(0);category.pack(side="left",padx=(0,8));widgets.append(category)
     selected_voice_label=tk.StringVar(value="Выберите голос")
     ttk.Label(category_row,textvariable=selected_voice_label,foreground="#a8d7ce",wraplength=310).pack(side="left",fill="x",expand=True)
     row=ttk.Frame(gallery);row.pack(fill="x")
     visible_voices=list(voices)
-    voice_choice=ttk.Combobox(row,state="readonly",values=[v[1] for v in visible_voices]);voice_choice.pack(side="left",fill="x",expand=True)
+    voice_choice=Choice(row,state="readonly",title="Выберите голос",values=[v[1] for v in visible_voices]);voice_choice.pack(side="left",fill="x",expand=True)
     widgets.append(voice_choice)
     groups=({"bass","warm","bright_m","narrator","host","guardian","villain","space"},{"low_f","soft_f","bright_f","character","mage","sprite"},{"guardian","villain","space","mage","sprite","character"})
     def filter_voices(_=None):
@@ -209,7 +211,7 @@ def main(qa=None):
                 ref=vals["reference"].get()
                 read_wav(ref)
                 if not consent.get():raise ValueError("Сначала подтвердите разрешение на текущий образец.")
-                name=simpledialog.askstring("Сохранить голос","Название профиля:",parent=dialog)
+                name=ask_text(dialog,"Сохранить голос","Название профиля:")
                 if name is None:return
                 voice_bank.add(path,name,ref,round(strength.get()));refresh();note.set("Профиль сохранён. WAV не копировался.")
             except Exception as e:note.set(str(e))
@@ -224,9 +226,9 @@ def main(qa=None):
             if importing:return
             try:
                 r=current()
-                name=simpledialog.askstring("Редактировать голос","Название:",initialvalue=r["name"],parent=dialog)
+                name=ask_text(dialog,"Редактировать голос","Название:",r["name"])
                 if name is None:return
-                amount=simpledialog.askinteger("Настройка тембра","Сила 0–100%:",initialvalue=r["strength"],minvalue=0,maxvalue=100,parent=dialog)
+                amount=ask_integer(dialog,"Настройка тембра","Сила 0–100%:",r["strength"],0,100)
                 if amount is None:return
                 voice_bank.update_profile(path,r["name"],name,amount);refresh();note.set("Настройки сохранены. Образец не изменён.")
             except Exception as e:note.set(str(e))
@@ -250,7 +252,7 @@ def main(qa=None):
             if importing:return
             try:
                 r=current()
-                if messagebox.askyesno("Удалить профиль",r["name"]+"? Исходный WAV останется.",parent=dialog):
+                if notice(dialog,"Удалить профиль",r["name"]+"? Исходный WAV останется.",confirm=True):
                     voice_bank.remove(path,r["name"]);refresh();note.set("Удалена только ссылка.")
             except Exception as e:note.set(str(e))
         def batch_import():
@@ -259,7 +261,7 @@ def main(qa=None):
             files=filedialog.askopenfilenames(parent=dialog,title="Разрешённые голосовые образцы (до 12)",filetypes=[("WAV","*.wav")])
             if not files:return
             if len(files)>12:note.set("Выберите не более 12 WAV за раз.");return
-            if not messagebox.askyesno("Импорт","У вас есть разрешение на использование всех выбранных голосов? WAV останутся в исходных папках.",parent=dialog):return
+            if not notice(dialog,"Импорт","У вас есть разрешение на использование всех выбранных голосов? WAV останутся в исходных папках.",confirm=True):return
             importing=True;note.set("Проверяем WAV и дубликаты…")
             q=queue.Queue();amount=round(strength.get())
             def work():
@@ -273,7 +275,7 @@ def main(qa=None):
                 if ok:
                     refresh();note.set(f"Добавлено: {len(result['added'])}; пропущено: {len(result['skipped'])}")
                     if result["skipped"]:
-                        messagebox.showinfo("Пропущенные файлы","\n".join(r["file"]+": "+r["reason"] for r in result["skipped"]),parent=dialog)
+                        notice(dialog,"Пропущенные файлы","\n".join(r["file"]+": "+r["reason"] for r in result["skipped"])
                 else:note.set(str(result))
             threading.Thread(target=work,daemon=False).start();dialog.after(100,poll_import)
         def dismiss():
@@ -406,13 +408,13 @@ def main(qa=None):
     def record_now(kind):
         nonlocal busy
         if busy:return
-        if kind=="reference" and not messagebox.askyesno("Разрешение владельца","Это ваш голос или владелец прямо разрешил записать его для преобразования?"):return
-        if not messagebox.askyesno("Микрофон","Записать звук с выбранного микрофона в локальный WAV? Запись начнётся после выбора файла."):
+        if kind=="reference" and not notice(root,"Разрешение владельца","Это ваш голос или владелец прямо разрешил записать его для преобразования?",confirm=True):return
+        if not notice(root,"Микрофон","Записать звук с выбранного микрофона в локальный WAV? Запись начнётся после выбора файла.",confirm=True):
             return
         try:
             device=choose_device(root,"Микрофон",choices(current_devices(),"input"))
             if device is None:return
-            seconds=simpledialog.askinteger("Длительность","Секунд записи (1–20)",initialvalue=8,minvalue=1,maxvalue=20,parent=root)
+            seconds=ask_integer(root,"Длительность","Секунд записи (1–20)",8,1,20)
             if seconds is None:return
             dest=filedialog.asksaveasfilename(defaultextension=".wav",filetypes=[("WAV","*.wav")])
             if not dest:return
@@ -433,7 +435,7 @@ def main(qa=None):
         if busy:return
         folder=vals["models"].get().strip()
         if not folder:status.set("Укажите папку моделей");return
-        if not messagebox.askyesno("Модели","Скачать или проверить модели OpenVoice с Hugging Face? Аудиозаписи не отправляются."):return
+        if not notice(root,"Модели","Скачать или проверить модели OpenVoice с Hugging Face? Аудиозаписи не отправляются.",confirm=True):return
         busy=True
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled")
@@ -452,7 +454,7 @@ def main(qa=None):
         if not consent.get() or not all(v.get() for v in vals.values()):status.set("Укажите все файлы и подтвердите разрешение");return
         args={k:v.get() for k,v in vals.items()}
         amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();pooled=pooled_ref.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100
-        if Path(args["output"]).exists() and not messagebox.askyesno("Сохранить","Заменить существующий выходной файл?"):return
+        if Path(args["output"]).exists() and not notice(root,"Сохранить","Заменить существующий выходной файл?",confirm=True):return
         busy=True;cancelled.clear();stop_audio()
         for w in widgets:w.configure(state="disabled")
         stop.configure(state="normal");listen.configure(state="disabled")
@@ -525,17 +527,17 @@ def main(qa=None):
             if source is None:return False
             pairs=discord_pairs(devices,source) if discord else []
             if discord and not pairs:
-                messagebox.showwarning("Discord","Не найдена полная пара CABLE Input / CABLE Output в том же аудио API. Установите VB-CABLE с vb-audio.com/Cable/, перезагрузите ПК или выберите микрофон из другого аудио API. Запуск отменён.")
+                notice(root,"Discord","Не найдена полная пара CABLE Input / CABLE Output в том же аудио API. Установите VB-CABLE с vb-audio.com/Cable/, перезагрузите ПК или выберите микрофон из другого аудио API. Запуск отменён.")
                 return False
             candidates=[p[0] for p in pairs] if discord else choices(devices,"output",source)
             destination=choose_device(root,"2 / 2 · Выход (виртуальный кабель)" if discord else "2 / 2 · Выход (CABLE Input или наушники)",candidates)
             if destination is None:return False
             peer=next((p[1] for p in pairs if p[0]==destination),None)
-            if not messagebox.askyesno("Безопасный выход","Подтвердите: это наушники или виртуальный кабель, не динамики."):return False
+            if not notice(root,"Безопасный выход","Подтвердите: это наушники или виртуальный кабель, не динамики.",confirm=True):return False
             route=(source,destination);discord_input=peer
             route_status.set("Микрофон Discord: "+peer.name if peer else "Выход: "+destination.name)
             if peer:
-                messagebox.showinfo("Настройка Discord","Настройки → Голос и видео → Устройство ввода: "+peer.name+"\nУстройство вывода: ваши наушники.\nЗатем нажмите «Включить микрофон» в VoxForge.")
+                notice(root,"Настройка Discord","Настройки → Голос и видео → Устройство ввода: "+peer.name+"\nУстройство вывода: ваши наушники.\nЗатем нажмите «Включить микрофон» в VoxForge.")
             return True
         except Exception as e:status.set(str(e));return False
     def begin_live():
@@ -612,7 +614,7 @@ def main(qa=None):
     live_strength_scale.pack(fill="x");widgets.append(live_strength_scale)
     speed_row=ttk.Frame(quick);speed_row.pack(fill="x",pady=3)
     ttk.Label(speed_row,text="Задержка:").pack(side="left")
-    profile_choice=ttk.Combobox(speed_row,state="readonly",values=["Авто · по скорости ПК","Стабильный · буфер 2,20 с","Быстрый · буфер 1,32 с","Эксперимент · буфер 0,88 с","Тест 600 мс · буфер 0,66 с","Контекст 1,4 с · буфер 0,88 с (тест)"])
+    profile_choice=Choice(speed_row,state="readonly",title="Профиль LIVE · размер буфера",values=["Авто · по скорости ПК","Стабильный · буфер 2,20 с","Быстрый · буфер 1,32 с","Эксперимент · буфер 0,88 с","Тест 600 мс · буфер 0,66 с","Контекст 1,4 с · буфер 0,88 с (тест)"])
     profile_choice.current(0);profile_choice.pack(side="left",fill="x",expand=True,padx=(8,0));widgets.append(profile_choice)
     route_row=ttk.Frame(quick);route_row.pack(fill="x",pady=(0,4),before=live_action)
     ttk.Label(route_row,textvariable=route_status,wraplength=260).pack(side="left",fill="x",expand=True)
@@ -730,6 +732,16 @@ def main(qa=None):
                 if strength.get()!=72:raise AssertionError("LIVE strength lost after Stop")
             finally:busy=False
             set_strength(45)
+            for picker in (category,voice_choice,cpu_choice,profile_choice):
+                if not isinstance(picker,Choice):raise AssertionError("Native dropdown remains")
+                before=picker.current();picker.open();root.update_idletasks()
+                if picker._dialog is None or picker._dialog.cget("background")!="#141e2b":raise AssertionError("Dark popup missing")
+                picker._dismiss()
+                if picker.current()!=before:raise AssertionError("Cancel changed selection")
+                picker.configure(state="disabled");picker.open()
+                if picker._dialog is not None:raise AssertionError("Disabled popup opened")
+                picker.configure(state="normal")
+            if category.filtered("игровые")!=[3]:raise AssertionError("Picker search failed")
             category.current(3);filter_voices()
             if not visible_voices or vals["reference"].get()!=str(voices[0][2]):raise AssertionError("Filtering changed active reference")
             voice_choice.current(0);use_btn.invoke()
