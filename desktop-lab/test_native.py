@@ -136,6 +136,38 @@ class DesktopDSP(unittest.TestCase):
             self.assertEqual(array.array("h",monitor).tolist(),[3000]*FRAME)
             self.assertEqual(live.blocks,1000)
             self.assertEqual(live.monitor_buffer.overruns,0)
+            # Queue an audible block, mute both outputs and ensure it cannot replay.
+            old=live.monitor_buffer;live.callback(source,out,FRAME,None,False)
+            live.set_muted(True)
+            self.assertIsNot(old,live.monitor_buffer)
+            for _ in range(100):
+                live.callback(source,out,FRAME,None,False)
+                live.monitor_callback(monitor,FRAME,None,False)
+                self.assertFalse(any(out));self.assertFalse(any(monitor))
+            live.set_muted(False)
+            live.monitor_callback(monitor,FRAME,None,False)
+            self.assertFalse(any(monitor))
+            live.callback(source,out,FRAME,None,False)
+            self.assertEqual(array.array("h",out)[-1],6000)
+            live.monitor_callback(monitor,FRAME,None,False)
+            self.assertFalse(any(monitor))
+            live.callback(source,out,FRAME,None,False)
+            live.monitor_callback(monitor,FRAME,None,False)
+            self.assertEqual(array.array("h",monitor)[-1],3000)
+            for _ in range(1000):
+                live.set_muted(True)
+                live.callback(source,out,FRAME,None,False)
+                live.monitor_callback(monitor,FRAME,None,False)
+                self.assertFalse(any(out));self.assertFalse(any(monitor))
+                live.set_muted(False)
+            # Inject a transition during the actual callback after native DSP.
+            process=live.engine.process
+            def race(*args):
+                process(*args);live.set_muted(True)
+            live.engine.process=race
+            live.callback(source,out,FRAME,None,False)
+            self.assertFalse(any(out))
+            live.engine.process=process;live.set_muted(False)
             live.monitor_buffer.push=lambda _:(_ for _ in ()).throw(RuntimeError("Monitor failure"))
             live.callback(source,out,FRAME,None,False)
             self.assertEqual(live.monitor_error,"Monitor failure")

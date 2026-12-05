@@ -27,7 +27,8 @@ class Live:
         self.channels=channels
         self.settings=settings
         self.stream=None
-        self.monitor_stream=None;self.monitor_buffer=None;self.monitor_error=None;self.monitor_xruns=0
+        self.monitor_stream=None;self.monitor_error=None;self.monitor_xruns=0
+        self._output_state=(False,None)
         self.silence=bytes(FRAME*channels*2)
         try:
             if blend is not None:
@@ -37,7 +38,7 @@ class Live:
                 self.secondary_buffer=bytearray(FRAME*channels*2)
             if monitor is not None:
                 device,monitor_channels=monitor
-                self.monitor_buffer=MonitorBuffer(channels,monitor_channels)
+                self._output_state=(False,MonitorBuffer(channels,monitor_channels))
                 self.monitor_stream=self.audio.RawOutputStream(device=device,channels=monitor_channels,dtype="int16",
                     samplerate=RATE,blocksize=FRAME,latency="low",callback=self.monitor_callback)
                 self.monitor_stream.start()
@@ -47,6 +48,23 @@ class Live:
         except BaseException:
             self.close()
             raise
+    @property
+    def monitor_buffer(self):return self._output_state[1]
+    @property
+    def muted(self):return self._output_state[0]
+    def set_muted(self,muted):
+        """One UI writer; immutable snapshot for each audio callback.
+        Swap queue on transition, so queued pre-mute blocks cannot replay.
+        Hardware buffers already submitted are outside this guarantee."""
+        muted=bool(muted)
+        old=self._output_state
+        if muted==old[0]:return
+        b=old[1]
+        replacement=MonitorBuffer(b.source_channels,b.channels,b.queue.maxlen,b.prime) if b is not None else None
+        if replacement is not None:
+            replacement.underruns=b.underruns;replacement.overruns=b.overruns
+        self._output_state=(muted,replacement)
+        if muted:self.board.stop()
     def callback(self,indata,outdata,frames,timing,status):
         if frames!=FRAME:
             outdata[:]=bytes(len(outdata))
@@ -57,6 +75,7 @@ class Live:
         if self.stop_event.is_set(): raise self.audio.CallbackAbort
         try:
             started=time.perf_counter()
+            output_state=self._output_state
             samples=memoryview(indata).cast('h')
             self.input_peak=max(abs(min(samples)),abs(max(samples)))/32768
             settings=self.settings
@@ -67,9 +86,12 @@ class Live:
                 ramp_blend_pcm16(outdata,self.secondary_buffer,self.channels,self.last_blend,percent)
                 self.last_blend=percent
             self.board.mix(outdata,self.channels,master_gain=settings[-1])
-            if self.monitor_buffer is not None and not self.monitor_error:
-                try:self.monitor_buffer.push(outdata)
+            if output_state[0] or self._output_state is not output_state:
+                outdata[:]=self.silence
+            elif output_state[1] is not None and not self.monitor_error:
+                try:output_state[1].push(outdata)
                 except Exception as e:self.monitor_error=str(e)
+            if self._output_state is not output_state:outdata[:]=self.silence
             self.max_ms=max(self.max_ms,(time.perf_counter()-started)*1000)
             self.blocks+=1
             if status: self.xruns+=1
@@ -81,13 +103,15 @@ class Live:
     def monitor_callback(self,outdata,frames,timing,status):
         if frames!=FRAME:
             outdata[:]=bytes(len(outdata));self.monitor_error="Unexpected monitor block size";raise self.audio.CallbackAbort
-        outdata[:]=self.monitor_buffer.silence
+        state=self._output_state;buffer=state[1]
+        outdata[:]=buffer.silence
         if self.stop_event.is_set() or self.monitor_error:raise self.audio.CallbackAbort
         try:
             if status:self.monitor_xruns+=1
-            outdata[:]=self.monitor_buffer.pull()
+            if not state[0]:outdata[:]=buffer.pull()
+            if self._output_state is not state:outdata[:]=buffer.silence
         except Exception as e:
-            outdata[:]=self.monitor_buffer.silence;self.monitor_error=str(e);raise self.audio.CallbackAbort
+            outdata[:]=buffer.silence;self.monitor_error=str(e);raise self.audio.CallbackAbort
     def close(self):
         self.stop_event.set()
         try:

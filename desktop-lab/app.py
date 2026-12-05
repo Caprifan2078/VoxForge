@@ -159,6 +159,7 @@ class App:
         bar=ttk.Frame(right,style="Panel.TFrame");bar.pack(fill="x",pady=(8,4))
         self.start_btn=ttk.Button(bar,text="Включить микрофон",style="Live.TButton",command=self.start);self.start_btn.pack(side="left",expand=True,fill="x",padx=(0,5))
         self.stop_btn=ttk.Button(bar,text="Остановить",command=self.stop,state="disabled");self.stop_btn.pack(side="left",expand=True,fill="x")
+        self.mute_btn=ttk.Button(bar,text="Без звука",command=self.toggle_mute,state="disabled");self.mute_btn.pack(side="left",padx=(5,0))
         tuning=ttk.Frame(right,style="Panel.TFrame");tuning.pack(fill="x",pady=(6,4))
         tune_head=ttk.Frame(tuning,style="Panel.TFrame");tune_head.pack(fill="x")
         ttk.Label(tune_head,textvariable=self.tune_label,style="Panel.TLabel",font=("Segoe UI",10,"bold")).pack(side="left")
@@ -481,6 +482,7 @@ class App:
         except Exception as e:notice(self.root,"Soundboard",str(e))
     def play_clip(self):
         if not self.live or self.clip is None:self.status.set("Запустите LIVE и откройте WAV");return
+        if self.live.muted:self.status.set("Сначала верните звук LIVE");return
         self.live.board.play(self.clip,self.clip_gain.get()/100)
     def stop_clip(self):
         if self.live:self.live.board.stop()
@@ -521,11 +523,16 @@ class App:
             self.active_voice=self.selected_index()
             for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset,self.mix_btn,self.preview_btn,self.monitor_btn,self.wav_test_btn):w.configure(state="disabled")
             if self.blend is not None:self.mix_btn.configure(state="normal")
-            self.stop_btn.configure(state="normal");self.mic_state.set("Микрофон включён");self.status.set("Микрофон активен");self.show_voice()
+            self.stop_btn.configure(state="normal");self.mute_btn.configure(state="normal",text="Без звука");self.mic_state.set("Микрофон включён");self.status.set("Микрофон активен");self.show_voice()
             if not self.qa and self.preview_route is None:
                 try:save_route(route_path(),{"input":route_key(current[i]),"output":route_key(current[o])})
                 except Exception:self.status.set("Микрофон активен. Не удалось сохранить выбор устройств.")
         except Exception as e: self.status.set("Не удалось запустить: "+str(e))
+    def toggle_mute(self):
+        if self.live is None:return
+        self.live.set_muted(not self.live.muted)
+        self.mute_btn.configure(text="Вернуть звук" if self.live.muted else "Без звука")
+        self.mic_state.set("Микрофон включён · выходы без звука" if self.live.muted else "Микрофон включён")
     def stop(self):
         live=self.live;previous=self.active_voice
         # Restore visibility while the active selection still owns its tuning.
@@ -538,7 +545,7 @@ class App:
             else:self.status.set("Остановлено")
         for w in (self.input,self.output):w.configure(state="readonly")
         self.preset.configure(state="normal");self.discord_btn.configure(state="normal");self.safe_cb.configure(state="normal");self.meter["value"]=0;self.mic_state.set("Микрофон выключен")
-        self.start_btn.configure(state="normal");self.refresh_btn.configure(state="normal");self.stop_btn.configure(state="disabled")
+        self.start_btn.configure(state="normal");self.refresh_btn.configure(state="normal");self.stop_btn.configure(state="disabled");self.mute_btn.configure(state="disabled",text="Без звука")
         self.add_preset.configure(state="normal");self.remove_preset.configure(state="normal");self.mix_btn.configure(state="normal");self.category.configure(state="readonly");self.preview_btn.configure(state="normal");self.monitor_btn.configure(state="normal");self.search_entry.configure(state="normal");self.clear_search_btn.configure(state="normal");self.wav_test_btn.configure(state="normal");self.restore_preview()
         if previous is not None:self.update_catalog(previous)
     def poll(self):
@@ -555,6 +562,7 @@ class App:
                         status+=" • монитор остановлен"
                     else:
                         b=l.monitor_buffer;status+=f" • монитор: сбои {l.monitor_xruns+b.underruns+b.overruns}"
+                if l.muted:status+=" • выходы без звука"
                 self.status.set(status)
         self.root.after(250,self.poll)
     def quit(self):
@@ -579,7 +587,7 @@ def main():
             root=tk.Tk();app=App(root,args.library,qa=True)
             for size in ("820x610","940x650"):
                 root.geometry(size);root.update()
-                for w in (app.preset,app.input,app.output,app.start_btn,app.stop_btn,app.meter,app.discord_btn,app.monitor_btn,app.search_entry,app.favorite_btn,app.pitch_scale,app.formant_scale,app.tune_reset,app.wav_test_btn):
+                for w in (app.preset,app.input,app.output,app.start_btn,app.stop_btn,app.mute_btn,app.meter,app.discord_btn,app.monitor_btn,app.search_entry,app.favorite_btn,app.pitch_scale,app.formant_scale,app.tune_reset,app.wav_test_btn):
                     if not w.winfo_ismapped():raise AssertionError("Unmapped main control")
                     x=w.winfo_rootx()-root.winfo_rootx();y=w.winfo_rooty()-root.winfo_rooty()
                     if min(x,y)<0 or x+w.winfo_width()>root.winfo_width() or y+w.winfo_height()>root.winfo_height():
