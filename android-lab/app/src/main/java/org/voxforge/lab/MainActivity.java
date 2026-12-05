@@ -51,6 +51,7 @@ public final class MainActivity extends Activity {
     private TextView status, meter;
     private ProgressBar signal;
     private ScrollView mainScroll;
+    private LinearLayout transportHeader;
     private boolean returnToTransport;
     private SeekBar monitorLevel;
     private TextView monitorLabel;
@@ -73,7 +74,7 @@ public final class MainActivity extends Activity {
         // A fixed full-height LIVE panel can push search below the IME.
         // Keep only the transport pinned on tall displays; all other
         // controls share one scroll viewport, including the keyboard case.
-        LinearLayout header=new LinearLayout(this);header.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout header=new LinearLayout(this);transportHeader=header;header.setOrientation(LinearLayout.VERTICAL);header.setFocusableInTouchMode(true);
         ScrollView full=new ScrollView(this);mainScroll=full;full.setFillViewport(true);full.addView(root);
         if(compact)root.addView(header);else shell.addView(header);
         shell.addView(full,new LinearLayout.LayoutParams(-1,0,1));
@@ -91,7 +92,7 @@ public final class MainActivity extends Activity {
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(46),1);lp.setMargins(dp(2),dp(3),dp(2),dp(3));transport.addView(b,lp);
         }
         header.addView(transport);
-        routeButton=new Button(this);routeButton.setId(R.id.live_route);routeButton.setText("Аудиовыход · выбрать ⌄");UiStyle.action(routeButton,false,false);routeButton.setMaxLines(2);liveCard.addView(routeButton);
+        routeButton=new Button(this);routeButton.setId(R.id.live_route);routeButton.setText("Аудиовыход · выбрать ⌄");UiStyle.action(routeButton,false,false);routeButton.setMaxLines(2);header.addView(routeButton);
         routeButton.setOnClickListener(v->chooseRoute(false));
         studio.setOnClickListener(v->{if(worker==null){stopDemo();startActivity(new android.content.Intent(this,StudioActivity.class).putExtra("voice",voiceIndex));}});
         start.setOnClickListener(v->requestStart());stop.setOnClickListener(v->halt());
@@ -217,11 +218,18 @@ public final class MainActivity extends Activity {
         });
     }
     private void updateFavorite(){if(picker==null)return;boolean saved=picker.favorite(voiceIndex);favorite.setText(saved?"★":"☆");favorite.setContentDescription(saved?"Убрать из избранного":"Добавить в избранное");}
+    private void revealTransport(){
+        if(transportHeader==null||mainScroll==null)return;
+        transportHeader.requestFocus();
+        ((android.view.inputmethod.InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(transportHeader.getWindowToken(),0);
+        mainScroll.scrollTo(0,0);
+        mainScroll.post(()->{if(visible)mainScroll.scrollTo(0,0);});
+    }
     @Override protected void onStart(){
         super.onStart();visible=true;
         if(returnToTransport&&mainScroll!=null){
             returnToTransport=false;
-            mainScroll.post(()->{if(visible)mainScroll.scrollTo(0,0);});
+            mainScroll.post(()->{if(visible)revealTransport();});
         }
     }
     @Override protected void onStop(){
@@ -318,7 +326,7 @@ public final class MainActivity extends Activity {
         mixButton.setEnabled(mixIndex>=0);
         boolean useOboe=oboeInput.isChecked()&&!speaker;oboeInput.setEnabled(false);
         stopDemo();liveMode=selected;picker.setLiveMode(selected);demo.setEnabled(false);favorite.setEnabled(false);routeGuard.reset();synchronized(outputGate){monitorMute.reset();}muteButton.setText("Без звука");muteButton.setEnabled(d!=null);running=true;studio.setEnabled(false);start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);routeButton.setEnabled(false);
-        status.setText("Запуск…");
+        status.setText("Запуск…");revealTransport();
         worker=new Thread(()->loop(selected,d,useOboe,speaker),"VoxLabAudio");worker.start();
     }
     private void halt(){
