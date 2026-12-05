@@ -3,11 +3,11 @@ import argparse
 import subprocess
 import sys
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog, simpledialog
+from tkinter import ttk, filedialog
 import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
 from live import Live, export_clip, start_render_task
-from ui import Choice, install_theme, device_parts
+from ui import Choice, install_theme, device_parts, notice, edit_preset, preset_values
 from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites
 
 PRESETS=(
@@ -86,12 +86,12 @@ class App:
         self.device_rows=[];self.active_voice=None;self.qa=qa
         self.custom=[];self.clip=None;self.blend=None;self.preview_route=None;self.visible_indices=[];self.monitor_id=None
         try:self.custom=[] if qa else load_presets(preset_path())
-        except Exception as e:messagebox.showwarning("Пресеты","Не удалось прочитать свои пресеты: "+str(e))
+        except Exception as e:notice(root,"Пресеты","Не удалось прочитать свои пресеты: "+str(e))
         self.presets=list(PRESETS)+self.custom
         self.favorites=set()
         try:
             if not qa:self.favorites=load_favorites(favorites_path())
-        except Exception as e:messagebox.showwarning("Избранное","Не удалось прочитать избранное: "+str(e))
+        except Exception as e:notice(root,"Избранное","Не удалось прочитать избранное: "+str(e))
         self.tune_index=None;self.tune_pitch=tk.DoubleVar(value=0);self.tune_formant=tk.DoubleVar(value=0)
         self.tune_label=tk.StringVar(value="Высота 0 · Тембр 0");self.tune_guard=False
         root.protocol("WM_DELETE_WINDOW",self.quit)
@@ -218,11 +218,11 @@ class App:
             n=job.result()
             self.status.set(f"WAV сохранён · {n/RATE:.2f} с · {name}. Микрофон выключен.")
             if not self.close_after_wav:
-                messagebox.showinfo("WAV-тест","Сохранено: "+output,parent=self.root)
+                notice(self.root,"WAV-тест","Сохранено: "+output)
         except Exception as e:
             self.status.set("WAV-тест: "+str(e))
             if self.close_after_wav:
-                messagebox.showerror("WAV-тест",str(e),parent=self.root)
+                notice(self.root,"WAV-тест",str(e))
         if self.close_after_wav:self.quit()
     def open_neural(self):
         if self.wav_job is not None:
@@ -444,32 +444,24 @@ class App:
     def create_preset(self):
         if self.live:return
         base=self.presets[self.selected_index()] if self.preset.curselection() else PRESETS[2]
-        name=simpledialog.askstring("Свой голос","Название",parent=self.root)
-        if name is None:return
-        pitch=simpledialog.askfloat("Высота","Полутоны −12…12",initialvalue=self.tune_pitch.get() if self.tune_index is not None else base[2],minvalue=-12,maxvalue=12,parent=self.root)
-        if pitch is None:return
-        formant=simpledialog.askfloat("Тембр","Полутоны −6…6",initialvalue=self.tune_formant.get() if self.tune_index is not None else base[3],minvalue=-6,maxvalue=6,parent=self.root)
-        if formant is None:return
-        mix=simpledialog.askfloat("Очистка","Шумоподавление RNNoise: 0 = выключено, 100 = максимум",initialvalue=base[4]*100,minvalue=0,maxvalue=100,parent=self.root)
-        if mix is None:return
+        p=edit_preset(self.root,base,self.tune_pitch.get() if self.tune_index is not None else base[2],self.tune_formant.get() if self.tune_index is not None else base[3],self.presets)
+        if p is None:return
         try:
-            p=validate_preset((name,5 if mix>0 else 4,pitch,formant,mix/100,base[5]))
-            if p[0].casefold() in {v[0].casefold() for v in self.presets}:raise ValueError("Название уже существует")
             values=self.custom+[p]
             save_presets(preset_path(),values);self.custom=values;self.presets=list(PRESETS)+values
             self.category.set("Мои");self.search.set("");self.update_catalog(len(self.presets)-1)
-        except Exception as e:messagebox.showerror("Пресет",str(e))
+        except Exception as e:notice(self.root,"Пресет",str(e))
     def delete_preset(self):
         if self.live:return
         if not self.preset.curselection():return
         index=self.selected_index()-len(PRESETS)
         if not 0<=index<len(self.custom):return
-        if not messagebox.askyesno("Пресет","Удалить собственный пресет?"):return
+        if not notice(self.root,"Удалить голос?","Собственный пресет будет удалён с этого устройства.",confirm=True):return
         try:
             values=self.custom[:index]+self.custom[index+1:]
             save_presets(preset_path(),values);self.custom=values;self.presets=list(PRESETS)+values
             self.category.set("Все");self.search.set("");self.update_catalog(0)
-        except Exception as e:messagebox.showerror("Пресет",str(e))
+        except Exception as e:notice(self.root,"Пресет",str(e))
     def open_clip(self):
         path=filedialog.askopenfilename(filetypes=[("PCM WAV","*.wav")])
         if not path:return
@@ -477,7 +469,7 @@ class App:
             clip=load_clip(path)
             from pathlib import Path
             self.clip=clip;self.clip_label.set(f"{Path(path).name} • {len(clip)/96000:.2f} с")
-        except Exception as e:messagebox.showerror("Soundboard",str(e))
+        except Exception as e:notice(self.root,"Soundboard",str(e))
     def play_clip(self):
         if not self.live or self.clip is None:self.status.set("Запустите LIVE и откройте WAV");return
         self.live.board.play(self.clip,self.clip_gain.get()/100)
@@ -581,6 +573,10 @@ def main():
                         raise AssertionError("Control clipped at "+size+": "+str(w))
                 if app.preset.size()!=len(PRESETS):raise AssertionError("Voice catalog incomplete")
                 if app.mic_state.get()!="Микрофон выключен" or app.live is not None:raise AssertionError("Mic not off")
+            if preset_values("QA",2,-1,0,10,PRESETS)!=("QA",4,2.,-1.,0.,10):raise AssertionError("Custom preset form")
+            try:preset_values(PRESETS[0][0],0,0,0,0,PRESETS)
+            except ValueError:pass
+            else:raise AssertionError("Duplicate custom preset")
             app.input.configure(values=["Микрофон XLR · WASAPI · #0","Системный · USB Headset · MME · #1"])
             if device_parts("Системный · USB Headset · MME · #1")!=("USB Headset","MME","1",True):raise AssertionError("Device label parsing")
             if app.input.filtered("xlr wasapi")!=[0]:raise AssertionError("Device picker filter")

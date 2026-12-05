@@ -158,3 +158,68 @@ class Choice(ttk.Button):
         x=max(0,parent.winfo_rootx()+(parent.winfo_width()-d.winfo_width())//2)
         y=max(0,parent.winfo_rooty()+(parent.winfo_height()-d.winfo_height())//2)
         d.geometry(f"+{x}+{y}");d.grab_set();entry.focus_set()
+
+class Sheet:
+    """Common in-app modal; OS file and permission dialogs remain native."""
+    def __init__(self,parent,title,subtitle=""):
+        self.parent=parent;self.result=None;self.previous=parent.grab_current()
+        self.window=tk.Toplevel(parent,background="#141e2b")
+        self.window.title(title);self.window.transient(parent);self.window.resizable(False,False)
+        self.panel=ttk.Frame(self.window,padding=20);self.panel.pack(fill="both",expand=True)
+        ttk.Label(self.panel,text=title,font=("Segoe UI",18,"bold")).pack(anchor="w")
+        if subtitle:ttk.Label(self.panel,text=subtitle,foreground="#b7c8d8",wraplength=430,justify="left").pack(anchor="w",fill="x",pady=(6,12))
+        self.body=ttk.Frame(self.panel);self.body.pack(fill="both",expand=True)
+        self.window.protocol("WM_DELETE_WINDOW",self.close);self.window.bind("<Escape>",lambda _:self.close())
+    def actions(self,label,apply,cancel="Отмена"):
+        row=ttk.Frame(self.panel);row.pack(fill="x",pady=(14,0))
+        if cancel:ttk.Button(row,text=cancel,command=self.close).pack(side="right")
+        ttk.Button(row,text=label,style="Live.TButton",command=apply).pack(side="right",padx=(0,6))
+    def close(self):
+        try:self.window.grab_release()
+        except tk.TclError:pass
+        self.window.destroy()
+        if self.previous is not None:
+            try:self.previous.grab_set()
+            except tk.TclError:pass
+    def accept(self,value=True):
+        self.result=value;self.close()
+    def show(self,focus=None):
+        d=self.window;d.update_idletasks()
+        w=max(420,d.winfo_reqwidth());h=d.winfo_reqheight()
+        x=max(0,self.parent.winfo_rootx()+(self.parent.winfo_width()-w)//2)
+        y=max(0,self.parent.winfo_rooty()+(self.parent.winfo_height()-h)//2)
+        d.geometry(f"{w}x{h}+{x}+{y}");d.grab_set()
+        (focus or d).focus_set();self.parent.wait_window(d)
+        return self.result
+
+def notice(parent,title,message,confirm=False):
+    sheet=Sheet(parent,title,message)
+    sheet.actions("Подтвердить" if confirm else "Закрыть",sheet.accept,"Отмена" if confirm else None)
+    return bool(sheet.show())
+
+def preset_values(name,pitch,formant,clean,effect,existing):
+    from features import validate_preset
+    p=validate_preset((name,5 if clean>0 else 4,pitch,formant,clean/100,effect))
+    if p[0].casefold() in {v[0].casefold() for v in existing}:raise ValueError("Название уже существует")
+    return p
+
+def edit_preset(parent,base,pitch,formant,existing):
+    sheet=Sheet(parent,"Свой голос","Настройте параметры и сохраните новый локальный пресет.")
+    name=tk.StringVar(master=sheet.window)
+    ttk.Label(sheet.body,text="Название").pack(anchor="w")
+    entry=ttk.Entry(sheet.body,textvariable=name);entry.pack(fill="x",pady=(3,10))
+    variables=[]
+    for title,initial,lo,hi in (("Высота · полутоны",pitch,-12,12),("Тембр · полутоны",formant,-6,6),("Очистка RNNoise · %",base[4]*100,0,100)):
+        var=tk.DoubleVar(master=sheet.window,value=initial);variables.append(var)
+        row=ttk.Frame(sheet.body);row.pack(fill="x",pady=(5,0))
+        ttk.Label(row,text=title).pack(side="left")
+        ttk.Label(row,textvariable=var,width=7).pack(side="right")
+        ttk.Scale(sheet.body,from_=lo,to=hi,variable=var).pack(fill="x")
+    error=tk.StringVar(master=sheet.window)
+    ttk.Label(sheet.body,textvariable=error,foreground="#ff9f9f",wraplength=420).pack(anchor="w",pady=(8,0))
+    def apply():
+        try:
+            p=preset_values(name.get(),round(variables[0].get(),1),round(variables[1].get(),1),round(variables[2].get()),base[5],existing)
+        except ValueError as exc:error.set(str(exc));return
+        sheet.accept(p)
+    sheet.actions("Сохранить голос",apply);return sheet.show(entry)
