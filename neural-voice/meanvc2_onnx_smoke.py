@@ -14,11 +14,16 @@ FILES={
     "vocos.int8.onnx":(12998461,"a0dbd4c83708f6e787ceebf1c1b0833398dbdea6af770887d27b19119bba2e16"),
     "speaker/speaker.int8.onnx":(387106790,"ccd31b45eb2162937b94921d6e64fdd2cf5bf77193ad6f738e85f06a914a95ca"),
 }
+FP32_FILES={
+    "asr.onnx":(75781489,"27b03b3c64ef89d7d0b60e686b62f84ee5ef4f9ca943d1fab6def306721e33d9"),
+    "dit.onnx":(53572968,"6e56208ad1de532ffac9c0fc622049098096dabb1b9816e9ded45a505dce3"),
+    "vocos.onnx":(36489112,"f5f08602215204d1da27df5f74939084f0a9f7709fa1a1c976e330fa0391c95d"),
+}
 RATE=16000
 CHUNK=2560
 
-def verify(root):
-    for name,(size,digest) in FILES.items():
+def verify(root,fp32=False):
+    for name,(size,digest) in ({**FILES,**FP32_FILES} if fp32 else FILES).items():
         path=root/name
         if not path.is_file() or path.stat().st_size!=size:raise ValueError("Missing or wrong size: "+name)
         with path.open("rb") as f:actual=hashlib.file_digest(f,"sha256").hexdigest()

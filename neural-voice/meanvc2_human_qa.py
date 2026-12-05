@@ -14,12 +14,13 @@ def main():
     p=argparse.ArgumentParser()
     for key in ("models","host","openvoice","asr","output"):p.add_argument("--"+key,type=Path,required=True)
     p.add_argument("--references",type=Path,nargs=2,required=True)
-    a=p.parse_args();verify(a.models)
+    a=p.parse_args();verify(a.models,fp32=True)
     sys.path.insert(0,str(a.host.resolve()))
     from onnx_stream import OnnxStreamingVC
     refs=[read_wav(f,20) for f in a.references];openrefs=[open_read(f) for f in a.references]
     _,embeddings=encode(a.models,refs)
     vc=OnnxStreamingVC(a.models,suffix={g:".int8" for g in ("asr","dit","vocos")},threads=2,steps=3)
+    vc_fp32=OnnxStreamingVC(a.models,suffix="",threads=2,steps=3)
     ov=VoiceConverter(a.openvoice,threads=2);SetLogLevel(-1);asr=Model(str(a.asr))
     rows=[];groups={}
     with tempfile.TemporaryDirectory() as d:
@@ -41,6 +42,8 @@ def main():
                 y,timing=render(vc,x,embedding)
                 y,gain=peak_safe(y)
                 variants=[("meanvc2",y,RATE,timing,float(gain))]
+                z,fp_timing=render(vc_fp32,x,embedding);z,fp_gain=peak_safe(z)
+                variants.append(("meanvc2_fp32",z,RATE,fp_timing,float(fp_gain)))
                 for name,strength,condition in (("openvoice_full",1.,False),("openvoice_clarity",.45,True)):
                     ov.speech_mode=condition
                     z,stats=ov.convert(ox,openrefs[i],seed=42,strength=strength,match_volume=True)
@@ -60,17 +63,23 @@ def main():
     base=sum(r["baseline_errors"] for r in reliable)
     aggregate=[]
     for target in (1,2):
-        for engine in ("meanvc2","openvoice_full","openvoice_clarity"):
+        for engine in ("meanvc2","meanvc2_fp32","openvoice_full","openvoice_clarity"):
             items=[c for r in reliable for c in r["conditions"] if c["target"]==target and c["engine"]==engine]
             if len(items)!=len(reliable):raise ValueError("Unpaired conditions")
             errs=sum(c["word_errors"] for c in items)
             aggregate.append({"engine":engine,"target":target,"eligible":len(reliable),"words":total,
                  "baseline_wer":base/total if total else None,"wer":errs/total if total else None,
                  "delta_wer":(errs-base)/total if total else None})
+    # Paired error deltas for the precision ablation; same quantized speaker encoder.
+    precision=[]
+    for target in (1,2):
+        deltas=[next(c["word_errors"] for c in r["conditions"] if c["target"]==target and c["engine"]=="meanvc2_fp32")-next(c["word_errors"] for c in r["conditions"] if c["target"]==target and c["engine"]=="meanvc2") for r in reliable]
+        precision.append({"target":target,"fp32_minus_int8_wer":sum(deltas)/total if total else None,"clips_better":sum(v<0 for v in deltas),"clips_worse":sum(v>0 for v in deltas),"clips_equal":sum(v==0 for v in deltas)})
     report={"dataset":"google/fleurs ru_ru/test","license":"CC BY 4.0","revision":REVISION,"source":URL,"sha256":source_hash,
-            "rows":rows,"aggregate":aggregate,"note":"Eight public speech clips, two synthetic reference voices, same original utterance and target across engines. ASR measures intelligibility only; full and clarity are not matched identity strengths. No personal audio, embeddings or model weights exported."}
+            "rows":rows,"aggregate":aggregate,"precision_ablation":precision,"note":"Eight public speech clips, two synthetic reference voices, same original utterance and target across engines. ASR measures intelligibility only; full and clarity are not matched identity strengths. MeanVC2 FP32 compares only conversion graphs; same INT8 speaker encoder, seed, steps and inputs. No personal audio, embeddings or model weights exported."}
     a.output.parent.mkdir(parents=True,exist_ok=True)
     a.output.write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     print("MEANVC2 HUMAN AGGREGATE "+json.dumps(aggregate,allow_nan=False),flush=True)
+    print("MEANVC2 PRECISION ABLATION "+json.dumps(precision,allow_nan=False),flush=True)
     if len(rows)!=8 or len(reliable)<4:raise SystemExit("Insufficient eligible clips")
 if __name__=="__main__":main()

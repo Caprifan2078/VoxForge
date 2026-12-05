@@ -34,14 +34,14 @@ jobs:
           import sys,subprocess
           from pathlib import Path
           sys.path.insert(0,"neural-voice")
-          from meanvc2_onnx_smoke import FILES,REVISION,verify
+          from meanvc2_onnx_smoke import FILES,FP32_FILES,REVISION,verify
           root=Path("meanvc2-models")
           base="https://huggingface.co/kiarina/MeanVC2-ONNX/resolve/"+REVISION+"/"
-          for name,(size,digest) in FILES.items():
+          for name,(size,digest) in {**FILES,**FP32_FILES}.items():
               path=root/name
               path.parent.mkdir(parents=True,exist_ok=True)
               subprocess.run(["curl","--fail","--location","--retry","2","--max-time","240","--max-filesize",str(size),"-o",str(path),base+name],check=True)
-          verify(root)
+          verify(root,fp32=True)
           PY
       - run: sudo apt-get update -q && sudo apt-get install -y espeak-ng ffmpeg
       - name: Generate synthetic Russian speech fixtures
