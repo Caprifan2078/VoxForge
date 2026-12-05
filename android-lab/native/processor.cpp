@@ -20,7 +20,7 @@ struct Processor::Impl {
     float lastPitch = 1000, lastFormants = 1000, lastMix = -1;
     ParameterRamp pitchRamp,formantRamp;
     struct FxState {float hp=0,prev=0,lp=0,held=0,envelope=0;unsigned phase=0,ticks=0;};
-    std::array<FxState,12> fx{};
+    std::array<FxState,13> fx{};
     std::array<float,317> helmet{};
     std::array<float,229> metallic{};
     size_t helmetPos=0,metallicPos=0;
@@ -69,6 +69,13 @@ struct Processor::Impl {
             helmet[helmetPos]=band;helmetPos=(helmetPos+1)%helmet.size();
             float color=std::tanh(1.7f*(band+.26f*d))/1.7f;
             x=.72f*x+.38f*color;
+            break;}
+        case 12:{
+            // Dry, slightly rough voice: parallel presence band and soft
+            // saturation, with no delay or amplitude modulation.
+            s.lp+=.30f*(x-s.lp);s.hp+=.06f*(s.lp-s.hp);
+            float presence=s.lp-s.hp;
+            x=.70f*x+.38f*std::tanh(2.5f*presence)/2.5f;
             break;}
         case 11:{
             // Metallic resonance is a short comb layer, not a full ring modulator.
@@ -195,7 +202,7 @@ void Processor::process(const int16_t* input, int16_t* output, float semitones, 
         p->stretch.process(ins,frame,outs,frame);
         src=p->shifted.data();
     }
-    effect=std::clamp(effect,0,11);
+    effect=std::clamp(effect,0,12);
     const int old=p->lastEffect;
     const bool switching=old>=0&&old!=effect;
     if(switching)p->resetFx(effect);

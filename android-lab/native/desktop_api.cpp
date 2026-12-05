@@ -33,7 +33,7 @@ VOX_API int vox_delay(void* h) noexcept {
 // Caller must allocate exactly frames * channels output samples.
 VOX_API int vox_process(void* h,const int16_t* in,int16_t* out,int frames,int channels,
     float pitch,float formants,float mix,int effect,float gain) noexcept {
-    if(!h||!in||!out||frames!=voxlab::frame||(channels!=1&&channels!=2)||effect<0||effect>11)return 0;
+    if(!h||!in||!out||frames!=voxlab::frame||(channels!=1&&channels!=2)||effect<0||effect>12)return 0;
     auto& s=*static_cast<State*>(h);
     try {
         s.dsp.process(in,s.wet.data(),pitch,formants,mix,effect);

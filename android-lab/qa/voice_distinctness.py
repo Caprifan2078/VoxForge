@@ -3,7 +3,7 @@ Distances are exploratory, not perceptual or speaker-identity measurements."""
 import itertools,json,pathlib,subprocess,sys,tempfile
 import numpy as np
 import parselmouth
-from speech_eval import RATE,FRAME,read_wav
+from speech_eval import RATE,FRAME,read_wav,write_wav
 from voice_catalog_fixture import voices
 
 def spectral_shape(x,sr):
@@ -62,5 +62,6 @@ def main():
     report={"note":"Two synthetic Russian utterances; gain-normalized log-band shape and independent pitch. Distances are not timbre identity, listening quality or proof of duplicates.","voices":results,"pairs":pairs,"closest_spectral_pairs":closest}
     (out/"distinctness.json").write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     print("CLASSIC DISTINCTNESS "+json.dumps(closest,allow_nan=False))
-    print("SPECTRE SHREK QA "+json.dumps(next(p for p in pairs if p["a"]=="spectre" and p["b"]=="shrek"),allow_nan=False))
+    for a,b in (("spectre","shrek"),("batman","geralt")):
+        print(f"TARGET PAIR {a} {b} "+json.dumps(next(p for p in pairs if p["a"]==a and p["b"]==b),allow_nan=False))
 if __name__=="__main__":main()

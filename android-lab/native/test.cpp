@@ -146,7 +146,7 @@ int main(){
     }
     std::cout<<"Pitch tracker: 324 sweep cases, 20 dominant-harmonic cases and invalid-input recovery passed\n";
     // Each special effect must actually alter PCM, remain bounded and retain energy.
-    for(int effect=1;effect<=11;effect++){
+    for(int effect=1;effect<=12;effect++){
         Processor plain(Mode::PitchFast),fx(Mode::PitchFast);
         std::array<int16_t,frame> normal{},styled{};
         double delta=0, energy=0;
@@ -162,7 +162,7 @@ int main(){
         }
         require(energy>1&&delta>100000,"effect does not affect signal");
     }
-    std::cout<<"11 special effects: 2200 frames, bounded distinct audio passed\n";
+    std::cout<<"12 special effects: 2400 frames, bounded distinct audio passed\n";
     // Switching filters must not reuse stale memory or introduce a hard cut.
     {
         Processor mixed(Mode::PitchFast,1337),old(Mode::PitchFast,1337),next(Mode::PitchFast,1337);
@@ -193,6 +193,24 @@ int main(){
         require(direct>1&&styled>direct*.15&&delta>direct*.01,"spectre direct path and coloration");
         require(late<styled*.00001,"spectre tail did not decay");
         require(p.delaySamples()==dry.delaySamples(),"spectre latency changed");
+    }
+    // The dry presence layer must change coloration without adding a buffer.
+    {
+        Processor p(Mode::PitchFast,1337),old(Mode::PitchFast,1337);
+        std::array<int16_t,frame> a{},b{};
+        double energy=0,delta=0,late=0;
+        for(int k=0;k<200;k++){
+            for(int i=0;i<frame;i++)in[i]=k<80?static_cast<int16_t>(7000*sin(2*pi*193*(k*frame+i)/rate)+1600*sin(2*pi*2100*(k*frame+i)/rate)):0;
+            p.process(in.data(),a.data(),-4,-4,0,12);old.process(in.data(),b.data(),-4,-4,0,7);
+            for(int i=0;i<frame;i++){
+                require(std::abs(int(a[i]))<=32114,"presence clipping");
+                if(k>=20&&k<80){energy+=double(a[i])*a[i];delta+=double(a[i]-b[i])*(a[i]-b[i]);}
+                if(k>=180)late+=double(a[i])*a[i];
+            }
+        }
+        require(energy>1&&delta>energy*.001,"presence layer distinctness");
+        require(late<energy*.00001,"presence tail");
+        require(p.delaySamples()==old.delaySamples(),"presence latency changed");
     }
     // Echo and room must produce a bounded tail, then decay rather than stick.
     for(int effect:{8,9}){
@@ -232,7 +250,7 @@ int main(){
         Processor p(Mode::PitchFast,1337);uint32_t rng=73;
         for(int k=0;k<1600;k++){
             for(int i=0;i<frame;i++){rng=rng*1664525u+1013904223u;in[i]=k<1200?static_cast<int16_t>(rng>>16):0;}
-            int effect=k<1200?int((rng>>16)%12):11;
+            int effect=k<1200?int((rng>>16)%13):12;
             p.process(in.data(),out.data(),0,0,0,effect);
             for(auto v:out){require(std::abs(int(v))<=32114,"rapid switch clipped");if(k>=1550)require(std::abs(int(v))<=1,"stale character tail");}
         }
@@ -245,7 +263,7 @@ int main(){
             rng=rng*1664525u+1013904223u;
             const float pitch=float(int((rng>>16)%25)-12),formant=float(int((rng>>8)%13)-6);
             for(int i=0;i<frame;i++)in[i]=static_cast<int16_t>(9000*sin(2*pi*193*(k*frame+i)/rate));
-            p.process(in.data(),out.data(),pitch,formant,0,int(rng%12));
+            p.process(in.data(),out.data(),pitch,formant,0,int(rng%13));
             for(auto x:out)require(std::abs(int(x))<=32114,"automation output bound");
             require(p.delaySamples()==latency,"automation added buffer");
         }
