@@ -176,6 +176,24 @@ int main(){
             if(k==50)require(std::abs(int(a[0])-int(b[0]))<=100,"hard cut at effect switch");
         }
     }
+    // Spectre retains a direct path and adds a decaying, spectrally colored reflection.
+    {
+        Processor p(Mode::PitchFast,1337),dry(Mode::PitchFast,1337);
+        std::array<int16_t,frame> a{},b{};
+        double direct=0,styled=0,late=0,delta=0;
+        for(int k=0;k<300;k++){
+            for(int i=0;i<frame;i++)in[i]=k<60?static_cast<int16_t>(7000*sin(2*pi*193*(k*frame+i)/rate)+1600*sin(2*pi*2100*(k*frame+i)/rate)):0;
+            p.process(in.data(),a.data(),-3,-4,0,6);dry.process(in.data(),b.data(),-3,-4,0,0);
+            for(int i=0;i<frame;i++){
+                require(std::abs(int(a[i]))<=32114,"spectre clipping");
+                if(k>=20&&k<60){direct+=double(b[i])*b[i];styled+=double(a[i])*a[i];delta+=double(a[i]-b[i])*(a[i]-b[i]);}
+                if(k>=280)late+=double(a[i])*a[i];
+            }
+        }
+        require(direct>1&&styled>direct*.15&&delta>direct*.01,"spectre direct path and coloration");
+        require(late<styled*.00001,"spectre tail did not decay");
+        require(p.delaySamples()==dry.delaySamples(),"spectre latency changed");
+    }
     // Echo and room must produce a bounded tail, then decay rather than stick.
     for(int effect:{8,9}){
         Processor p(Mode::PitchFast,1337);double tail=0,late=0;

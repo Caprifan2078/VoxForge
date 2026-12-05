@@ -24,6 +24,8 @@ struct Processor::Impl {
     std::array<float,317> helmet{};
     std::array<float,229> metallic{};
     size_t helmetPos=0,metallicPos=0;
+    std::array<float,1151> spectreDelay{};
+    size_t spectrePos=0;
     // Preallocated delay lines; no heap allocation in the processing callback.
     std::array<float,8640> echo{};
     std::array<float,1499> roomA{};
@@ -38,7 +40,19 @@ struct Processor::Impl {
         case 3:if(s.ticks++%6==0)s.held=std::round(x*63.f)/63.f;x=s.held;break;
         case 4:x*=.55f+.45f*std::sin(6.28318530718f*float(s.phase)/1600.f);s.phase=(s.phase+1)%1600;break;
         case 5:s.hp=.97f*(s.hp+x-s.prev);s.prev=x;s.lp+=.21f*(s.hp-s.lp);x=.8f*std::tanh(5.f*s.lp);break;
-        case 6:x*=.75f+.25f*std::sin(6.28318530718f*float(s.phase)/8000.f);s.phase=(s.phase+1)%8000;break;
+        case 6:{
+            // Spectral color and a short diffuse reflection, rather than a
+            // near-duplicate of the dry low voice. Keep a direct speech path.
+            s.lp+=.12f*(x-s.lp);s.hp+=.022f*(s.lp-s.hp);
+            float band=s.lp-s.hp;
+            float d=spectreDelay[spectrePos];
+            spectreDelay[spectrePos]=.65f*band+.22f*d;
+            spectrePos=(spectrePos+1)%spectreDelay.size();
+            float pulse=.80f+.20f*std::sin(6.28318530718f*float(s.phase)/8000.f);
+            s.phase=(s.phase+1)%8000;
+            x=.60f*x+.34f*band*pulse+.26f*d;
+            break;}
+
         case 7:s.lp+=.04f*(x-s.lp);x=.8f*x+.35f*s.lp;s.envelope+=.005f*(std::abs(x)-s.envelope);x*=1.f/(1.f+1.6f*s.envelope);break;
         case 8:{float d=echo[echoPos];echo[echoPos]=.7f*x+.3f*d;echoPos=(echoPos+1)%echo.size();x=.78f*x+.32f*d;break;}
         case 9:{float a=roomA[roomPosA],b=roomB[roomPosB];
@@ -73,6 +87,7 @@ struct Processor::Impl {
     }
     void resetFx(int effect){
         fx[effect]=FxState{};
+        if(effect==6){spectreDelay.fill(0);spectrePos=0;}
         if(effect==8){echo.fill(0);echoPos=0;}
         if(effect==9){roomA.fill(0);roomB.fill(0);roomPosA=roomPosB=0;}
         if(effect==10){helmet.fill(0);helmetPos=0;}

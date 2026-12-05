@@ -50,6 +50,7 @@ def main():
                 raw=np.fromfile(dst,dtype="<i2");x=raw[delay:delay+n]
                 if len(raw)!=src.stat().st_size//2 or len(x)!=n or not np.any(x) or not 0<=delay<=RATE//2:raise ValueError(name)
                 rows[name]=features(x,RATE)
+                if name in ("spectre","shrek","batman","geralt"):write_wav(out/f"source{len(results)}-{name}.wav",x)
         results.append(rows)
     pairs=[]
     for a,b in itertools.combinations(results[0],2):
@@ -61,4 +62,5 @@ def main():
     report={"note":"Two synthetic Russian utterances; gain-normalized log-band shape and independent pitch. Distances are not timbre identity, listening quality or proof of duplicates.","voices":results,"pairs":pairs,"closest_spectral_pairs":closest}
     (out/"distinctness.json").write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     print("CLASSIC DISTINCTNESS "+json.dumps(closest,allow_nan=False))
+    print("SPECTRE SHREK QA "+json.dumps(next(p for p in pairs if p["a"]=="spectre" and p["b"]=="shrek"),allow_nan=False))
 if __name__=="__main__":main()
