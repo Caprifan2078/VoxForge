@@ -7,7 +7,7 @@ from tkinter import ttk, messagebox, filedialog, simpledialog
 import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
 from live import Live, export_clip, start_render_task
-from ui import Choice, install_theme
+from ui import Choice, install_theme, device_parts
 from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites
 
 PRESETS=(
@@ -581,10 +581,11 @@ def main():
                         raise AssertionError("Control clipped at "+size+": "+str(w))
                 if app.preset.size()!=len(PRESETS):raise AssertionError("Voice catalog incomplete")
                 if app.mic_state.get()!="Микрофон выключен" or app.live is not None:raise AssertionError("Mic not off")
-            app.input.configure(values=["Микрофон XLR — WASAPI","USB Headset — MME"])
+            app.input.configure(values=["Микрофон XLR · WASAPI · #0","Системный · USB Headset · MME · #1"])
+            if device_parts("Системный · USB Headset · MME · #1")!=("USB Headset","MME","1",True):raise AssertionError("Device label parsing")
             if app.input.filtered("xlr wasapi")!=[0]:raise AssertionError("Device picker filter")
             app.input.select(0);root.update()
-            if app.input.get()!="Микрофон XLR — WASAPI":raise AssertionError("Device picker selection")
+            if app.input.get()!="Микрофон XLR · WASAPI · #0":raise AssertionError("Device picker selection")
             app.input.open();root.update()
             if app.input._dialog is None or not app.input._dialog.winfo_ismapped():raise AssertionError("Device picker popup")
             app.input._dismiss();root.update()

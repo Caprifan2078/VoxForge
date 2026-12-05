@@ -20,6 +20,18 @@ def install_theme(root):
     style.configure("VoxChoice.TButton",anchor="w",padding=(10,8),background="#202b3b",foreground="#edf5fb")
     style.map("VoxChoice.TButton",background=[("active","#31465c"),("disabled","#1a252f")],foreground=[("disabled","#8090a4")])
     style.configure("TEntry",fieldbackground="#202b3b",foreground="#edf5fb",insertcolor="#69e4d7")
+    style.configure("VoxDevices.Treeview",background="#202b3b",fieldbackground="#202b3b",foreground="#edf5fb",rowheight=34,borderwidth=0,font=("Segoe UI",10))
+    style.map("VoxDevices.Treeview",background=[("selected","#147c70")],foreground=[("selected","#ffffff")])
+    style.configure("VoxDevices.Treeview.Heading",background="#26354a",foreground="#edf5fb",padding=(6,8),font=("Segoe UI",10,"bold"))
+
+def device_parts(label):
+    import re
+    match=re.fullmatch(r"(.*) · (.+) · #(\d+)",label)
+    if not match:return None
+    name,api,index=match.groups()
+    default=name.startswith("Системный · ")
+    if default:name=name[len("Системный · "):]
+    return name,api,index,default
 
 class Choice(ttk.Button):
     """Small combobox-compatible subset used by the Classic UI.
@@ -72,13 +84,21 @@ class Choice(ttk.Button):
         ttk.Label(panel,text="Найдите нужный вариант и подтвердите выбор.",foreground="#a4b7ca").pack(anchor="w",pady=(4,8))
         query=tk.StringVar(master=d);entry=ttk.Entry(panel,textvariable=query);entry.pack(fill="x",pady=(0,8))
         area=ttk.Frame(panel);area.pack(fill="both",expand=True)
-        rows=tk.Listbox(area,exportselection=False,background="#202b3b",foreground="#edf5fb",selectbackground="#147c70",selectforeground="#ffffff",font=("Segoe UI",11),borderwidth=0,highlightthickness=0,activestyle="none",width=1)
+        devices=bool(self._values) and all(device_parts(v) is not None for v in self._values)
+        if devices:
+            rows=ttk.Treeview(area,style="VoxDevices.Treeview",columns=("name","api","id"),show="headings",selectmode="browse",height=6)
+            for column,label,width,stretch in (("name","Устройство",320,True),("api","Аудио API",120,False),("id","ID",52,False)):
+                rows.heading(column,text=label);rows.column(column,width=width,minwidth=width//2,stretch=stretch)
+        else:
+            rows=tk.Listbox(area,exportselection=False,background="#202b3b",foreground="#edf5fb",selectbackground="#147c70",selectforeground="#ffffff",font=("Segoe UI",11),borderwidth=0,highlightthickness=0,activestyle="none",width=1)
         vertical=ttk.Scrollbar(area,command=rows.yview);horizontal=ttk.Scrollbar(area,orient="horizontal",command=rows.xview)
         rows.configure(yscrollcommand=vertical.set,xscrollcommand=horizontal.set)
         area.columnconfigure(0,weight=1);area.rowconfigure(0,weight=1)
         rows.grid(row=0,column=0,sticky="nsew");vertical.grid(row=0,column=1,sticky="ns");horizontal.grid(row=1,column=0,sticky="ew")
         count=tk.StringVar(master=d);ttk.Label(panel,textvariable=count,foreground="#a4b7ca").pack(anchor="w",pady=4)
         indices=[]
+        detail=tk.StringVar(master=d)
+        ttk.Label(panel,textvariable=detail,foreground="#b7c8d8",wraplength=530).pack(anchor="w",fill="x",pady=(0,8))
         previous_grab=parent.grab_current()
         def dismiss():
             self._dialog=None;self._dismiss=None
@@ -91,21 +111,45 @@ class Choice(ttk.Button):
             try:self.focus_set()
             except tk.TclError:pass
         def apply(_=None):
-            chosen=rows.curselection()
-            if not chosen:return
-            index=indices[chosen[0]]
+            index=selected_index()
+            if index is None:return
             dismiss();self.select(index)
         actions=ttk.Frame(panel);actions.pack(fill="x")
         ttk.Button(actions,text="Отмена",command=dismiss).pack(side="right")
         ok=ttk.Button(actions,text="Выбрать",style="Live.TButton",command=apply);ok.pack(side="right",padx=8)
+        def selected_index():
+            if devices:
+                chosen=rows.selection()
+                return int(chosen[0]) if chosen else None
+            chosen=rows.curselection()
+            return indices[chosen[0]] if chosen else None
+        def show_detail(_=None):
+            index=selected_index()
+            if index is None:detail.set("Нет подходящих вариантов.");return
+            value=self._values[index];parts=device_parts(value)
+            if parts:
+                name,api,id,default=parts
+                detail.set(name+"\n"+api+" · #"+id+(" · системное устройство" if default else ""))
+            else:detail.set(value)
         def refresh(*_):
-            indices[:]=self.filtered(query.get());rows.delete(0,"end")
-            for i in indices:rows.insert("end",("✓  " if self._values[i]==self._value else "    ")+self._values[i])
+            indices[:]=self.filtered(query.get())
+            if devices:
+                rows.delete(*rows.get_children())
+                for i in indices:
+                    name,api,id,default=device_parts(self._values[i])
+                    prefix=("✓ " if self._values[i]==self._value else "")+("★ " if default else "")
+                    rows.insert("","end",iid=str(i),values=(prefix+name,api,id))
+            else:
+                rows.delete(0,"end")
+                for i in indices:rows.insert("end",("✓  " if self._values[i]==self._value else "    ")+self._values[i])
             count.set(f"Вариантов: {len(indices)}")
             if indices:
                 i=indices.index(self.current()) if self.current() in indices else 0
-                rows.selection_set(i);rows.see(i)
+                item=str(indices[i]) if devices else i
+                rows.selection_set(item);rows.see(item)
             ok.configure(state="normal" if indices else "disabled")
+            show_detail()
+        rows.bind("<<TreeviewSelect>>" if devices else "<<ListboxSelect>>",show_detail)
         query.trace_add("write",refresh);refresh()
         rows.bind("<Double-Button-1>",apply);rows.bind("<Return>",apply);entry.bind("<Return>",apply)
         self._dismiss=dismiss
