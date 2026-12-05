@@ -3,15 +3,19 @@ import numpy as np
 from voice_converter import read_wav,write_wav,mix_rendered,validate_wet_mix
 from reference_quality import trim_reference_edges
 
-def audition(model,source,reference,directory,cancel=lambda:False,progress=lambda n:None,trim=False,match_volume=True,wet_mix=1.):
+def audition(model,source,reference,directory,cancel=lambda:False,progress=lambda n:None,trim=False,match_volume=True,wet_mix=1.,strengths=(.45,.65,1.)):
     wet_mix=validate_wet_mix(wet_mix)
+    strengths=tuple(strengths)
+    if len(strengths)!=3 or len(set(strengths))!=3 or any(type(v) not in (int,float) or not np.isfinite(v) or not .01<=v<=1 for v in strengths):
+        raise ValueError("Invalid comparison strengths")
+    if len({round(v*100) for v in strengths})!=3:raise ValueError("Duplicate comparison filenames")
     from pathlib import Path
     directory=Path(directory)
     if not directory.is_dir() or any(directory.iterdir()):raise ValueError("Нужна новая пустая папка для сравнения")
     x=read_wav(source);ref=read_wav(reference)
     if trim:ref,_=trim_reference_edges(ref)
     rows=[]
-    for amount in (.45,.65,1.):
+    for amount in strengths:
         if cancel():raise InterruptedError("Сравнение отменено")
         progress(len(rows)+1)
         z,stats=model.convert(x,ref,seed=0,strength=amount,match_volume=match_volume)
