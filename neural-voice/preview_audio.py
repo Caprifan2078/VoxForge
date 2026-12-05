@@ -7,7 +7,7 @@ def play_preview(path, platform=None, winsound_module=None,
                  sounddevice_module=None, read_audio=None):
     """Play one validated mono WAV; prefer native Windows playback."""
     path = Path(path)
-    if not path.is_file() or path.is_symlink():
+    if not path.is_file():
         raise FileNotFoundError("WAV preview file is unavailable")
     platform = sys.platform if platform is None else platform
     native_error = None
