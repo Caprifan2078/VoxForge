@@ -196,6 +196,53 @@ class StreamingTests(unittest.TestCase):
                         return x
                     values=iter([v for i in range(4) for v in (float(i),float(i)+.05)])
                     self.assertTrue(probe_profile(identity,ref,config,clock=lambda:next(values))["eligible"])
+    def test_live_speech_watchdog(self):
+        from streaming import SpeechWatchdog
+        for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            with self.subTest(profile=c):
+                check=SpeechWatchdog(c)
+                voiced=np.full(c.window,.15,dtype=np.float32)
+                wet=np.full(c.hop,.02,dtype=np.float32)
+                silent=np.zeros(c.hop,dtype=np.float32)
+                pause=np.zeros(c.window,dtype=np.float32)
+                pause[:c.context]=.5
+                pause[c.context+c.hop:]=.5
+                for _ in range(50):
+                    check.observe(voiced,silent)
+                    check.observe(voiced,silent)
+                    self.assertEqual(check.lost_hops,2)
+                    check.observe(voiced,wet)
+                    self.assertEqual(check.lost_hops,0)
+                for _ in range(10):
+                    check.observe(voiced,silent)
+                    check.observe(pause,silent)
+                    self.assertEqual(check.lost_hops,0)
+                check.observe(voiced,silent)
+                check.observe(voiced,silent)
+                with self.assertRaisesRegex(RuntimeError,"теряет активную речь"):
+                    check.observe(voiced,silent)
+                self.assertEqual(check.lost_hops,3)
+                fresh=SpeechWatchdog(c)
+                self.assertEqual(fresh.lost_hops,0)
+                with self.assertRaises(ValueError):fresh.observe(voiced,silent[:-1])
+                with self.assertRaises(ValueError):fresh.observe(voiced,np.full(c.hop,np.nan))
+
+    def test_live_watchdog_uses_actual_stitched_output(self):
+        from streaming import SpeechWatchdog
+        c=FAST
+        def model(window,index):
+            # A non-silent model output can hide entirely in discarded context.
+            output=np.zeros_like(window)
+            output[:c.context]=.2
+            return output
+        stitch=Stitcher(model,c)
+        check=SpeechWatchdog(c)
+        source=np.full(c.window,.15,dtype=np.float32)
+        for _ in range(2):
+            check.observe(source,stitch.push(source))
+        with self.assertRaisesRegex(RuntimeError,"теряет активную речь"):
+            check.observe(source,stitch.push(source))
+
     def test_past_context_silence(self):
         def forbidden(x,i):
             self.fail("Silent hop should not call model")
