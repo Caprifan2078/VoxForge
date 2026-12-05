@@ -1,10 +1,10 @@
 """Compare real model outputs locally; no automated identity scoring or upload."""
 import numpy as np
-from voice_converter import read_wav,write_wav,mix_rendered,validate_wet_mix
+from voice_converter import read_wav,write_wav,mix_rendered_by_method,validate_wet_mix,validate_mix_method
 from reference_quality import trim_reference_edges
 
-def audition(model,source,reference,directory,cancel=lambda:False,progress=lambda n:None,trim=False,match_volume=True,wet_mix=1.,strengths=(.45,.65,1.)):
-    wet_mix=validate_wet_mix(wet_mix)
+def audition(model,source,reference,directory,cancel=lambda:False,progress=lambda n:None,trim=False,match_volume=True,wet_mix=1.,strengths=(.45,.65,1.),mix_method="waveform"):
+    wet_mix=validate_wet_mix(wet_mix);mix_method=validate_mix_method(mix_method)
     strengths=tuple(strengths)
     if len(strengths)!=3 or len(set(strengths))!=3 or any(type(v) not in (int,float) or not np.isfinite(v) or not .01<=v<=1 for v in strengths):
         raise ValueError("Invalid comparison strengths")
@@ -21,15 +21,15 @@ def audition(model,source,reference,directory,cancel=lambda:False,progress=lambd
         z,stats=model.convert(x,ref,seed=0,strength=amount,match_volume=match_volume)
         if cancel():raise InterruptedError("Сравнение отменено")
         if z.shape!=x.shape or not np.isfinite(z).all():raise ValueError("Некорректный результат")
-        if wet_mix!=1:z=mix_rendered(x,z,wet_mix)
+        if wet_mix!=1:z=mix_rendered_by_method(x,z,wet_mix,mix_method)
         path=directory/f"voice-{round(amount*100)}.wav"
         write_wav(path,z)
-        rows.append({"strength":round(amount*100),"path":path,"seconds":stats["seconds"],"compute":stats["inference_seconds"],"wet_mix":wet_mix})
+        rows.append({"strength":round(amount*100),"path":path,"seconds":stats["seconds"],"compute":stats["inference_seconds"],"wet_mix":wet_mix,"mix_method":mix_method})
     return rows
 
-def audition_mix(model,source,reference,directory,strength=.45,cancel=lambda:False,progress=lambda n:None,trim=False,match_volume=True):
+def audition_mix(model,source,reference,directory,strength=.45,cancel=lambda:False,progress=lambda n:None,trim=False,match_volume=True,mix_method="waveform"):
     """One conversion, three controlled wet mixes. No repeated inference."""
-    strength=validate_wet_mix(strength)
+    strength=validate_wet_mix(strength);mix_method=validate_mix_method(mix_method)
     from pathlib import Path
     directory=Path(directory)
     if not directory.is_dir() or any(directory.iterdir()):raise ValueError("Нужна новая пустая папка для сравнения")
@@ -45,9 +45,9 @@ def audition_mix(model,source,reference,directory,strength=.45,cancel=lambda:Fal
         if cancel():raise InterruptedError("Сравнение отменено")
         progress(len(rows)+1)
         path=directory/f"mix-{round(wet*100)}.wav"
-        write_wav(path,mix_rendered(x,z,wet))
+        write_wav(path,mix_rendered_by_method(x,z,wet,mix_method))
         rows.append({"strength":round(strength*100),"path":path,"seconds":stats["seconds"],
-                     "compute":stats["inference_seconds"] if not rows else 0.,"wet_mix":wet})
+                     "compute":stats["inference_seconds"] if not rows else 0.,"wet_mix":wet,"mix_method":mix_method})
     return rows
 
 def dispose_audition(temp,stop_audio,destroy):
