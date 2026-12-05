@@ -12,6 +12,17 @@ import sys
 import tempfile
 import wave
 
+def monitor_format(audio,device):
+    """Probe only the already-confirmed monitor; never substitute another device."""
+    for channels in (1,2):
+        try:
+            audio.check_output_settings(device=device,channels=channels,dtype="int16",samplerate=RATE)
+            return (device,channels),None
+        except audio.PortAudioError as exc:
+            last_error=str(exc)
+    return None,"Мониторинг недоступен: "+last_error
+
+
 class Live:
     def __init__(self,lib,input_id,output_id,channels,settings,mode,blend=None,monitor=None,*,audio):
         self.audio=audio
@@ -39,9 +50,20 @@ class Live:
             if monitor is not None:
                 device,monitor_channels=monitor
                 self._output_state=(False,MonitorBuffer(channels,monitor_channels))
-                self.monitor_stream=self.audio.RawOutputStream(device=device,channels=monitor_channels,dtype="int16",
-                    samplerate=RATE,blocksize=FRAME,latency="low",callback=self.monitor_callback)
-                self.monitor_stream.start()
+                try:
+                    self.monitor_stream=self.audio.RawOutputStream(device=device,channels=monitor_channels,dtype="int16",
+                        samplerate=RATE,blocksize=FRAME,latency="low",callback=self.monitor_callback)
+                    self.monitor_stream.start()
+                except Exception as exc:
+                    self.monitor_error=f"Не удалось запустить мониторинг: {exc}"
+                    # Optional monitoring may fail independently. If cleanup
+                    # itself fails, do not open the primary route.
+                    if self.monitor_stream is not None:
+                        try:
+                            self.monitor_stream.abort()
+                        finally:
+                            self.monitor_stream.close()
+                        self.monitor_stream=None
             self.stream=self.audio.RawStream(device=(input_id,output_id),channels=(1,channels),
                 dtype="int16",samplerate=RATE,blocksize=FRAME,latency="low",callback=self.callback)
             self.stream.start()
@@ -91,7 +113,7 @@ class Live:
             elif output_state[1] is not None and not self.monitor_error:
                 try:output_state[1].push(outdata)
                 except Exception as e:self.monitor_error=str(e)
-            if self._output_state is not output_state:outdata[:]=self.silence
+            if self._output_state is not output_state or self.stop_event.is_set():outdata[:]=self.silence
             self.max_ms=max(self.max_ms,(time.perf_counter()-started)*1000)
             self.blocks+=1
             if status: self.xruns+=1
@@ -109,7 +131,7 @@ class Live:
         try:
             if status:self.monitor_xruns+=1
             if not state[0]:outdata[:]=buffer.pull()
-            if self._output_state is not state:outdata[:]=buffer.silence
+            if self._output_state is not state or self.stop_event.is_set() or self.monitor_error:outdata[:]=buffer.silence
         except Exception as e:
             outdata[:]=buffer.silence;self.monitor_error=str(e);raise self.audio.CallbackAbort
     def health(self):
