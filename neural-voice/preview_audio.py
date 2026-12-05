@@ -31,16 +31,24 @@ def play_preview(path, platform=None, winsound_module=None,
     platform = sys.platform if platform is None else platform
     native_error = None
     if platform == "win32":
+        native = winsound_module
         try:
-            if winsound_module is None:
-                import winsound as winsound_module
-            flags = (winsound_module.SND_FILENAME |
-                     winsound_module.SND_ASYNC |
-                     winsound_module.SND_NODEFAULT)
-            winsound_module.PlaySound(str(path.resolve()), flags)
+            if native is None:
+                import winsound as native
+            flags = (native.SND_FILENAME |
+                     native.SND_ASYNC |
+                     native.SND_NODEFAULT)
+            native.PlaySound(str(path.resolve()), flags)
             return "winsound"
         except (ImportError, OSError, RuntimeError) as exc:
             native_error = exc
+            # A backend may fail after partially accepting a request. Stop it
+            # before falling back so two output paths cannot overlap.
+            if native is not None:
+                try:
+                    native.PlaySound(None, 0)
+                except Exception:
+                    pass
     try:
         if sounddevice_module is None:
             import sounddevice as sounddevice_module
