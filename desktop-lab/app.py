@@ -451,6 +451,11 @@ def main():
                         raise AssertionError("Control clipped at "+size+": "+str(w))
                 if app.preset.size()!=len(PRESETS):raise AssertionError("Voice catalog incomplete")
                 if app.mic_state.get()!="Микрофон выключен" or app.live is not None:raise AssertionError("Mic not off")
+            app.category.set("Classic");app.change_category()
+            if 24 in app.visible_indices or 20 not in app.visible_indices:raise AssertionError("Classic filter")
+            app.category.set("Characters");app.change_category()
+            if 24 not in app.visible_indices or 20 in app.visible_indices:raise AssertionError("Character filter")
+            app.category.set("Все");app.change_category()
             app.preset.selection_clear(0,"end");app.preset.selection_set(3);app.show_voice()
             if app.selected_index()!=3 or PRESETS[3][0] not in app.voice_name.get():raise AssertionError("Voice selection failed")
             for slot in range(1,13):

@@ -58,6 +58,14 @@ final class VoiceCatalog {
             case "megaphone":return "megaphone speaker distortion громкоговоритель перегруз";
             case "spectre":return "spectre ghost phantom призрак фантом дух";
             case "warm":return "warm soft smooth теплый мягкий";
+            case "male":return "male man deep мужской низкий";
+            case "female":return "female woman bright женский высокий";
+            case "child":return "child kid baby детский ребёнок";
+            case "helium":return "helium chipmunk гелий бурундук";
+            case "anime":return "anime cartoon аниме мультфильм герой";
+            case "orc":return "orc fantasy game орк фэнтези игра";
+            case "lord":return "space villain sci fi космос злодей";
+            case "orator":return "orator parody satire оратор пародия сатира";
             default:return "";
         }
     }
