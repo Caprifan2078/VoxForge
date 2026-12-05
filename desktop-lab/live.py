@@ -112,6 +112,27 @@ class Live:
             if self._output_state is not state:outdata[:]=buffer.silence
         except Exception as e:
             outdata[:]=buffer.silence;self.monitor_error=str(e);raise self.audio.CallbackAbort
+    def health(self):
+        """Poll device state on the UI thread; never let a driver error escape.
+        The primary route fails closed; headphone monitoring is optional.
+        Both error states are sticky until the user restarts LIVE.
+        """
+        if not self.error:
+            try:
+                if self.stream is None or not self.stream.active:
+                    self.error="Основной аудиопоток остановлен"
+            except Exception as exc:
+                self.error=f"Основное аудиоустройство недоступно: {exc}"
+        if self.error:
+            self.stop_event.set()
+        if self.monitor_buffer is not None and not self.monitor_error:
+            try:
+                if self.monitor_stream is None or not self.monitor_stream.active:
+                    self.monitor_error="Мониторинг остановлен"
+            except Exception as exc:
+                self.monitor_error=f"Устройство мониторинга недоступно: {exc}"
+        return self.error,self.monitor_error
+
     def close(self):
         self.stop_event.set()
         try:

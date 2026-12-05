@@ -571,7 +571,15 @@ class App:
             if not self.qa and self.preview_route is None:
                 try:save_route(route_path(),{"input":route_key(current[i]),"output":route_key(current[o])})
                 except Exception:self.status.set("Микрофон активен. Не удалось сохранить выбор устройств.")
-        except Exception as e: self.status.set("Не удалось запустить: "+str(e))
+        except Exception as e:
+            # A widget or catalog error after opening the stream must not leave
+            # the microphone running behind a failed-start status.
+            if self.live is not None:
+                try:self.stop()
+                except Exception as cleanup:
+                    self.status.set(f"Не удалось запустить: {e}; ошибка остановки: {cleanup}")
+                    return
+            self.status.set("Не удалось запустить: "+str(e))
     def toggle_mute(self):
         if self.live is None:return
         self.live.set_muted(not self.live.muted)
@@ -579,14 +587,17 @@ class App:
         self.mic_state.set("Микрофон включён · выходы без звука" if self.live.muted else "Микрофон включён")
     def stop(self):
         live=self.live;previous=self.active_voice
-        # Restore visibility while the active selection still owns its tuning.
-        if live is not None and previous is not None and previous not in self.visible_indices:
-            self.category.set("Все");self.search.set("");self.update_catalog(previous)
-        self.live=None;self.active_voice=None
+        # Release audio before any UI restoration can fail. The active selection
+        # remains available while restoring its tuning and visibility.
         if live:
             try:live.close()
             except Exception as e:self.status.set("Ошибка остановки: "+str(e))
             else:self.status.set("Остановлено")
+        try:
+            if live is not None and previous is not None and previous not in self.visible_indices:
+                self.category.set("Все");self.search.set("");self.update_catalog(previous)
+        finally:
+            self.live=None;self.active_voice=None
         for w in (self.input,self.output):w.configure(state="readonly")
         self.preset.configure(state="normal");self.discord_btn.configure(state="normal");self.safe_cb.configure(state="normal");self.meter["value"]=0;self.mic_state.set("Микрофон выключен")
         self.start_btn.configure(state="normal");self.refresh_btn.configure(state="normal");self.stop_btn.configure(state="disabled");self.mute_btn.configure(state="disabled",text="Без звука")
@@ -595,15 +606,15 @@ class App:
     def poll(self):
         if self.live:
             l=self.live
-            if l.error or not l.stream.active:
-                error=l.error or "Аудиопоток остановлен"
+            error,monitor_error=l.health()
+            if error:
                 self.stop();self.status.set(error)
             else:
                 self.meter["value"]=min(100,l.input_peak*100)
                 status=f"DSP {l.engine.delay_ms:.0f} мс • обработка до {l.max_ms:.2f} мс • сбои {l.xruns}"
                 if l.monitor_buffer is not None:
-                    if l.monitor_error or not l.monitor_stream.active:
-                        status+=" • монитор остановлен"
+                    if monitor_error:
+                        status+=" • "+monitor_error
                     else:
                         b=l.monitor_buffer;status+=f" • монитор: сбои {l.monitor_xruns+b.underruns+b.overruns}"
                 if l.muted:status+=" • выходы без звука"
