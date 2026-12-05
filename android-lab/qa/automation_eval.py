@@ -24,7 +24,25 @@ def metrics(samples):
     inner=[abs(samples[i]-samples[i-1]) for i in range(1,len(samples)) if i%FRAME]
     # Per-block RMS drops around parameter changes are diagnostic only.
     rms=[math.sqrt(sum(x*x for x in samples[i:i+FRAME])/FRAME) for i in range(0,len(samples)-FRAME+1,FRAME)]
-    return {"peak_pcm16":peak,"rms_dbfs":round(20*math.log10(max(1,math.sqrt(sum(x*x for x in samples)/len(samples)))/32768),3),
+    # Parameter commands occur every 30 input blocks. In the aligned
+    # timeline, evaluate a +/- 100 ms neighborhood rather than pretending
+    # a single sample marks the audible transition in a spectral shifter.
+    transition=[];steady=[];ratios=[]
+    for i in range(FRAME,len(samples)-FRAME,FRAME):
+        near=min(i%(30*FRAME),30*FRAME-i%(30*FRAME))<=10*FRAME
+        # Ignore startup and end padding, and silent windows.
+        if i<20*FRAME or i>=len(samples)-20*FRAME:continue
+        local=samples[i-240:i+240]
+        level=math.sqrt(sum(v*v for v in local)/len(local))
+        if level<100:continue
+        jump=abs(samples[i]-samples[i-1])
+        (transition if near else steady).append(jump)
+        if near:ratios.append(jump/level)
+    return {"transition_jump_p95":percentile(transition,.95),
+            "steady_jump_p95":percentile(steady,.95),
+            "transition_normalized_p95":round(percentile(ratios,.95),4),
+            "transition_boundaries":len(transition),"steady_boundaries":len(steady),
+            "peak_pcm16":peak,"rms_dbfs":round(20*math.log10(max(1,math.sqrt(sum(x*x for x in samples)/len(samples)))/32768),3),
             "boundary_jump_p95":percentile(boundary,.95),"boundary_jump_max":max(boundary,default=0),
             "inner_jump_p95":percentile(inner,.95),
             "low_energy_blocks":sum(x<10 for x in rms),"samples":len(samples)}
@@ -38,6 +56,7 @@ def render(exe,source,out):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("abrupt");parser.add_argument("smooth");parser.add_argument("speech");parser.add_argument("output")
+    parser.add_argument("--ramp20");parser.add_argument("--ramp100")
     args=parser.parse_args();out=pathlib.Path(args.output);out.mkdir(parents=True,exist_ok=True)
     speech=read_wav(args.speech)
     if not FRAME<=len(speech)<=RATE*60:raise ValueError("invalid speech length")
@@ -52,15 +71,17 @@ def main():
             if sys.byteorder!="little":padded.byteswap()
             src.write_bytes(padded.tobytes());write_wav(out/(name+"_source.wav"),signal)
             rows={};audio={}
-            for label,exe in (("abrupt",args.abrupt),("smooth",args.smooth)):
+            variants=[("abrupt",args.abrupt),("smooth",args.smooth)]
+            variants.extend((name,exe) for name,exe in (("ramp20",args.ramp20),("ramp100",args.ramp100)) if exe)
+            for label,exe in variants:
                 delay,a=render(exe,src,dst)
                 if not 0<=delay<=RATE//2 or len(a)!=len(padded):raise ValueError("render shape")
                 aligned=a[delay:delay+n]
                 if len(aligned)!=n:raise ValueError("alignment")
                 rows[label]=metrics(aligned);rows[label]["declared_delay_ms"]=delay*1000/RATE
                 audio[label]=aligned;write_wav(out/(name+"_"+label+".wav"),aligned)
-            if rows["abrupt"]["declared_delay_ms"]!=rows["smooth"]["declared_delay_ms"]:raise ValueError("latency regression")
-            if audio["abrupt"]==audio["smooth"]:raise ValueError("automation variants unexpectedly identical")
+            if len({r["declared_delay_ms"] for r in rows.values()})!=1:raise ValueError("latency regression")
+            if any(audio["abrupt"]==v for name,v in audio.items() if name!="abrupt"):raise ValueError("automation variants unexpectedly identical")
             report["fixtures"][name]=rows
     (out/"automation.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     print("AUTOMATION AB "+json.dumps(report,ensure_ascii=False))

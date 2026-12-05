@@ -11,14 +11,14 @@ class ParameterRamp {
     int remaining_=0;
     bool initialized_=false;
 public:
-    float update(float target,float limit) {
+    float update(float target,float limit,int blocks=5) {
         target=std::isfinite(target)?std::clamp(target,-limit,limit):0.f;
         if(!initialized_){
             initialized_=true;
             current_=target_=target;
             return current_;
         }
-        if(target!=target_){target_=target;remaining_=5;}
+        if(target!=target_){target_=target;remaining_=std::clamp(blocks,1,20);}
         if(remaining_>0){
             current_+=(target_-current_)/remaining_;
             if(--remaining_==0)current_=target_;

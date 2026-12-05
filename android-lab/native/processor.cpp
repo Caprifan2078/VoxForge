@@ -146,7 +146,11 @@ void Processor::process(const int16_t* input, int16_t* output, float semitones, 
 #ifdef VOXLAB_QA_ABRUPT_PARAMETERS
         const float target=std::isfinite(semitones)?std::clamp(semitones,-12.f,12.f):0.f;
 #else
+        #ifdef VOXLAB_QA_RAMP_BLOCKS
+        const float target=p->pitchRamp.update(semitones,12.f,VOXLAB_QA_RAMP_BLOCKS);
+#else
         const float target=p->pitchRamp.update(semitones,12.f);
+#endif
 #endif
         if (p->lastPitch!=target) {
             p->stretch.setTransposeSemitones(target);
@@ -155,7 +159,11 @@ void Processor::process(const int16_t* input, int16_t* output, float semitones, 
 #ifdef VOXLAB_QA_ABRUPT_PARAMETERS
         const float f=std::isfinite(formants)?std::clamp(formants,-6.f,6.f):0.f;
 #else
+        #ifdef VOXLAB_QA_RAMP_BLOCKS
+        const float f=p->formantRamp.update(formants,6.f,VOXLAB_QA_RAMP_BLOCKS);
+#else
         const float f=p->formantRamp.update(formants,6.f);
+#endif
 #endif
         if(p->lastFormants!=f){
             p->stretch.setFormantSemitones(f,true);
