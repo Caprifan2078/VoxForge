@@ -19,7 +19,7 @@ import voice_bank
 from record_audio import microphone_wav
 from reference_quality import inspect_reference,trim_reference_edges
 from streaming import live_session, STABLE, FAST, RAPID, SHORT, CONTEXT_RAPID, OutputLevel, LiveStrength
-from cpu_calibration import calibrate,AutoThreads
+from cpu_calibration import calibrate,AutoThreads,live_calibration_key
 from audio_devices import list_devices,choices,choose_device,confirm_device,discord_pairs,cable_endpoint
 
 def sibling_executable(executable, target):
@@ -600,7 +600,10 @@ def main(qa=None):
                 if automatic_cpu:
                     candidates=sorted({1,min(2,os.cpu_count() or 1),default_threads})
                     # No personal recordings or calibration results written to disk.
-                    chosen_threads=auto_threads.select((path,tuple(candidates),pooled,speech_mode),lambda:calibrate(lambda n:get_model(path,n,pooled,speech_mode),ref,candidates,cancelled.is_set,publish_progress),cancelled.is_set)
+                    key=live_calibration_key(path,candidates,ref,pooled,speech_mode,amount,level_match)
+                    chosen_threads=auto_threads.select(key,lambda:calibrate(
+                        lambda n:get_model(path,n,pooled,speech_mode),ref,candidates,cancelled.is_set,publish_progress,
+                        strength=amount,match_volume=level_match),cancelled.is_set)
                 if cancelled.is_set():raise InterruptedError("LIVE cancelled before microphone opened")
                 model=get_model(path,chosen_threads,pooled,speech_mode)
                 devices=current_devices()
