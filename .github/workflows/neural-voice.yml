@@ -120,6 +120,7 @@ jobs:
           if ($g.ExitCode -ne 0) { Get-Content neural-results/windows-gui-test.json -ErrorAction SilentlyContinue; throw "GUI self-test failed" }
           $gr = Get-Content neural-results/windows-gui-test.json -Raw | ConvertFrom-Json
           if ($gr.status -ne "PASS" -or -not (Test-Path neural-results/windows-gui-converted.wav)) { throw "No GUI conversion result" }
+          if ($gr.mix_method -ne "source_phase_spectral" -or [math]::Abs([double]$gr.wet_mix - 0.5) -gt 0.001) { throw "GUI spectral WAV mix did not reach renderer" }
           Get-Content neural-results/windows-gui-test.json
           Compress-Archive -Path dist/VoxForge-Neural -DestinationPath VoxForge-Neural-Windows-x64.zip
           Get-FileHash VoxForge-Neural-Windows-x64.zip -Algorithm SHA256 | Format-List | Out-File SHA256-Neural.txt
@@ -281,7 +282,7 @@ jobs:
           fi
           test -s vosk-model-small-ru-0.22/am/final.mdl
       - run: sudo apt-get update -q && sudo apt-get install -y ffmpeg
-      - run: python neural-voice/human_speech_qa.py --models model-cache --gallery voice-gallery --asr vosk-model-small-ru-0.22 --report neural-results/human-quality.json --heldout --streaming --dry-wet-mix
+      - run: python neural-voice/human_speech_qa.py --models model-cache --gallery voice-gallery --asr vosk-model-small-ru-0.22 --report neural-results/human-quality.json --heldout --streaming --dry-wet-mix --low-strength-sweep --candidate-reference-sweep
       - uses: actions/upload-artifact@v4
         if: always()
         with:
