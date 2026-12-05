@@ -5,10 +5,18 @@ import wave
 import numpy as np
 from voice_converter import RATE,MAX_SECONDS,VoiceConverter,read_wav,write_wav,run,mix_rendered,validate_wet_mix
 from reference_quality import trim_reference_edges
+from speech_conditioning import active_rms
 
 MAX_LONG=120
 HOP=8*RATE
 OVERLAP=RATE//5
+
+def _has_activity(source):
+    # Detect brief activity without diluting it over an eight-second block.
+    # Check a second frame alignment so a boundary cannot hide a short burst.
+    shift=RATE//100
+    return active_rms(source,RATE)>0 or (len(source)>shift and active_rms(source[shift:],RATE)>0)
+
 
 def render_long(x,reference,model,strength,match_volume,cancel=lambda:False,progress=lambda n,total:None):
     x=np.asarray(x,dtype=np.float32)
@@ -36,7 +44,7 @@ def render_long(x,reference,model,strength,match_volume,cancel=lambda:False,prog
         source=x[start:min(len(x),start+HOP+OVERLAP)]
         wanted=max(RATE,n+OVERLAP)
         v=np.pad(source,(0,max(0,wanted-len(source))))
-        if float(np.sqrt(np.mean(source*source)))<.003:
+        if not _has_activity(source):
             z=np.zeros_like(v);silent+=1
         else:
             z,_=model.convert(v,reference,seed=42+i,strength=strength,match_volume=match_volume);calls+=1
