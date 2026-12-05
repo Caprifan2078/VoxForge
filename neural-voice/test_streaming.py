@@ -1,7 +1,18 @@
 import unittest
 import numpy as np
-from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,RAPID,SHORT,CONTEXT_RAPID,STABLE,StreamConfig,probe_profile,CaptureAssembler,auto_profile,OutputLevel,LiveStrength
+from scipy.signal import resample_poly
+from streaming import Stitcher,AudioBuffers,RATE,HOP,WINDOW,OVERLAP,BLOCK,DEVICE_HOP,FAST,RAPID,SHORT,CONTEXT_RAPID,STABLE,StreamConfig,probe_profile,CaptureAssembler,auto_profile,OutputLevel,LiveStrength,OUTPUT_RESAMPLER_DELAY_MS,_LIVE_FILTER,_model_stage_metrics
 class StreamingTests(unittest.TestCase):
+    def test_model_stage_metrics_are_finite_and_optional(self):
+        measured=_model_stage_metrics({"spectrogram_seconds":.0125,
+            "embedding_seconds":np.float32(.034),"decoder_seconds":.456,
+            "inference_seconds":.512})
+        self.assertEqual(measured,{"stft_ms":12.5,"encoder_ms":34.0,
+                                   "decoder_ms":456.0,"model_ms":512.0})
+        self.assertEqual(_model_stage_metrics(None),{})
+        self.assertEqual(_model_stage_metrics({"spectrogram_seconds":-1,
+            "embedding_seconds":float("nan"),"decoder_seconds":True,
+            "inference_seconds":"bad"}),{})
     def test_identity(self):
         x=np.sin(np.arange(HOP*4+OVERLAP)*.03).astype(np.float32)*.2
         s=Stitcher(lambda v,i:v.copy())
@@ -34,6 +45,34 @@ class StreamingTests(unittest.TestCase):
                     v=np.frombuffer(out,dtype="<i2");self.assertTrue(np.array_equal(v[::2],v[1::2]))
             self.assertFalse(b.exchange(inp,out,BLOCK));self.assertFalse(any(out))
             self.assertIn("underrun",b.error)
+    def test_output_resampler_continuity(self):
+        # The emitted PCM must equal one continuous 22.05 -> 48 kHz resample,
+        # delayed by its explicit 6.67 ms guard. Each profile runs for 60 s so
+        # the retained FIR context crosses many hops without accumulating drift.
+        # Independent block padding creates a transient at every hop boundary.
+        for config in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            for channels in (1,2):
+                with self.subTest(profile=config,channels=channels):
+                    count=60000//config.hop_ms
+                    rng=np.random.default_rng(config.hop_ms+channels)
+                    source=rng.normal(0,.03,config.hop*count).astype(np.float32)
+                    buffers=AudioBuffers(channels,config)
+                    blocks=[]
+                    for i in range(count):
+                        part=source[i*config.hop:(i+1)*config.hop]
+                        buffers.publish(part)
+                        raw=buffers.output.get_nowait()
+                        pcm=np.frombuffer(raw,dtype="<i2")
+                        if channels==2:
+                            self.assertTrue(np.array_equal(pcm[::2],pcm[1::2]))
+                            pcm=pcm[::2]
+                        blocks.append(pcm.copy())
+                    actual=np.concatenate(blocks)
+                    full=resample_poly(source,320,147,window=_LIVE_FILTER,padtype="line")
+                    delayed=np.concatenate((np.zeros(320,dtype=np.float32),full[:-320]))
+                    expected=np.rint(np.clip(delayed*.25,-.98,.98)*32767).astype("<i2")
+                    np.testing.assert_array_equal(actual,expected)
+
     def test_context_profiles(self):
         for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
             x=np.sin(np.arange(c.hop*10+c.overlap)*.03).astype(np.float32)*.2
@@ -513,7 +552,7 @@ class StreamingTests(unittest.TestCase):
                             level.set(0. if i%2 else .25)
                             self.assertTrue(b.exchange(inp,out,BLOCK))
                             b.input.get_nowait()
-                            self.assertEqual(b.software_delay_ms,startup*20)
+                            self.assertEqual(b.software_delay_ms,round(startup*20+OUTPUT_RESAMPLER_DELAY_MS))
                             if i%2:self.assertFalse(any(out))
                         self.assertFalse(b.exchange(inp,out,BLOCK))
                         self.assertIsNone(b.software_delay_ms)
@@ -580,6 +619,13 @@ class StreamingTests(unittest.TestCase):
             for _ in range(FAST.device_hop//BLOCK-1):
                 self.assertTrue(b.exchange(inp,out,BLOCK));b.input.get_nowait();self.assertFalse(any(out))
             level.set(.5)
+            # The continuous FIR resampler intentionally carries 6.67 ms of
+            # the previous hop into this output hop. Check that transition
+            # separately, then require the following full block to be negative.
+            self.assertTrue(b.exchange(inp,out,BLOCK));b.input.get_nowait()
+            transition=float(np.mean(np.frombuffer(out,dtype="<i2")))
+            self.assertLess(transition,0)
+            self.assertGreater(transition,-5000)
             self.assertTrue(b.exchange(inp,out,BLOCK));b.input.get_nowait()
             self.assertLess(float(np.mean(np.frombuffer(out,dtype="<i2"))),-5000)
             with self.assertRaises(ValueError):level.set(.51)
