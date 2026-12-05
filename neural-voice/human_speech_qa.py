@@ -2,12 +2,13 @@
 FLEURS ru_ru/test, CC BY 4.0, pinned source bytes reused from cross-project QA.
 Public source clips, synthetic target voices only; no personal audio or model training.
 """
-import argparse,hashlib,json,pathlib,subprocess,tempfile,urllib.parse,urllib.request
+import argparse,hashlib,json,pathlib,subprocess,tempfile,time,urllib.parse,urllib.request
 import numpy as np
 import pyarrow.parquet as pq
 from vosk import Model,SetLogLevel
 from quality_eval import norm,edit,recognize,acoustic
 from voice_converter import VoiceConverter,read_wav,RATE,spectrogram,mix_rendered
+from streaming import Stitcher,SpeechWatchdog,FAST
 
 # Disjoint exploratory validation subset: never reuse the initial rows used
 # to select the clarity strength. No dry waveform in this experiment.
@@ -73,16 +74,50 @@ def cosine(a,b):
     denom=float(np.linalg.norm(a)*np.linalg.norm(b))
     return float(np.dot(a,b)/denom) if denom>1e-12 else None
 
+def render_streaming(converter,x,ref,strength):
+    """Same model windows and crossfade as LIVE, without driver or dry audio."""
+    c=FAST
+    count=(len(x)+c.hop-1)//c.hop
+    padded=np.pad(x,(c.context,count*c.hop-len(x)+c.overlap))
+    converter.reference_embedding(ref)
+    stitch=Stitcher(lambda v,i:converter.convert(v,ref,seed=i,strength=strength,match_volume=True)[0],c)
+    watchdog=SpeechWatchdog(c)
+    pieces=[];times=[];lost=0;would_stop=0
+    for i in range(count):
+        window=padded[i*c.hop:i*c.hop+c.window]
+        start=time.perf_counter()
+        z=stitch.push(window)
+        try:
+            watchdog.observe(window,z)
+            if watchdog.lost_hops:lost+=1
+        except RuntimeError:
+            # Offline diagnostic continues to collect comparable WER; actual
+            # LIVE would stop and not publish this third lost hop.
+            lost+=1;would_stop+=1
+            watchdog=SpeechWatchdog(c)
+        times.append(time.perf_counter()-start)
+        pieces.append(z)
+    wet=np.concatenate(pieces)[:len(x)]
+    return wet,{"inference_seconds":sum(times),"seconds":len(x)/RATE,
+                "input_gain_db":None,"hops":count,"lost_hops":lost,
+                "would_stop":would_stop,"p95_ms":float(np.percentile(times,95))*1000,
+                "max_ms":max(times)*1000,
+                "misses_margin":sum(t>c.hop_ms*.8/1000 for t in times),
+                "misses_hop":sum(t>c.hop_ms/1000 for t in times)}
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--models",required=True);p.add_argument("--gallery",required=True)
     p.add_argument("--asr",required=True);p.add_argument("--report",required=True)
     p.add_argument("--heldout",action="store_true",help="Disjoint Russian clarity validation without dry mix")
+    p.add_argument("--streaming",action="store_true",help="Paired FAST LIVE-window simulation on the heldout corpus")
     a=p.parse_args()
+    if a.streaming and not a.heldout:p.error("--streaming requires --heldout")
     SetLogLevel(-1);asr=Model(a.asr);converter=VoiceConverter(pathlib.Path(a.models))
     references={key:read_wav(pathlib.Path(a.gallery)/(key+"-reference.wav")) for key in ("warm","soft_f")}
     rows=[];groups={};screened=[]
     grid=tuple((v,"conditioned") for v in CLARITY_STRENGTHS) if a.heldout else ((.45,"classic"),(.65,"classic"),(.8,"classic"),(1.,"classic"),(.45,"conditioned"),(.65,"conditioned"),(.8,"conditioned"),(1.,"conditioned"))
+    if a.streaming:grid=tuple((v,mode) for v in (.25,.65) for mode in ("classic","conditioned"))
     with tempfile.TemporaryDirectory() as tmp:
         tmp=pathlib.Path(tmp);parquet=tmp/"test.parquet";source_hash=download(parquet)
         for index,row,expected,raw in select_rows(parquet):
@@ -116,7 +151,10 @@ def main():
             for key,ref in references.items():
                 for strength,mode in grid:
                     converter.speech_mode=(mode=="conditioned")
-                    wet,stats=converter.convert(x,ref,seed=0,strength=strength,match_volume=True)
+                    if a.streaming:
+                        wet,stats=render_streaming(converter,x,ref,strength)
+                    else:
+                        wet,stats=converter.convert(x,ref,seed=0,strength=strength,match_volume=True)
                     if not a.heldout and strength==.45 and mode=="conditioned":
                         conditioned_wet[key]=wet.copy()
                     assert wet.shape==x.shape and np.isfinite(wet).all()
@@ -129,7 +167,8 @@ def main():
                         "f0_hz":m["f0_median_hz"],"voiced_fraction":m["voiced_fraction"],
                         "word_errors":errors,"wer":errors/len(truth),"delta_wer":(errors-baseline_errors)/len(truth),
                         "seconds":m["seconds"],"rms_dbfs":m["rms_dbfs"],"peak":m["peak"],
-                        "rtf":stats["inference_seconds"]/stats["seconds"],"input_gain_db":stats["input_gain_db"]})
+                        "rtf":stats["inference_seconds"]/stats["seconds"],"input_gain_db":stats["input_gain_db"],
+                        "streaming":stats if a.streaming else None})
             record["mix_conditions"]=[]
             for key,wet in conditioned_wet.items():
                 converter.speech_mode=True
@@ -163,7 +202,15 @@ def main():
             aggregates.append({"target":target,"strength":strength,"mode":mode,"eligible_clips":len(reliable),"reference_words":n,
                 "baseline_wer":before/n if n else None,"converted_wer":after/n if n else None,
                 "delta_wer":(after-before)/n if n else None,
-                "mean_same_model_target_cosine":sum(cosines)/len(cosines) if cosines else None})
+                "mean_same_model_target_cosine":sum(cosines)/len(cosines) if cosines else None,
+                "streaming":({"hops":sum(c["streaming"]["hops"] for c in selected),
+                    "lost_hops":sum(c["streaming"]["lost_hops"] for c in selected),
+                    "would_stop":sum(c["streaming"]["would_stop"] for c in selected),
+                    "worst_clip_p95_ms":max(c["streaming"]["p95_ms"] for c in selected),
+                    "max_ms":max(c["streaming"]["max_ms"] for c in selected),
+                    "misses_margin":sum(c["streaming"]["misses_margin"] for c in selected),
+                    "misses_hop":sum(c["streaming"]["misses_hop"] for c in selected)}
+                    if a.streaming and selected else None)})
     mix_aggregates=[]
     for target in (() if a.heldout else references):
         for wet_mix in (.25,.5,.75,1.):
@@ -180,10 +227,10 @@ def main():
                 "note":"Same-model embedding is diagnostic only, not independent speaker similarity."})
     report={"dataset":"google/fleurs","license":"CC BY 4.0","split":"ru_ru/test","source":URL,"revision":REVISION,
             "parquet_sha256":source_hash,"rows":rows,"aggregate":aggregates,"dry_wet_mix_aggregate":mix_aggregates,
-            "heldout":a.heldout,"row_range":[HELDOUT_START,HELDOUT_END] if a.heldout else None,
+            "heldout":a.heldout,"streaming_profile":"FAST" if a.streaming else None,"row_range":[HELDOUT_START,HELDOUT_END] if a.heldout else None,
             "baseline_screening":screened if a.heldout else None,"accepted_by_gender":groups,
             "reference_pcm_sha256":{k:hashlib.sha256(np.ascontiguousarray(v,dtype="<f4").tobytes()).hexdigest() for k,v in references.items()},
-            "note":"Vosk proxy only; baseline eligibility fixed before conversion; not MOS or live latency; eight clips are exploratory; heldout uses disjoint rows, baseline-only preselection and no dry mix; legacy mix uses two synthetic targets at conditioned strength 0.45; same-model cosine is diagnostic only."}
+            "note":"Vosk proxy only; baseline eligibility fixed before conversion; not MOS or live latency; eight clips are exploratory; heldout uses disjoint rows, baseline-only preselection and no dry mix; legacy mix uses two synthetic targets at conditioned strength 0.45; same-model cosine is diagnostic only. Streaming uses actual model windows and watchdog, no driver; diagnostic WER includes any audio after a simulated watchdog stop, so report stop counts separately."}
     out=pathlib.Path(a.report);out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     print("HUMAN AGGREGATE",json.dumps(aggregates,ensure_ascii=False))
