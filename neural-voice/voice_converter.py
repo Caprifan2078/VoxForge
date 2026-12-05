@@ -181,8 +181,9 @@ def mix_rendered(source,converted,wet_mix=1.):
 def mix_rendered_spectral(source,converted,wet_mix=.5):
     """Experimental source-phase / blended-magnitude mix, for WAV only.
 
-    Frames are processed in bounded batches to keep memory independent of
-    utterance duration. This does not align phonemes or claim voice identity.
+    Frames are processed in bounded batches to cap spectral intermediates;
+    input, padded audio and overlap buffers still scale with WAV duration.
+    This does not align phonemes or claim voice identity.
     """
     mix=validate_wet_mix(wet_mix)
     x=np.asarray(source,dtype=np.float32);y=np.asarray(converted,dtype=np.float32)
