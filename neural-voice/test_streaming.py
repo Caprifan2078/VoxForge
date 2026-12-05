@@ -95,15 +95,57 @@ class StreamingTests(unittest.TestCase):
             self.assertEqual(result["eligible"],eligible)
             self.assertEqual(result["measured_calls"],12)
     def test_auto_profile(self):
-        for elapsed,stable,expected in ((.1,.9,RAPID),(.32,.9,RAPID),(.4,.9,FAST),(.48,.9,FAST),(.6,.7,STABLE)):
+        for rapid,fast,stable,expected in ((.1,.9,.9,RAPID),(.32,.9,.9,RAPID),(.4,.4,.9,FAST),(.48,.48,.9,FAST),(.6,.6,.7,STABLE),(.4,.55,.7,STABLE)):
             calls=[]
             def measure(c):
-                calls.append(c);return {"max_seconds":elapsed if c==RAPID else stable}
+                calls.append(c)
+                return {"max_seconds":{RAPID:rapid,FAST:fast,STABLE:stable}[c]}
             self.assertEqual(auto_profile(measure),expected)
-            self.assertEqual(calls,[RAPID,STABLE] if expected==STABLE else [RAPID])
+            self.assertEqual(calls,list((RAPID,FAST,STABLE)[:(RAPID,FAST,STABLE).index(expected)+1]))
         with self.assertRaises(RuntimeError):auto_profile(lambda _:{"max_seconds":.9})
         with self.assertRaises(ValueError):auto_profile(lambda _:{"max_seconds":float("nan")})
         with self.assertRaises(InterruptedError):auto_profile(lambda _:{"max_seconds":.1},lambda:True)
+
+    def test_auto_profile_emitted_speech_fallback(self):
+        from streaming import SilentActiveOutput
+        calls=[]
+        def probe(config):
+            calls.append(config)
+            if config==RAPID:raise SilentActiveOutput("silent active audio")
+            return {"max_seconds":.1}
+        self.assertEqual(auto_profile(probe),FAST)
+        self.assertEqual(calls,[RAPID,FAST])
+        def all_silent(config):
+            raise SilentActiveOutput("silent active audio")
+        with self.assertRaisesRegex(RuntimeError,"потеря активной речи"):auto_profile(all_silent)
+        for error in (ValueError("Invalid neural output"),RuntimeError("Model failure"),InterruptedError("Cancelled")):
+            calls=[]
+            def fatal(config):
+                calls.append(config);raise error
+            with self.assertRaises(type(error)):auto_profile(fatal)
+            self.assertEqual(calls,[RAPID])
+        calls=[]
+        def cancelled(config):
+            calls.append(config);raise SilentActiveOutput("silent active audio")
+        with self.assertRaises(InterruptedError):auto_profile(cancelled,lambda:bool(calls))
+        self.assertEqual(calls,[RAPID])
+
+    def test_auto_profile_checks_actual_different_active_intervals(self):
+        # Equal context length does not imply equal emitted speech. Simulate
+        # a model that loses the RAPID crop, but emits valid FAST audio.
+        calls=[]
+        ref=np.full(RATE*2,.15,dtype=np.float32)
+        def probe(config):
+            calls.append(config)
+            ticks=iter([v for i in range(4) for v in (float(i),float(i)+.05)])
+            def model(x,i):
+                z=x.copy()
+                if config==RAPID:z[config.context:config.context+config.hop]=0
+                return z
+            return probe_profile(model,ref,config,clock=lambda:next(ticks))
+        self.assertEqual(auto_profile(probe),FAST)
+        self.assertEqual(calls,[RAPID,FAST])
+
     def test_preflight_rejects_unplayable_output(self):
         ref=np.full(FAST.window,.1,dtype=np.float32)
         for amplitude in (1.01,2.,-1.01):
