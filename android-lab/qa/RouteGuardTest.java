@@ -6,6 +6,12 @@ public final class RouteGuardTest {
         req(RouteGuard.monitorGain(1,true)==.10f,"speaker cap");
         req(RouteGuard.monitorGain(.03f,true)==.03f,"lower gain");
         req(RouteGuard.monitorGain(Float.NaN,true)==0&&RouteGuard.monitorGain(-1,false)==0,"invalid gain");
+        RouteGuard.Overload overload=new RouteGuard.Overload();
+        short[] hot=new short[480],quiet=new short[480];Arrays.fill(hot,Short.MIN_VALUE);
+        for(int i=0;i<29;i++)req(!overload.observe(hot),"transient overload");
+        req(!overload.observe(quiet),"quiet resets counter");
+        for(int i=0;i<29;i++)req(!overload.observe(hot),"not premature");
+        req(overload.observe(hot),"300 ms overload stop");
         RouteGuard g=new RouteGuard();
         req(!g.observe(false)&&!g.isStopped(),"startup may wait");
         req(g.observe(true),"confirm");

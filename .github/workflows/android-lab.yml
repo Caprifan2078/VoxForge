@@ -214,6 +214,7 @@ jobs:
             adb shell pm grant org.voxforge.lab android.permission.RECORD_AUDIO
             adb shell am start -W -n org.voxforge.lab/.MainActivity
             python3 android-lab/qa/live_no_headphones.py
+            python3 android-lab/qa/live_speaker.py
             adb shell uiautomator dump /sdcard/voxlab-after.xml
             adb pull /sdcard/voxlab-after.xml emulator-qa/route-cancel.xml
             python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/route-cancel.xml'); n=next(n for n in x.iter('node') if n.get('resource-id')=='org.voxforge.lab:id/main_studio' and n.get('clickable')=='true'); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-studio

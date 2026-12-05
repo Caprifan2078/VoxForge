@@ -47,6 +47,8 @@ public final class MainActivity extends Activity {
     private int voiceIndex=0;
     private TextView status, meter;
     private ProgressBar signal;
+    private SeekBar monitorLevel;
+    private TextView monitorLabel;
     private int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
     private TextView text(String s,int size,int color){
         TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;
@@ -80,12 +82,18 @@ public final class MainActivity extends Activity {
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(46),1);lp.setMargins(dp(2),dp(3),dp(2),dp(3));transport.addView(b,lp);
         }
         liveCard.addView(transport);
-        routeButton=new Button(this);routeButton.setText("Аудиовыход · выбрать ⌄");UiStyle.action(routeButton,false,false);routeButton.setMaxLines(2);liveCard.addView(routeButton);
+        routeButton=new Button(this);routeButton.setId(R.id.live_route);routeButton.setText("Аудиовыход · выбрать ⌄");UiStyle.action(routeButton,false,false);routeButton.setMaxLines(2);liveCard.addView(routeButton);
         routeButton.setOnClickListener(v->chooseRoute(false));
         studio.setOnClickListener(v->{if(worker==null){stopDemo();startActivity(new android.content.Intent(this,StudioActivity.class).putExtra("voice",voiceIndex));}});
         start.setOnClickListener(v->requestStart());stop.setOnClickListener(v->halt());
         meter=text("DSP · микрофон выключен",11,0xffb7c8d8);meter.setMaxLines(2);liveCard.addView(meter);
         signal=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);signal.setMax(100);signal.setProgress(0);signal.setProgressTintList(android.content.res.ColorStateList.valueOf(0xff69e4d7));signal.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff344657));signal.setContentDescription("Уровень обработанного сигнала");liveCard.addView(signal,new LinearLayout.LayoutParams(-1,dp(6)));
+        monitorLabel=text("Мониторинг · 25%",12,0xffb7c8d8);liveCard.addView(monitorLabel);
+        monitorLevel=new SeekBar(this);monitorLevel.setId(R.id.live_volume);monitorLevel.setMax(100);monitorLevel.setProgress(25);monitorLevel.setContentDescription("Громкость мониторинга");UiStyle.slider(monitorLevel);liveCard.addView(monitorLevel,new LinearLayout.LayoutParams(-1,dp(38)));
+        monitorLevel.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar s,int n,boolean user){if(user)gain=n/100f;updateMonitorLabel();}
+            public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}
+        });
         TextView selectedVoice=text("Выбран: Оригинал",18,0xffedf5fb);selectedVoice.setTypeface(null,android.graphics.Typeface.BOLD);selectedVoice.setMaxLines(2);root.addView(selectedVoice);
         LinearLayout audition=new LinearLayout(this);root.addView(audition);
         demo=new Button(this);demo.setAllCaps(false);demo.setId(R.id.preview_voice);demo.setText("▶ Послушать пример");audition.addView(demo,new LinearLayout.LayoutParams(0,dp(48),3));demo.setOnClickListener(v->playDemo());UiStyle.action(demo,false,false);
@@ -132,25 +140,19 @@ public final class MainActivity extends Activity {
             public void onProgressChanged(SeekBar s,int n,boolean user){if(user)settings=settings.withMix(n/100f);strength.setText("Очистка: "+n+"%");}
             public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
         });
-        TextView volume=text("Громкость: 25%",16,Color.WHITE);advanced.addView(volume);
-        SeekBar g=new SeekBar(this);g.setMax(100);g.setProgress(25);advanced.addView(g);
-        g.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onProgressChanged(SeekBar s,int n,boolean user){gain=n/100f;volume.setText("Громкость: "+n+"%");}
-            public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
-        });
         mode.onChange(n->{
             boolean pitchEnabled=n>=2, noiseEnabled=n==1||n==3||n==5||n==7||n==9;
             p.setEnabled(pitchEnabled);f.setEnabled(pitchEnabled);mix.setEnabled(noiseEnabled);
         });
-        for(SeekBar slider:new SeekBar[]{p,f,mix,g})UiStyle.slider(slider);
+        for(SeekBar slider:new SeekBar[]{p,f,mix})UiStyle.slider(slider);
         p.setContentDescription("Высота голоса");f.setContentDescription("Форманты");
-        mix.setContentDescription("Интенсивность шумоподавления");g.setContentDescription("Громкость мониторинга");
+        mix.setContentDescription("Интенсивность шумоподавления");
         Button reset=new Button(this);reset.setText("Восстановить параметры голоса");UiStyle.action(reset,false,false);advanced.addView(reset);
         reset.setOnClickListener(v->{
             VoiceCatalog.Voice chosen=VoiceCatalog.ALL[voiceIndex];
             settings=VoiceCatalog.settings(chosen);
             p.setProgress(chosen.pitch+12);f.setProgress(chosen.formant+6);mix.setProgress(chosen.mix);
-            gain=.25f;g.setProgress(25);volume.setText("Громкость: 25%");
+            gain=monitorLevel.getMax()==10?.10f:.25f;monitorLevel.setProgress(Math.round(gain*100));updateMonitorLabel();
         });
         advanced.addView(text("48 кГц • кадры 10 мс • локально, без записи и Интернета. Не системный микрофон. Быстрые режимы экспериментальные. Голоса одного движка можно менять на ходу. Смена движка требует остановки.",14,0xffb7c8d8));
         library.addView(catalog);
@@ -229,6 +231,10 @@ public final class MainActivity extends Activity {
         for(AudioDeviceInfo d:outputs())if(d.getId()==id&&(isHeadphone(d)||d.getType()==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))return d;
         return null;
     }
+    private void updateMonitorLabel(){
+        if(monitorLabel==null||monitorLevel==null)return;
+        monitorLabel.setText(selectedRoute==-1?"Мониторинг выключен · DSP активен в LIVE":"Мониторинг · "+monitorLevel.getProgress()+"%"+(monitorLevel.getMax()==10?" (макс. 10% для динамика)":""));
+    }
     private void chooseRoute(boolean launch){
         if(worker!=null)return;
         java.util.ArrayList<Integer> ids=new java.util.ArrayList<>();
@@ -243,6 +249,8 @@ public final class MainActivity extends Activity {
             if(id>=0&&device==null){status.setText("Устройство отключено. Выберите снова.");return;}
             Runnable apply=()->{
                 selectedRoute=id;selectedRouteLabel=labels.get(n);routeButton.setText("Аудиовыход · "+selectedRouteLabel+" ⌄");
+                int limit=device!=null&&device.getType()==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER?10:100;
+                gain=Math.min(gain,limit/100f);monitorLevel.setMax(limit);monitorLevel.setProgress(Math.round(gain*100));monitorLevel.setEnabled(id!=-1);updateMonitorLabel();
                 if(launch)requestStart();
             };
             if(device!=null&&device.getType()==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER){
@@ -340,6 +348,7 @@ public final class MainActivity extends Activity {
             short[] in=new short[FRAME], wet=new short[FRAME], zeros=new short[FRAME], other=new short[FRAME];
             int pos=0,blocks=0,over=0,routeMiss=0,peakWindow=0;long sum=0;float lastGain=0;
             GainRamp ramp=new GainRamp();
+            RouteGuard.Overload overload=new RouteGuard.Overload();
             long lastInput=System.nanoTime();
             while(running){
                 int n=capture!=0?readOboe(capture,in,pos,FRAME-pos):rec.read(in,pos,FRAME-pos,AudioRecord.READ_NON_BLOCKING);
@@ -350,6 +359,10 @@ public final class MainActivity extends Activity {
                 }
                 lastInput=System.nanoTime();
                 pos+=n;if(pos<FRAME)continue;pos=0;
+                if(speaker&&overload.observe(in)){
+                    routeGuard.stop();synchronized(outputGate){if(out!=null)out.setVolume(0);}
+                    throw new IllegalStateException("Длительная перегрузка микрофона. Уменьшите громкость динамика.");
+                }
                 long a=System.nanoTime();
                 final VoiceCatalog.Settings cfg=settings;
                 if(!processStyled(h,in,wet,cfg.pitch,cfg.formant,cfg.mix,cfg.effect))throw new IllegalStateException("Ошибка DSP");
