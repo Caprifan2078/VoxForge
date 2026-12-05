@@ -365,6 +365,40 @@ class StreamingTests(unittest.TestCase):
         w=np.zeros(FAST.window,dtype=np.float32);w[:FAST.context]=.5
         stitch=Stitcher(forbidden,FAST)
         self.assertFalse(np.any(stitch.push(w)))
+    def test_live_resampling_preserves_default_filter(self):
+        from scipy.signal import resample_poly
+        from streaming import _LIVE_FILTER
+        rng=np.random.default_rng(20261205)
+        for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            for up,down,n in ((147,320,c.device_window),(320,147,c.hop)):
+                t=np.arange(n,dtype=np.float32)
+                impulse=np.zeros(n,dtype=np.float32)
+                impulse[[0,n//2,n-1]]=1
+                cases=(np.zeros(n,np.float32),np.full(n,.4,np.float32),impulse,
+                       np.sin(t*.1).astype(np.float32),rng.normal(0,.1,n).astype(np.float32),
+                       rng.integers(-32768,32768,n,dtype=np.int16).astype(np.float32)/32768)
+                for x in cases:
+                    expected=resample_poly(x,up,down)
+                    actual=resample_poly(x,up,down,window=_LIVE_FILTER)
+                    self.assertEqual(actual.dtype,np.float32)
+                    np.testing.assert_array_equal(actual,expected)
+                    if up==320:
+                        for channels in (1,2):
+                            b=AudioBuffers(channels,c,OutputLevel())
+                            for gain in (.25,1.):
+                                b.publish(x,gain)
+                                pcm=np.rint(np.clip(expected*gain,-.98,.98)*32767).astype("<i2")
+                                if channels==2:pcm=np.repeat(pcm,2)
+                                self.assertEqual(b.output.get_nowait(),pcm.tobytes())
+            assembler=CaptureAssembler(c)
+            raw=rng.integers(-32768,32768,c.device_window-c.device_context,dtype=np.int16).astype("<i2")
+            actual=None
+            for offset in range(0,len(raw),BLOCK):
+                actual=assembler.push(raw[offset:offset+BLOCK].tobytes())
+            expected=resample_poly(np.pad(raw.astype(np.float32)/32768,(c.device_context,0)),147,320)
+            np.testing.assert_array_equal(actual,expected)
+        self.assertFalse(_LIVE_FILTER.flags.writeable)
+
     def test_assembler_alignment(self):
         for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
             a=CaptureAssembler(c)
