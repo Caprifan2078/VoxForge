@@ -167,6 +167,47 @@ class FeatureTests(unittest.TestCase):
             b.stop();out=bytearray(FRAME*ch*2);b.mix(out,ch);self.assertFalse(any(out))
         with self.assertRaises(ValueError):b.play(b"1")
         with self.assertRaises(ValueError):b.play(clip,1)
+    def test_soundboard_headroom_preserves_voice_and_stereo(self):
+        for channels in (1,2):
+            for sign in (-1,1):
+                with self.subTest(channels=channels,sign=sign):
+                    b=Soundboard()
+                    clip=array.array("h",[sign*(10000+20*(i%FRAME)) for i in range(FRAME*5)]).tobytes()
+                    b.play(clip,.5)
+                    voice=array.array("h",([sign*32000] if channels==1 else [sign*32000,sign*1000])*FRAME)
+                    out=bytearray(voice.tobytes())
+                    b.mix(out,channels)
+                    mixed=array.array("h",out)
+                    delta=[a-v for a,v in zip(mixed,voice)]
+                    self.assertTrue(all(0<=sign*d<=768 for d in delta))
+                    self.assertGreater(len(set(delta[::channels])),20)
+                    if channels==2:self.assertEqual(delta[::2],delta[1::2])
+                    limited=b.clip_gain
+                    self.assertLess(limited,.1)
+                    out=bytearray(FRAME*channels*2)
+                    b.mix(out,channels)
+                    self.assertAlmostEqual(b.clip_gain,limited+.1)
+                    self.assertTrue(any(out))
+                    b.stop()
+                    out=bytearray(voice.tobytes())
+                    b.mix(out,channels)
+                    self.assertEqual(out,voice.tobytes())
+    def test_soundboard_random_headroom_stress(self):
+        import random
+        rng=random.Random(42)
+        for channels in (1,2):
+            b=Soundboard()
+            for _ in range(50):
+                clip=array.array("h",(rng.randint(-32768,32767) for _ in range(FRAME*3+13)))
+                b.play(clip.tobytes(),.5)
+                for _ in range(4):
+                    voice=array.array("h",(rng.randint(-32768,32767) for _ in range(FRAME*channels)))
+                    out=bytearray(voice.tobytes())
+                    b.mix(out,channels)
+                    delta=[a-v for a,v in zip(array.array("h",out),voice)]
+                    if channels==2:self.assertEqual(delta[::2],delta[1::2])
+                    self.assertTrue(all(abs(v)<=16384 for v in delta))
+                    self.assertTrue(0<=b.clip_gain<=1)
     def test_master_gain_controls_soundboard(self):
         clip=array.array("h",[20000]*1000).tobytes()
         for channels in (1,2):
