@@ -42,7 +42,7 @@ class StreamingTests(unittest.TestCase):
         for config in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
             for channels in (1,2):
                 with self.subTest(profile=config,channels=channels):
-                    count=4
+                    count=60000//config.hop_ms
                     rng=np.random.default_rng(config.hop_ms+channels)
                     source=rng.normal(0,.03,config.hop*count).astype(np.float32)
                     buffers=AudioBuffers(channels,config)
