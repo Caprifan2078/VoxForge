@@ -12,6 +12,17 @@ import sys
 import tempfile
 import wave
 
+def monitor_format(audio,device):
+    """Probe only the already-confirmed monitor; never substitute another device."""
+    for channels in (1,2):
+        try:
+            audio.check_output_settings(device=device,channels=channels,dtype="int16",samplerate=RATE)
+            return (device,channels),None
+        except audio.PortAudioError as exc:
+            last_error=str(exc)
+    return None,"Мониторинг недоступен: "+last_error
+
+
 class Live:
     def __init__(self,lib,input_id,output_id,channels,settings,mode,blend=None,monitor=None,*,audio):
         self.audio=audio
