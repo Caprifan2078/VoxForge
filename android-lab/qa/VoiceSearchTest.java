@@ -38,6 +38,7 @@ public final class VoiceSearchTest {
         VoiceCatalog.blend(a,b,100);req(java.util.Arrays.equals(a,b),"100% second");
         req(VoiceCatalog.ALL[24].effect==10&&VoiceCatalog.ALL[28].effect==11,"dedicated character effects");
         req(VoiceCatalog.classic(16)&&!VoiceCatalog.classic(20),"categories");
+        req(VoiceCatalog.engineLabels().length==12&&VoiceCatalog.engineLabel(8).equals("F0 · DSP 50 мс")&&VoiceCatalog.engineDelayMs(11)==100,"engine metadata");
         req(VoiceCatalog.ALL.length==46,"expanded pack");
         req(match(24,"darth vader")&&VoiceCatalog.inCategory(24,3),"movie pack");
         req(match(33,"naruto")&&VoiceCatalog.inCategory(33,5),"anime pack");

@@ -108,6 +108,7 @@ public final class MainActivity extends Activity {
             public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}
         });
         TextView selectedVoice=text("Выбран: Оригинал",18,0xffedf5fb);selectedVoice.setTypeface(null,android.graphics.Typeface.BOLD);selectedVoice.setMaxLines(2);root.addView(selectedVoice);
+        TextView selectedEngine=text(VoiceCatalog.engineLabel(0),13,0xffb7c8d8);root.addView(selectedEngine);
         LinearLayout audition=new LinearLayout(this);root.addView(audition);
         demo=new Button(this);demo.setAllCaps(false);demo.setId(R.id.preview_voice);demo.setText("▶ Послушать пример");audition.addView(demo,new LinearLayout.LayoutParams(0,dp(48),3));demo.setOnClickListener(v->playDemo());UiStyle.action(demo,false,false);
         favorite=new Button(this);favorite.setAllCaps(false);favorite.setId(R.id.favorite_voice);favorite.setText("☆");audition.addView(favorite,new LinearLayout.LayoutParams(0,dp(48),1));
@@ -128,7 +129,7 @@ public final class MainActivity extends Activity {
         Button advancedToggle=new Button(this);advancedToggle.setText("Настроить голос ⌄");UiStyle.action(advancedToggle,false,false);library.addView(advancedToggle);
         LinearLayout advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);advanced.setVisibility(View.GONE);library.addView(advanced);
         advancedToggle.setOnClickListener(v->{boolean open=advanced.getVisibility()!=View.VISIBLE;advanced.setVisibility(open?View.VISIBLE:View.GONE);advancedToggle.setText(open?"Настроить голос ⌃":"Настроить голос ⌄");});
-        mode=new UiStyle.Choice(this,"Движок",new String[]{"Оригинал (контроль)","RNNoise: очистка","Signalsmith: тон","Гибрид: очистка + тон","Signalsmith LIVE: быстрый","Гибрид LIVE: быстрый","Адаптивный тембр","Адаптивный тембр + очистка","Отслеживание F0","Отслеживание F0 + очистка","Баланс · 90 мс","Баланс + очистка · 100 мс"});
+        mode=new UiStyle.Choice(this,"Движок",VoiceCatalog.engineLabels());
         advanced.addView(mode);
         oboeInput=new CheckBox(this);oboeInput.setText("Oboe: экспериментальный захват микрофона");oboeInput.setTextColor(Color.WHITE);
         advanced.addView(oboeInput);
@@ -151,6 +152,7 @@ public final class MainActivity extends Activity {
             public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
         });
         mode.onChange(n->{
+            selectedEngine.setText(VoiceCatalog.engineLabel(n));
             boolean pitchEnabled=n>=2, noiseEnabled=n==1||n==3||n==5||n==7||n==9||n==11;
             p.setEnabled(pitchEnabled);f.setEnabled(pitchEnabled);mix.setEnabled(noiseEnabled);
             if(worker==null&&mixIndex>=0&&!VoiceCatalog.mixerCompatible(n,mixIndex)){

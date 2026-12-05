@@ -7,6 +7,12 @@ import wave
 from features import *
 
 class FeatureTests(unittest.TestCase):
+    def test_dsp_labels(self):
+        self.assertEqual(len(DSP_MODE_INFO),12)
+        self.assertEqual(dsp_mode_label(8),"F0 · DSP 50 мс")
+        self.assertEqual(dsp_mode_label(11),"Баланс + очистка · DSP 100 мс")
+        for invalid in (-1,12,True,"4"):
+            with self.assertRaises(ValueError):dsp_mode_label(invalid)
     def test_effective_f0_mode(self):
         a=("Bass",4,-5,-3,0,0);b=("Robot",4,4,2,0,1)
         self.assertEqual(effective_preset(a,"fast"),a)

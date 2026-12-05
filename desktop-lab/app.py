@@ -8,7 +8,7 @@ import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
 from live import Live, export_clip, start_render_task
 from ui import Choice, install_theme, device_parts, notice, edit_preset, preset_values
-from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend
+from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
@@ -316,7 +316,7 @@ class App:
         p=self.presets[index]
         self.sync_tuning(index)
         self.favorite_btn.configure(text="★" if p[0].casefold() in self.favorites else "☆")
-        self.voice_name.set(("LIVE · " if self.live is not None else "")+p[0]+"\n"+({"tracked":"F0 · эксперимент","studio":"Студия · длинное окно","balanced":"Баланс · 90 мс"}[self.dsp_profile] if self.dsp_profile!="fast" and p[1] in (4,5) else ("Собственный DSP-эффект" if index>=len(PRESETS) else "Встроенный голосовой эффект")))
+        self.voice_name.set(("LIVE · " if self.live is not None else "")+p[0]+"\n"+dsp_mode_label(effective_preset(p,self.dsp_profile)[1]))
     def change_voice(self):
         if not self.preset.curselection():return
         index=self.selected_index()
@@ -724,6 +724,7 @@ def main():
             if app.blend!=(PRESETS[2],35):raise AssertionError("Compatible mix lost")
             app.category.set("Все");app.search.set("Мягкий бас");app.change_category()
             if app.blend is not None:raise AssertionError("Incompatible mix retained")
+            if "F0 · DSP 50 мс" not in app.voice_name.get():raise AssertionError("Actual explicit voice mode not displayed")
             app.search.set("");app.quick_voice(4);app.profile_choice.current(0);app.change_profile()
             app.preview_route=("",25);app.gain.set(100);app.set_gain()
             if app.gain.get()!=25 or app.settings()[-1]!=.25:raise AssertionError("Preview gain cap")

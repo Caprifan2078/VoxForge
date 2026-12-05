@@ -21,9 +21,10 @@ class DesktopDSP(unittest.TestCase):
                 self.assertEqual(array.array("h",out)[-1],0)
             with self.assertRaises(ValueError):engine.process(source,bytearray(3),1)
     def test_all_modes(self):
-        for mode in range(12):
+        from features import DSP_MODE_INFO
+        for mode,(_,delay) in enumerate(DSP_MODE_INFO):
             with Engine(LIB,mode) as engine:
-                self.assertGreaterEqual(engine.delay_ms,0)
+                self.assertEqual(engine.delay_ms,delay)
                 energy=0
                 out=bytearray(FRAME*4)
                 for k in range(200):

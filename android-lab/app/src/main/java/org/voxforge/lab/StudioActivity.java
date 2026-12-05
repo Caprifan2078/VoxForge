@@ -67,10 +67,10 @@ public final class StudioActivity extends Activity {
         LinearLayout advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);advanced.setVisibility(android.view.View.GONE);
         Button settings=button(processing,"Ручные настройки ⌄",()->advanced.setVisibility(advanced.getVisibility()==android.view.View.VISIBLE?android.view.View.GONE:android.view.View.VISIBLE));
         processing.addView(advanced);
-        mode=new UiStyle.Choice(this,"Движок",new String[]{"Оригинал","RNNoise","Signalsmith — студия","Гибрид — студия","Signalsmith — LIVE","Гибрид — LIVE","Адаптивные форманты","Адаптивные форманты + очистка","Отслеживание F0","Отслеживание F0 + очистка","Баланс · 90 мс","Баланс + очистка · 100 мс"});mode.setSelection(3);advanced.addView(mode);
+        mode=new UiStyle.Choice(this,"Движок",VoiceCatalog.engineLabels());mode.setSelection(3);advanced.addView(mode);
         pitch=slider(advanced,"Высота", -12,12,0,4);formant=slider(advanced,"Тембр",-6,6,0,4);mix=slider(advanced,"Очистка, %",0,100,100);
         voice.onChange(n->{
-            VoiceCatalog.Voice v=VoiceCatalog.ALL[n];effect=v.effect;mode.setSelection(v.mode);pitch.setProgress(VoiceCatalog.pitchProgress(v.pitch));formant.setProgress(VoiceCatalog.formantProgress(v.formant));mix.setProgress(v.mix);
+            VoiceCatalog.Voice v=VoiceCatalog.ALL[n];effect=v.effect;mode.setSelection(v.mode==4&&VoiceCatalog.classicEngine(mode.getSelectedItemPosition())?mode.getSelectedItemPosition():v.mode);pitch.setProgress(VoiceCatalog.pitchProgress(v.pitch));formant.setProgress(VoiceCatalog.formantProgress(v.formant));mix.setProgress(v.mix);
         });
         voice.setSelection(VoiceCatalog.valid(getIntent().getIntExtra("voice",0)));
         render=button(processing,"Обработать запись",this::render);
@@ -159,7 +159,7 @@ public final class StudioActivity extends Activity {
         if(worker!=null||samples<=0||player!=null||!visible)return;
         final int m=mode.getSelectedItemPosition();final float p=VoiceCatalog.pitchValue(pitch.getProgress()),f=VoiceCatalog.formantValue(formant.getProgress());
         final float strength=mix.getProgress()/100f;final int fx=effect;
-        final String chosen=VoiceCatalog.ALL[voice.getSelectedItemPosition()].name+" (тон "+p+", тембр "+f+")";
+        final String chosen=VoiceCatalog.ALL[voice.getSelectedItemPosition()].name+" · "+VoiceCatalog.engineLabel(m)+" (тон "+p+", тембр "+f+")";
         final int count=samples;cancel=false;status.setText("Обработка…");
         worker=new Thread(()->{
             long h=0;File tmp=new File(directory,"render.tmp");String message;

@@ -23,7 +23,7 @@ public final class DspInstrumentation extends Instrumentation {
                 h=MainActivity.create(mode);req(h!=0,"mode create "+mode);
                 double energy=0, re=0,im=0, baseRe=0,baseIm=0;
                 try{
-                    int delay=MainActivity.delay(h);req(delay>=0&&delay<=48000,"delay");if(mode==10||mode==11)req(delay==(mode==10?4320:4800),"balanced latency");
+                    int delay=MainActivity.delay(h);req(delay>=0&&delay<=48000,"delay");req(delay==VoiceCatalog.engineDelayMs(mode)*48,"displayed latency matches JNI");
                     for(int b=0;b<300;b++){
                         for(int i=0;i<480;i++)in[i]=(short)Math.round(7000*Math.sin(2*Math.PI*220*(b*480+i)/48000.));
                         req(MainActivity.process(h,in,out,7,0,1),"JNI process mode "+mode);

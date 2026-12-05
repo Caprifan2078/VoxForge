@@ -21,6 +21,11 @@ final class VoiceCatalog {
     static int formantProgress(float value){return Math.round((value+6)*4);}
     static float pitchValue(int progress){return progress/4f-12;}
     static float formantValue(int progress){return progress/4f-6;}
+    private static final String[] ENGINE_NAMES={"Оригинал","Очистка","Студия","Студия + очистка","Быстрый","Быстрый + очистка","Адаптивный","Адаптивный + очистка","F0","F0 + очистка","Баланс","Баланс + очистка"};
+    private static final int[] ENGINE_DELAY_MS={0,10,140,150,50,60,50,60,50,60,90,100};
+    static int engineDelayMs(int mode){if(mode<0||mode>=ENGINE_DELAY_MS.length)throw new IllegalArgumentException("DSP mode");return ENGINE_DELAY_MS[mode];}
+    static String engineLabel(int mode){return ENGINE_NAMES[mode]+" · DSP "+engineDelayMs(mode)+" мс";}
+    static String[] engineLabels(){String[] a=new String[ENGINE_NAMES.length];for(int i=0;i<a.length;i++)a[i]=engineLabel(i);return a;}
     static boolean classicEngine(int mode){return mode==2||mode==4||mode==6||mode==8||mode==10;}
     static boolean canSwitch(int activeMode,int index){
         return index>=0&&index<ALL.length&&(activeMode<0||ALL[index].mode==activeMode||(classicEngine(activeMode)&&ALL[index].mode==4));

@@ -274,6 +274,14 @@ def discord_output(rows,input_id,preferred_output=None):
 
 
 DSP_PROFILES={"fast":{}, "tracked":{4:8,5:9}, "studio":{4:2,5:3}, "balanced":{4:10,5:11}}
+DSP_MODE_INFO=(("Оригинал",0),("Очистка",10),("Студия",140),("Студия + очистка",150),
+               ("Быстрый",50),("Быстрый + очистка",60),("Адаптивный",50),("Адаптивный + очистка",60),
+               ("F0",50),("F0 + очистка",60),("Баланс",90),("Баланс + очистка",100))
+def dsp_mode_label(mode):
+    if type(mode)!=int or not 0<=mode<len(DSP_MODE_INFO):raise ValueError("Invalid DSP mode")
+    name,delay=DSP_MODE_INFO[mode]
+    return f"{name} · DSP {delay} мс"
+
 def effective_preset(preset,profile="fast"):
     """Map only ordinary fast presets; explicit custom engines stay intact."""
     p=validate_preset(preset)
