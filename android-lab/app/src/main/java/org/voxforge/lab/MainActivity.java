@@ -25,7 +25,9 @@ public final class MainActivity extends Activity {
     private static native int readOboe(long h,short[] dst,int offset,int count);
     private static native void closeOboe(long h);
     private volatile boolean running;
-    private volatile float pitch=0, gain=0.25f, formants=0, noiseMix=1;
+    private volatile float gain=0.25f;
+    private volatile VoiceCatalog.Settings settings=new VoiceCatalog.Settings(0,0,1,0);
+    private int liveMode=-1;
     private volatile AudioTrack activeOutput;
     private final RouteGuard routeGuard=new RouteGuard();
     private final Object outputGate=new Object();
@@ -37,7 +39,7 @@ public final class MainActivity extends Activity {
     private int mixIndex=-1,mixPercent=35;
     private VoicePicker picker;
     private MediaPlayer preview;
-    private int voiceIndex=0, effect=0;
+    private int voiceIndex=0;
     private TextView status, meter;
     private int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
     private TextView text(String s,int size,int color){
@@ -97,19 +99,19 @@ public final class MainActivity extends Activity {
         TextView pitchLabel=text("Высота: 0 полутонов",16,Color.WHITE);advanced.addView(pitchLabel);
         SeekBar p=new SeekBar(this);p.setMax(24);p.setProgress(12);advanced.addView(p);
         p.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onProgressChanged(SeekBar s,int n,boolean user){pitch=n-12;pitchLabel.setText("Высота: "+(n-12)+" полутонов");}
+            public void onProgressChanged(SeekBar s,int n,boolean user){if(user)settings=settings.withPitch(n-12);pitchLabel.setText("Высота: "+(n-12)+" полутонов");}
             public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
         });
         TextView timbre=text("Тембр: 0 полутонов",16,Color.WHITE);advanced.addView(timbre);
         SeekBar f=new SeekBar(this);f.setMax(12);f.setProgress(6);advanced.addView(f);
         f.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onProgressChanged(SeekBar s,int n,boolean user){formants=n-6;timbre.setText("Тембр: "+(n-6)+" полутонов");}
+            public void onProgressChanged(SeekBar s,int n,boolean user){if(user)settings=settings.withFormant(n-6);timbre.setText("Тембр: "+(n-6)+" полутонов");}
             public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
         });
         TextView strength=text("Очистка: 100%",16,Color.WHITE);advanced.addView(strength);
         SeekBar mix=new SeekBar(this);mix.setMax(100);mix.setProgress(100);advanced.addView(mix);
         mix.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onProgressChanged(SeekBar s,int n,boolean user){noiseMix=n/100f;strength.setText("Очистка: "+n+"%");}
+            public void onProgressChanged(SeekBar s,int n,boolean user){if(user)settings=settings.withMix(n/100f);strength.setText("Очистка: "+n+"%");}
             public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
         });
         TextView volume=text("Громкость: 25%",16,Color.WHITE);advanced.addView(volume);
@@ -128,12 +130,14 @@ public final class MainActivity extends Activity {
         p.setContentDescription("Высота голоса");f.setContentDescription("Форманты");
         mix.setContentDescription("Интенсивность шумоподавления");g.setContentDescription("Громкость мониторинга");
         Button reset=new Button(this);reset.setText("Сброс настроек звука");advanced.addView(reset);
-        reset.setOnClickListener(v->{p.setProgress(12);f.setProgress(6);mix.setProgress(100);g.setProgress(25);});
-        advanced.addView(text("48 кГц • кадры 10 мс • локально, без записи и Интернета. Не системный микрофон. Быстрые режимы экспериментальные. Смена движка требует остановки.",14,0xffb7c8d8));
+        reset.setOnClickListener(v->{VoiceCatalog.Settings old=settings;settings=new VoiceCatalog.Settings(0,0,1,old.effect);p.setProgress(12);f.setProgress(6);mix.setProgress(100);g.setProgress(25);});
+        advanced.addView(text("48 кГц • кадры 10 мс • локально, без записи и Интернета. Не системный микрофон. Быстрые режимы экспериментальные. Голоса одного движка можно менять на ходу. Смена движка требует остановки.",14,0xffb7c8d8));
         picker=new VoicePicker(this,index->{
-            if(worker!=null)return;
-            stopDemo();voiceIndex=index;VoiceCatalog.Voice v=VoiceCatalog.ALL[index];effect=v.effect;
-            mode.setSelection(v.mode);p.setProgress(v.pitch+12);f.setProgress(v.formant+6);mix.setProgress(v.mix);
+            if(!VoiceCatalog.canSwitch(liveMode,index))return;
+            stopDemo();voiceIndex=index;VoiceCatalog.Voice v=VoiceCatalog.ALL[index];
+            settings=VoiceCatalog.settings(v);
+            if(worker==null)mode.setSelection(v.mode);
+            p.setProgress(v.pitch+12);f.setProgress(v.formant+6);mix.setProgress(v.mix);
             selectedVoice.setText("Выбран: "+v.name);updateFavorite();
             getPreferences(MODE_PRIVATE).edit().putInt("voice",index).apply();
         });catalog.addView(picker);picker.select(getPreferences(MODE_PRIVATE).getInt("voice",0));
@@ -212,7 +216,7 @@ public final class MainActivity extends Activity {
         if(mixIndex>=0&&selected!=4){status.setText("Микшер требует основной голос Classic DSP");return;}
         mixButton.setEnabled(false);
         boolean useOboe=oboeInput.isChecked();oboeInput.setEnabled(false);
-        stopDemo();picker.setEnabled(false);demo.setEnabled(false);favorite.setEnabled(false);routeGuard.reset();running=true;studio.setEnabled(false);start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);
+        stopDemo();liveMode=selected;picker.setLiveMode(selected);demo.setEnabled(false);favorite.setEnabled(false);routeGuard.reset();running=true;studio.setEnabled(false);start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);
         status.setText("Запуск…");
         worker=new Thread(()->loop(selected,d,useOboe),"VoxLabAudio");worker.start();
     }
@@ -276,7 +280,8 @@ public final class MainActivity extends Activity {
                 lastInput=System.nanoTime();
                 pos+=n;if(pos<FRAME)continue;pos=0;
                 long a=System.nanoTime();
-                if(!processStyled(h,in,wet,pitch,formants,noiseMix,effect))throw new IllegalStateException("Ошибка DSP");
+                final VoiceCatalog.Settings cfg=settings;
+                if(!processStyled(h,in,wet,cfg.pitch,cfg.formant,cfg.mix,cfg.effect))throw new IllegalStateException("Ошибка DSP");
                 if(extra!=null){if(!processStyled(second,in,other,extra.pitch,extra.formant,0,extra.effect))throw new IllegalStateException("Ошибка второго DSP");VoiceCatalog.blend(wet,other,mixPercent);}
                 long dt=System.nanoTime()-a;sum+=dt;if(dt>10_000_000L)over++;
                 boolean route=routeGuard.observe(safeRoute(out,target));
@@ -321,7 +326,7 @@ public final class MainActivity extends Activity {
             if(capture!=0)closeOboe(capture);
             if(second!=0)destroy(second);
             if(h!=0)destroy(h);
-            String msg=end;runOnUiThread(()->{worker=null;mixButton.setEnabled(true);picker.setEnabled(true);demo.setEnabled(true);favorite.setEnabled(true);studio.setEnabled(true);mode.setEnabled(true);oboeInput.setEnabled(true);start.setEnabled(true);stop.setEnabled(false);status.setText(msg);});
+            String msg=end;runOnUiThread(()->{worker=null;liveMode=-1;mixButton.setEnabled(true);picker.setLiveMode(-1);demo.setEnabled(true);favorite.setEnabled(true);studio.setEnabled(true);mode.setEnabled(true);oboeInput.setEnabled(true);start.setEnabled(true);stop.setEnabled(false);status.setText(msg);});
         }
     }
 }

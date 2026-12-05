@@ -12,6 +12,13 @@ public final class VoiceSearchTest {
             req(!match(i,"zxq-not-a-real-voice"),"unrelated query");
             req(v.mode>=0&&v.mode<=9&&Math.abs(v.pitch)<=12&&Math.abs(v.formant)<=6&&v.mix>=0&&v.mix<=100&&v.effect>=0&&v.effect<=9,"invalid DSP preset");
         }
+        req(VoiceCatalog.canSwitch(4,2)&&VoiceCatalog.canSwitch(4,44),"live compatible switch");
+        req(!VoiceCatalog.canSwitch(4,0)&&!VoiceCatalog.canSwitch(4,1)&&!VoiceCatalog.canSwitch(4,-1),"live mode guard");
+        req(VoiceCatalog.canSwitch(-1,0),"idle original");
+        VoiceCatalog.Settings old=VoiceCatalog.settings(VoiceCatalog.ALL[2]);
+        VoiceCatalog.Settings next=VoiceCatalog.settings(VoiceCatalog.ALL[9]);
+        req(old.pitch==-5&&old.effect==0&&next.pitch==-2&&next.effect==1,"preset snapshot");
+        req(old.withPitch(6).pitch==6&&old.pitch==-5&&old.withMix(.3f).effect==old.effect,"immutable updates");
         short[] a={32767,-32768,1000,-1000},b={-32768,32767,3000,-3000};
         VoiceCatalog.blend(a,b,25);req(a[0]==16383&&a[1]==-16384&&a[2]==1500&&a[3]==-1500,"PCM blend");
         VoiceCatalog.blend(a,b,100);req(java.util.Arrays.equals(a,b),"100% second");

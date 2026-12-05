@@ -13,7 +13,8 @@ final class VoicePicker extends LinearLayout {
     private final LinearLayout[] rows=new LinearLayout[(buttons.length+1)/2];
     private final Change change;
     private final SharedPreferences prefs;
-    private int selected=0;
+    private int selected=0,liveMode=-1;
+    void setLiveMode(int mode){liveMode=mode;paint();}
     private boolean onlyFavorites=false;
     private int category=0;
     void category(int n){category=n;filter(query,onlyFavorites);}
@@ -41,7 +42,7 @@ final class VoicePicker extends LinearLayout {
     }
     boolean favorite(int i){return prefs.getBoolean(VoiceCatalog.ALL[VoiceCatalog.valid(i)].id,false);}
     void toggleFavorite(int i){i=VoiceCatalog.valid(i);prefs.edit().putBoolean(VoiceCatalog.ALL[i].id,!favorite(i)).apply();paint();filter(query,onlyFavorites);}
-    void select(int n){selected=VoiceCatalog.valid(n);paint();change.selected(selected);}
+    void select(int n){n=VoiceCatalog.valid(n);if(!VoiceCatalog.canSwitch(liveMode,n))return;selected=n;paint();change.selected(selected);}
     void filter(String s,boolean favorites){
         query=s==null?"":s;onlyFavorites=favorites;int found=0;
         String[] terms=VoiceCatalog.queryTerms(query);
@@ -57,11 +58,12 @@ final class VoicePicker extends LinearLayout {
     void paint(){for(int i=0;i<buttons.length;i++){
         Button b=buttons[i];boolean chosen=i==selected;
         VoiceCatalog.Voice v=VoiceCatalog.ALL[i];
+        boolean enabled=isEnabled()&&VoiceCatalog.canSwitch(liveMode,i);b.setEnabled(enabled);
         b.setText((favorite(i)?"★ ":"")+v.name+"\n"+v.description);
         GradientDrawable bg=new GradientDrawable();bg.setCornerRadius(dp(14));bg.setColor(chosen?0xff20504f:0xff202d3b);
         bg.setStroke(dp(chosen?2:1),chosen?0xff69e4d7:0xff344657);
-        b.setBackground(bg);b.setTextColor(chosen?0xffa6fff5:Color.WHITE);b.setTypeface(null,chosen?Typeface.BOLD:Typeface.NORMAL);
-        b.setContentDescription(v.name+(chosen?", выбран":"")+(favorite(i)?", в избранном":""));
+        b.setBackground(bg);b.setTextColor(!enabled?0xff81919e:chosen?0xffa6fff5:Color.WHITE);b.setTypeface(null,chosen?Typeface.BOLD:Typeface.NORMAL);
+        b.setContentDescription(v.name+(chosen?", выбран":"")+(favorite(i)?", в избранном":"")+(!enabled?", остановите LIVE для смены движка":""));
     }}
-    @Override public void setEnabled(boolean enabled){super.setEnabled(enabled);for(Button b:buttons)if(b!=null)b.setEnabled(enabled);}
+    @Override public void setEnabled(boolean enabled){super.setEnabled(enabled);for(int i=0;i<buttons.length;i++)if(buttons[i]!=null)buttons[i].setEnabled(enabled&&VoiceCatalog.canSwitch(liveMode,i));}
 }

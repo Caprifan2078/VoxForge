@@ -6,6 +6,20 @@ final class VoiceCatalog {
             this.id=id;this.name=name;this.description=description;this.mode=mode;this.pitch=pitch;this.formant=formant;this.mix=mix;this.effect=effect;
         }
     }
+    // One immutable snapshot is published per UI operation, read once per audio block.
+    static final class Settings {
+        final float pitch,formant,mix;final int effect;
+        Settings(float pitch,float formant,float mix,int effect){
+            this.pitch=pitch;this.formant=formant;this.mix=mix;this.effect=effect;
+        }
+        Settings withPitch(float n){return new Settings(n,formant,mix,effect);}
+        Settings withFormant(float n){return new Settings(pitch,n,mix,effect);}
+        Settings withMix(float n){return new Settings(pitch,formant,n,effect);}
+    }
+    static Settings settings(Voice v){return new Settings(v.pitch,v.formant,v.mix/100f,v.effect);}
+    static boolean canSwitch(int activeMode,int index){
+        return index>=0&&index<ALL.length&&(activeMode<0||ALL[index].mode==activeMode);
+    }
     static final Voice[] ALL={
         new Voice("original","Оригинал","Без изменения",0,0,0,0,0),
         new Voice("clear","Чистый голос","Убирает фоновый шум",1,0,0,100,0),

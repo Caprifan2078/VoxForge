@@ -76,6 +76,32 @@ class DesktopDSP(unittest.TestCase):
             self.assertGreater(energy,0,name)
             outputs.append(b"".join(record))
         self.assertEqual(len(set(outputs[2:])),len(presets)-2)
+    def test_two_voice_mixer_stress(self):
+        from features import blend_pcm16
+        import time
+        times=[]
+        for channels in (1,2):
+            out=bytearray(FRAME*channels*2);other=bytearray(len(out))
+            with Engine(LIB,4) as a, Engine(LIB,4) as b:
+                self.assertEqual(a.delay_ms,b.delay_ms)
+                energy=0
+                for k in range(1500):
+                    src=array.array("h",[int(8000*math.sin(2*math.pi*155*(k*FRAME+i)/48000)) for i in range(FRAME)]).tobytes()
+                    t=time.perf_counter()
+                    a.process(src,out,channels,-5,-3,0,0,.5)
+                    b.process(src,other,channels,4,2,0,1,.5)
+                    original=array.array("h",out);secondary=array.array("h",other)
+                    ratio=(k//15)%101
+                    blend_pcm16(out,other,ratio)
+                    times.append((time.perf_counter()-t)*1000)
+                    mixed=array.array("h",out)
+                    self.assertLessEqual(max(abs(v) for v in mixed),16384)
+                    if channels==2:self.assertEqual(mixed[::2],mixed[1::2])
+                    for j in (0,len(mixed)-1):self.assertEqual(mixed[j],round((original[j]*(100-ratio)+secondary[j]*ratio)/100))
+                    energy+=sum(v*v for v in mixed)
+                self.assertGreater(energy,0)
+        times.sort()
+        print("Two-engine mixer: 3000 blocks, p95 %.3f ms, max %.3f ms (CI compute only)"%(times[int(len(times)*.95)],times[-1]))
     def test_close(self):
         engine=Engine(LIB,0);engine.close();engine.close()
         with self.assertRaises(RuntimeError):engine.process(bytes(960),bytearray(960),1)

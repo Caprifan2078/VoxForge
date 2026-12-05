@@ -33,3 +33,5 @@ The Classic/Characters/My library filter preserves F1–F12. The two-layer mixer
 
 ## Fictional character styles
 19 additional local DSP presets: 17 fictional-character inspirations and two generic political-satire speaking styles. Names indicate inspiration only, not authentic or licensed actor models. Grouped by film, cartoons, anime, games and parody; no real-person voice model is bundled. Native QA checks every desktop preset for bounded nonzero distinct output, and Android packages a rendered example for each voice.
+
+Android LIVE now permits switching presets that share the active native DSP mode, while incompatible cards remain disabled. The UI publishes immutable parameter snapshots so the audio thread reads one coherent preset per frame; changing native engine mode still requires stop. Windows native QA now exercises two simultaneous engines and the actual PCM mixer for 3,000 blocks (30 seconds of signal, mono/stereo), reports compute timing, checks endpoints, gain bounds and stereo consistency. No hardware round-trip or subjective similarity claim.
