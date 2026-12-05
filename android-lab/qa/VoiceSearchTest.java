@@ -16,6 +16,11 @@ public final class VoiceSearchTest {
         VoiceCatalog.blend(a,b,25);req(a[0]==16383&&a[1]==-16384&&a[2]==1500&&a[3]==-1500,"PCM blend");
         VoiceCatalog.blend(a,b,100);req(java.util.Arrays.equals(a,b),"100% second");
         req(VoiceCatalog.classic(16)&&!VoiceCatalog.classic(20),"categories");
+        req(VoiceCatalog.ALL.length==43,"expanded pack");
+        req(match(24,"darth vader")&&VoiceCatalog.inCategory(24,3),"movie pack");
+        req(match(33,"naruto")&&VoiceCatalog.inCategory(33,5),"anime pack");
+        req(match(36,"kratos")&&VoiceCatalog.inCategory(36,6),"game pack");
+        req(VoiceCatalog.inCategory(41,7)&&!VoiceCatalog.inCategory(41,3),"parody category");
         req(match(2,"deep НИЗКИЙ"),"mixed-language search");
         req(match(15,"ТЕПЛЫЙ"),"Russian yo normalization");
         req(match(11,"8-бит")&&match(11,"8bit retro"),"numeric and hyphen");

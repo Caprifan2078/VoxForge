@@ -143,7 +143,7 @@ jobs:
           python3 android-lab/qa/check_elf_alignment.py "$apk"
           unzip -l "$apk" | grep "assets/models/silero_vad.onnx"
           for abi in arm64-v8a armeabi-v7a x86_64; do unzip -p "$apk" "lib/$abi/libonnxruntime.so" > /dev/null; unzip -p "$apk" "lib/$abi/libonnxruntime4j_jni.so" > /dev/null; done
-          python3 -c "import zipfile; z=zipfile.ZipFile('android-lab/app/build/outputs/apk/debug/app-debug.apk'); a=[i for i in z.infolist() if i.filename.startswith('assets/voices/') and i.filename.endswith('.wav')]; assert len(a)==24 and all(i.compress_type==0 for i in a), a; print('24 uncompressed demo WAVs verified')"
+          python3 -c "import zipfile; z=zipfile.ZipFile('android-lab/app/build/outputs/apk/debug/app-debug.apk'); a=[i for i in z.infolist() if i.filename.startswith('assets/voices/') and i.filename.endswith('.wav')]; assert len(a)==43 and all(i.compress_type==0 for i in a), a; print('43 uncompressed demo WAVs verified')"
           for abi in arm64-v8a armeabi-v7a x86_64; do unzip -p "$apk" "lib/$abi/libvoxlab.so" > /dev/null; done
           sha256sum "$apk" | tee android-lab/app/build/outputs/apk/debug/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4

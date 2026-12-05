@@ -80,7 +80,7 @@ public final class MainActivity extends Activity {
         ScrollView scroll=new ScrollView(this);shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout library=new LinearLayout(this);library.setOrientation(LinearLayout.VERTICAL);scroll.addView(library);
         library.addView(text("БИБЛИОТЕКА • "+VoiceCatalog.ALL.length,15,0xffb7c8d8));
-        Spinner category=new Spinner(this);category.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Все голоса","Classic","Characters"}));library.addView(category);
+        Spinner category=new Spinner(this);category.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Все голоса","Classic","Characters","Кино","Мультфильмы","Аниме","Игры","Пародии"}));library.addView(category);
         category.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> parent,View view,int n,long id){if(picker!=null)picker.category(n);}public void onNothingSelected(AdapterView<?> parent){}});
         mixButton=new Button(this);mixButton.setText("Микшер · выкл.");UiStyle.action(mixButton,false,false);library.addView(mixButton);mixButton.setOnClickListener(v->chooseMix());
         library.addView(text("Стили и эффекты. LIVE требует наушники.",13,0xffb7c8d8));

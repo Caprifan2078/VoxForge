@@ -30,3 +30,6 @@ Built-in pitch/character effects use Signalsmith PitchFast (mode 4) without RNNo
 
 ## Voice studio: preview and mixer
 The Classic/Characters/My library filter preserves F1–F12. The two-layer mixer runs two independent PitchFast engines with equal declared DSP latency, then combines PCM with bounded convex weights. It is not a chain of effects, and adds CPU load. Desktop Hear Myself uses explicitly chosen recognized headphones on the selected API; the Discord route is restored when stopped, with safety confirmation reset. Android LIVE is headphone monitoring, not a system-wide microphone. Character presets are generic stylizations, not celebrity voice clones. No hardware or listening verification yet.
+
+## Fictional character styles
+19 additional local DSP presets: 17 fictional-character inspirations and two generic political-satire speaking styles. Names indicate inspiration only, not authentic or licensed actor models. Grouped by film, cartoons, anime, games and parody; no real-person voice model is bundled. Native QA checks every desktop preset for bounded nonzero distinct output, and Android packages a rendered example for each voice.

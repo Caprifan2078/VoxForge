@@ -25,6 +25,25 @@ PRESETS=(
     ("Детский",4,7,4,0,0),("Телефон",4,1,0,0,2),
     ("Аниме · юный герой",4,6,2,0,0),("Фэнтези · орк",4,-7,-5,0,5),
     ("Космоопера · лорд",4,-6,-2,0,1),("Сатирический оратор",4,-1,-2,0,7),
+    ("Дарт Вейдер · стиль",4,-7,-3,0,1),
+    ("Йода · стиль",4,3,-5,0,7),
+    ("Бэтмен · стиль",4,-5,-4,0,7),
+    ("Голлум · стиль",4,4,-5,0,5),
+    ("Оптимус Прайм · стиль",4,-4,-3,0,1),
+    ("Шрек · стиль",4,-3,-4,0,0),
+    ("Губка Боб · стиль",4,10,4,0,0),
+    ("Миньон · стиль",4,11,5,0,0),
+    ("Микки Маус · стиль",4,8,5,0,0),
+    ("Наруто · стиль",4,5,1,0,7),
+    ("Гоку · стиль",4,2,1,0,7),
+    ("Годзё · стиль",4,1,-1,0,7),
+    ("Кратос · стиль",4,-8,-5,0,7),
+    ("Геральт · стиль",4,-4,-4,0,7),
+    ("Палач Рока · стиль",4,-6,-4,0,2),
+    ("GLaDOS · стиль",4,4,2,0,1),
+    ("Санс · стиль",4,-6,2,0,3),
+    ("Трибун · стиль",4,-2,0,0,2),
+    ("Дебатёр · стиль",4,1,-2,0,7),
 )
 
 def sibling_executable(executable, target):
@@ -146,7 +165,7 @@ class App:
         body.columnconfigure(0,weight=0,minsize=230);body.columnconfigure(1,weight=1);body.rowconfigure(0,weight=1)
         left=ttk.Frame(body,style="Panel.TFrame",padding=14);left.grid(row=0,column=0,sticky="nsew",padx=(0,12))
         ttk.Label(left,text="Голоса",style="Title.TLabel").pack(anchor="w")
-        self.category=ttk.Combobox(left,state="readonly",values=("Все","Classic","Characters","Мои"),width=20)
+        self.category=ttk.Combobox(left,state="readonly",values=("Все","Classic","Characters","Кино","Мультфильмы","Аниме","Игры","Пародии","Мои"),width=20)
         self.category.set("Все");self.category.pack(fill="x",pady=(2,5));self.category.bind("<<ComboboxSelected>>",lambda _:self.change_category())
         list_row=ttk.Frame(left,style="Panel.TFrame");list_row.pack(fill="both",expand=True)
         self.preset=tk.Listbox(list_row,background="#202e43",foreground="#e5edf8",selectbackground="#147c70",
@@ -249,10 +268,11 @@ class App:
     def update_catalog(self,index):
         basic={0,1,2,3,4,5,6,8,20,21,22,23}
         category=self.category.get()
+        groups={"Кино":range(28,33),"Мультфильмы":range(33,37),"Аниме":range(37,40),"Игры":range(40,45),"Пародии":range(45,47)}
         self.visible_indices=[i for i in range(len(self.presets)) if category=="Все" or
             (category=="Classic" and i in basic) or
             (category=="Characters" and i<len(PRESETS) and i not in basic) or
-            (category=="Мои" and i>=len(PRESETS))]
+            (category=="Мои" and i>=len(PRESETS)) or i in groups.get(category,())]
         self.preset.delete(0,"end")
         for i in self.visible_indices:
             self.preset.insert("end",("F"+str(i-1)+"  " if 2<=i<=13 else "  ")+self.presets[i][0])

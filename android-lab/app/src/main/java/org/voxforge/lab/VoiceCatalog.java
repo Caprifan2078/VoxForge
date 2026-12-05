@@ -30,10 +30,43 @@ final class VoiceCatalog {
         new Voice("anime","Аниме · юный герой","Стилизованный голос",4,6,2,0,0),
         new Voice("orc","Фэнтези · орк","Грубый низкий голос",4,-7,-5,0,5),
         new Voice("lord","Космоопера · лорд","Мрачный металлический голос",4,-6,-2,0,1),
-        new Voice("orator","Сатирический оратор","Условная пародийная манера",4,-1,-2,0,7)
+        new Voice("orator","Сатирический оратор","Условная пародийная манера",4,-1,-2,0,7),
+        new Voice("vader","Дарт Вейдер · стиль","Кино · низкий механический тембр • не копия",4,-7,-3,0,1),
+        new Voice("yoda","Йода · стиль","Кино · высокий шероховатый тембр • не копия",4,3,-5,0,7),
+        new Voice("batman","Бэтмен · стиль","Кино · тёмный бас • не копия",4,-5,-4,0,7),
+        new Voice("gollum","Голлум · стиль","Кино · резкий носовой оттенок • не копия",4,4,-5,0,5),
+        new Voice("optimus","Оптимус Прайм · стиль","Кино · низкий металлический голос • не копия",4,-4,-3,0,1),
+        new Voice("shrek","Шрек · стиль","Мультфильм · широкий низкий тембр • не копия",4,-3,-4,0,0),
+        new Voice("spongebob","Губка Боб · стиль","Мультфильм · высокий звонкий голос • не копия",4,10,4,0,0),
+        new Voice("minion","Миньон · стиль","Мультфильм · сверхвысокий тон • не копия",4,11,5,0,0),
+        new Voice("mickey","Микки Маус · стиль","Мультфильм · тонкий высокий голос • не копия",4,8,5,0,0),
+        new Voice("naruto","Наруто · стиль","Аниме · энергичный юный тембр • не копия",4,5,1,0,7),
+        new Voice("goku","Гоку · стиль","Аниме · яркий герой • не копия",4,2,1,0,7),
+        new Voice("gojo","Годзё · стиль","Аниме · мягкий средний тембр • не копия",4,1,-1,0,7),
+        new Voice("kratos","Кратос · стиль","Игры · суровый низкий голос • не копия",4,-8,-5,0,7),
+        new Voice("geralt","Геральт · стиль","Игры · низкий сухой тембр • не копия",4,-4,-4,0,7),
+        new Voice("doom","Палач Рока · стиль","Игры · тяжёлый шлемовый тембр • не копия",4,-6,-4,0,2),
+        new Voice("glados","GLaDOS · стиль","Игры · электронный высокий голос • не копия",4,4,2,0,1),
+        new Voice("sans","Санс · стиль","Игры · низкий мультяшный тембр • не копия",4,-6,2,0,3),
+        new Voice("speech","Трибун · стиль","Пародия · выступление с трибуны • не копия",4,-2,0,0,2),
+        new Voice("debate","Дебатёр · стиль","Пародия · плотный речевой тембр • не копия",4,1,-2,0,7)
     };
     static boolean classic(int i){
         switch(valid(i)){case 0:case 1:case 2:case 6:case 7:case 9:case 10:case 11:case 16:case 17:case 18:case 19:return true;default:return false;}
+    }
+    static boolean inCategory(int i,int category){
+        if(i<0||i>=ALL.length)return false;
+        switch(category){
+            case 0:return true;
+            case 1:return classic(i);
+            case 2:return !classic(i);
+            case 3:return i>=24&&i<29;
+            case 4:return i>=29&&i<33;
+            case 5:return i>=33&&i<36;
+            case 6:return i>=36&&i<41;
+            case 7:return i>=41&&i<43;
+            default:return false;
+        }
     }
     static void blend(short[] a,short[] b,int percent){
         if(a.length!=b.length||percent<0||percent>100)throw new IllegalArgumentException("Invalid blend");
@@ -66,6 +99,25 @@ final class VoiceCatalog {
             case "orc":return "orc fantasy game орк фэнтези игра";
             case "lord":return "space villain sci fi космос злодей";
             case "orator":return "orator parody satire оратор пародия сатира";
+            case "vader":return "darth vader star wars звёздные войны";
+            case "yoda":return "yoda star wars звёздные войны";
+            case "batman":return "batman dc";
+            case "gollum":return "gollum lotr властелин колец";
+            case "optimus":return "optimus prime transformers трансформеры";
+            case "shrek":return "shrek dreamworks";
+            case "spongebob":return "spongebob sponge bob";
+            case "minion":return "minion despicable me гадкий я";
+            case "mickey":return "mickey mouse disney";
+            case "naruto":return "naruto anime";
+            case "goku":return "goku dragon ball";
+            case "gojo":return "gojo jujutsu kaisen магическая битва";
+            case "kratos":return "kratos god of war";
+            case "geralt":return "geralt witcher ведьмак";
+            case "doom":return "doom slayer doomguy";
+            case "glados":return "glados portal";
+            case "sans":return "sans undertale";
+            case "speech":return "оратор политическая сатира speech parody";
+            case "debate":return "дебаты политическая сатира debate parody";
             default:return "";
         }
     }
