@@ -291,6 +291,7 @@ class App:
         self.tune_label.set(f"Высота {self.tune_pitch.get():+.1f} · Тембр {self.tune_formant.get():+.1f}")
         if self.live is not None and self.active_voice is not None:
             self.live.settings=self.voice_settings(self.active_voice)
+        elif self.preset.curselection():self.show_voice()
     def reset_tuning(self):
         if self.tune_index is None:return
         self.sync_tuning(self.tune_index,force=True);self.apply_tuning()
@@ -729,6 +730,12 @@ def main():
             if app.blend is not None:raise AssertionError("Incompatible mix retained")
             if "F0 · DSP 50 мс" not in app.voice_name.get():raise AssertionError("Actual explicit voice mode not displayed")
             app.search.set("");app.quick_voice(4);app.profile_choice.current(0);app.change_profile()
+            app.quick_voice(1)
+            if "По тесту речи: F0" not in app.voice_name.get():raise AssertionError("Bass hint missing")
+            app.tune_pitch.set(-4);app.apply_tuning()
+            if "По тесту речи:" in app.voice_name.get():raise AssertionError("Stale hint on manual tuning")
+            app.reset_tuning()
+            if "По тесту речи: F0" not in app.voice_name.get():raise AssertionError("Hint not restored")
             app.preview_route=("",25);app.gain.set(100);app.set_gain()
             if app.gain.get()!=25 or app.settings()[-1]!=.25:raise AssertionError("Preview gain cap")
             app.preview_route=None
