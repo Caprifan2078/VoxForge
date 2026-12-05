@@ -91,7 +91,7 @@ public final class MainActivity extends Activity {
         header.addView(text("CLASSIC · OFFLINE  /  Голосовая студия",13,0xffb7c8d8));
         LinearLayout liveCard=new LinearLayout(this);liveCard.setOrientation(LinearLayout.VERTICAL);liveCard.setBackground(UiStyle.bg(liveCard,0xff172431,0xff304252));liveCard.setPadding(dp(9),dp(6),dp(9),dp(6));
         LinearLayout.LayoutParams liveCardLp=new LinearLayout.LayoutParams(-1,-2);liveCardLp.setMargins(0,dp(6),0,dp(6));root.addView(liveCard,liveCardLp);
-        status=text("Готов к запуску",14,0xffedf5fb);status.setId(R.id.live_status);status.setMaxLines(3);status.setTextIsSelectable(true);header.addView(status);
+        status=text("Готов к запуску",14,0xffedf5fb);status.setId(R.id.live_status);status.setMaxLines(3);header.addView(status);
         LinearLayout transport=new LinearLayout(this);transport.setOrientation(LinearLayout.HORIZONTAL);
         start=new Button(this);start.setId(R.id.live_start);start.setText("● LIVE");UiStyle.action(start,true,false);
         stop=new Button(this);stop.setText("■ Стоп");stop.setId(R.id.live_stop);UiStyle.action(stop,false,true);stop.setEnabled(false);
@@ -113,11 +113,12 @@ public final class MainActivity extends Activity {
         monitorLabel=text("Мониторинг · 25%",12,0xffb7c8d8);monitorRow.addView(monitorLabel,new LinearLayout.LayoutParams(0,-2,1));
         muteButton=new Button(this);muteButton.setId(R.id.live_mute);muteButton.setText("Без звука");UiStyle.action(muteButton,false,false);muteButton.setEnabled(false);monitorRow.addView(muteButton,new LinearLayout.LayoutParams(-2,dp(44)));
         muteButton.setOnClickListener(v->toggleMute());
-        monitorLevel=new SeekBar(this);monitorLevel.setId(R.id.live_volume);monitorLevel.setMax(100);monitorLevel.setProgress(25);monitorLevel.setContentDescription("Громкость мониторинга");UiStyle.slider(monitorLevel);liveCard.addView(monitorLevel,new LinearLayout.LayoutParams(-1,dp(38)));
+        monitorLevel=new SeekBar(this);monitorLevel.setId(R.id.live_volume);monitorLevel.setMax(100);monitorLevel.setProgress(25);monitorLevel.setEnabled(false);monitorLevel.setContentDescription("Громкость мониторинга");UiStyle.slider(monitorLevel);liveCard.addView(monitorLevel,new LinearLayout.LayoutParams(-1,dp(38)));
         monitorLevel.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar s,int n,boolean user){if(user)gain=n/100f;updateMonitorLabel();}
             public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}
         });
+        updateMonitorLabel();
         TextView selectedVoice=text("Выбран: Оригинал",18,0xffedf5fb);selectedVoice.setTypeface(null,android.graphics.Typeface.BOLD);selectedVoice.setMaxLines(2);root.addView(selectedVoice);
         TextView selectedEngine=text(VoiceCatalog.engineLabel(0),13,0xffb7c8d8);root.addView(selectedEngine);
         Runnable refreshEngine=()->{int n=mode==null?0:mode.getSelectedItemPosition();String hint=VoiceCatalog.testedEngineHint(VoiceCatalog.ALL[voiceIndex],settings,n);selectedEngine.setText(VoiceCatalog.engineLabel(n)+(hint.isEmpty()?"":"\n"+hint));};

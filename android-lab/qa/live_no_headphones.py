@@ -15,15 +15,25 @@ def click(n):
     adb("shell","input","tap",str((a+c)//2),str((b+d)//2))
 def byid(name,ns):
     return next(n for n in ns if n.get("resource-id")=="org.voxforge.lab:id/"+name)
+def failure(message):
+    adb("pull","/sdcard/live-qa.xml","emulator-qa/live-start-failure.xml")
+    Path("emulator-qa/live-start-failure.png").write_bytes(subprocess.check_output(["adb","exec-out","screencap","-p"],timeout=30))
+    raise AssertionError(message)
 click(byid("live_start",nodes()))
-choice=next(n for n in nodes() if "Без звука · LIVE" in n.get("text",""))
+choice=next((n for n in nodes() if "Без звука · LIVE" in n.get("text","")),None)
+if choice is None:failure("Silent route unavailable")
 click(choice)
-for _ in range(10):
-    ns=nodes();status=byid("live_status",ns).get("text","")
+status="Waiting for main activity"
+for _ in range(12):
+    ns=nodes()
+    current=next((n for n in ns if n.get("resource-id")=="org.voxforge.lab:id/live_status"),None)
+    if current is None:
+        time.sleep(.5);continue
+    status=current.get("text","")
     if status=="LIVE · без звука":break
     if status.startswith("Ошибка:"):raise AssertionError(status)
     time.sleep(.5)
-else:raise AssertionError("Silent LIVE did not start: "+status)
+else:failure("Silent LIVE did not start: "+status)
 assert byid("live_stop",ns).get("enabled")=="true"
 assert any("Микрофон ·" in n.get("text","") for n in ns)
 assert any("После DSP ·" in n.get("text","") and "без звука" in n.get("text","") for n in ns)

@@ -61,6 +61,7 @@ jobs:
           ffmpeg -hide_banner -loglevel error -y -i /tmp/speech-f.wav -ar 48000 -ac 1 -c:a pcm_s16le /tmp/voxlab-f48.wav
           python android-lab/qa/speech_pitch_eval.py build-lab/voxlab_render speech-eval/pitch /tmp/voxlab-48.wav /tmp/voxlab-f48.wav
           python android-lab/qa/window_eval.py build-lab/voxlab_render build-lab/voxlab_render_window2880 build-lab/voxlab_render_window3840 /tmp/voxlab-48.wav /tmp/voxlab-f48.wav speech-eval/window
+          python android-lab/qa/voice_distinctness.py build-lab/voxlab_render /tmp/voxlab-48.wav /tmp/voxlab-f48.wav speech-eval/distinctness
       - name: Actual Silero ONNX inference on JVM
         run: |
           ort=android-lab/vendor/onnxruntime-1.27.0.jar
