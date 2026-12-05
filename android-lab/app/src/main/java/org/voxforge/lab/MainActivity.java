@@ -54,13 +54,13 @@ public final class MainActivity extends Activity {
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
         shell.addView(root);
         shell.setFocusableInTouchMode(true);shell.requestFocus();
-        root.addView(text("VoxForge",27,0xff69e4d7));
+        TextView title=text("VoxForge",27,0xff69e4d7);title.setId(R.id.main_title);root.addView(title);
         root.addView(text("CLASSIC · OFFLINE  /  Голосовая студия",13,0xffb7c8d8));
         status=text("Готов к запуску",14,Color.WHITE);root.addView(status);
         LinearLayout transport=new LinearLayout(this);transport.setOrientation(LinearLayout.HORIZONTAL);
-        start=new Button(this);start.setText("Слышать себя");UiStyle.action(start,true,false);
+        start=new Button(this);start.setId(R.id.live_start);start.setText("Слышать себя");UiStyle.action(start,true,false);
         stop=new Button(this);stop.setText("■ Стоп");UiStyle.action(stop,false,true);stop.setEnabled(false);
-        studio=new Button(this);studio.setText("Студия");UiStyle.action(studio,false,false);
+        studio=new Button(this);studio.setId(R.id.main_studio);studio.setText("Студия");UiStyle.action(studio,false,false);
         for(Button b:new Button[]{start,stop,studio}){
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(46),1);lp.setMargins(dp(2),dp(3),dp(2),dp(3));transport.addView(b,lp);
         }

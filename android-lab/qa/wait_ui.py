@@ -12,7 +12,10 @@ for attempt in range(5):
     adb("shell","uiautomator","dump",path)
     xml=ET.fromstring(adb("shell","cat",path))
     nodes=list(xml.iter("node"))
-    if any(n.get("text")==title and n.get("package")=="org.voxforge.lab" for n in nodes):
+    def matches(n):
+        if n.get("package")!="org.voxforge.lab":return False
+        return n.get("resource-id")=="org.voxforge.lab:id/"+title[3:] if title.startswith("id:") else n.get("text")==title
+    if any(matches(n) for n in nodes):
         print("Verified application screen", title)
         break
     if any(n.get("text")=="Pixel Launcher isn't responding" for n in nodes):
