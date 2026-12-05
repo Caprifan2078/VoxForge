@@ -55,9 +55,14 @@ class PreviewTests(unittest.TestCase):
         self._write_pcm16(valid, channels=2)
         self.assertEqual(play_preview(valid, "win32", native), "winsound")
         native.PlaySound.assert_called_once_with(str(valid.resolve()), 7)
+        long_source=Path(self.temp.name)/"long-source.wav"
+        self._write_pcm16(long_source,frames=RATE*21)
+        native.reset_mock()
+        self.assertEqual(play_preview(long_source,"win32",native),"winsound")
+        native.PlaySound.assert_called_once_with(str(long_source.resolve()),7)
         for label,frames,channels,truncate in (
             ("short", RATE-1, 1, 0),
-            ("over-limit", RATE*20+1, 1, 0),
+            ("over-limit", RATE*120+1, 1, 0),
             ("stereo-too-short", RATE-1, 2, 0),
             ("truncated", RATE, 1, 4),
         ):
