@@ -273,9 +273,18 @@ def discord_output(rows,input_id,preferred_output=None):
     return pairs[0] if len(pairs)==1 else None
 
 
-def live_voice_choice(current,target):
+def effective_preset(preset,track_f0=False):
+    """Map fast fixed formants to tracked formants without mutating saved presets."""
+    p=validate_preset(preset)
+    mode={4:8,5:9}.get(p[1],p[1]) if track_f0 else p[1]
+    return (p[0],mode,*p[2:])
+
+def effective_blend(blend,track_f0=False):
+    return None if blend is None else (effective_preset(blend[0],track_f0),blend[1])
+
+def live_voice_choice(current,target,track_f0=False):
     """The active native engine mode is fixed. Other parameters may change at block boundaries."""
-    return validate_preset(current)[1]==validate_preset(target)[1]
+    return effective_preset(current,track_f0)[1]==effective_preset(target,track_f0)[1]
 
 def route_key(row):
     # Stable identity, never an old PortAudio index.

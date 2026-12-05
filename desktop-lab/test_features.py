@@ -7,6 +7,18 @@ import wave
 from features import *
 
 class FeatureTests(unittest.TestCase):
+    def test_effective_f0_mode(self):
+        a=("Bass",4,-5,-3,0,0);b=("Robot",4,4,2,0,1)
+        self.assertEqual(effective_preset(a,False),a)
+        self.assertEqual(effective_preset(a,True),("Bass",8,-5,-3,0,0))
+        for mode in range(10):
+            p=("QA",mode,0,0,0,0)
+            self.assertEqual(effective_preset(p,True)[1],{4:8,5:9}.get(mode,mode))
+        self.assertEqual(effective_blend((b,35),True),(("Robot",8,4,2,0,1),35))
+        self.assertIsNone(effective_blend(None,True))
+        self.assertTrue(live_voice_choice(a,("Tracked",8,0,0,0,0),True))
+        self.assertFalse(live_voice_choice(a,("Tracked",8,0,0,0,0)))
+        self.assertFalse(live_voice_choice(a,("Hybrid",5,0,0,0,0),True))
     def test_preset_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"presets.json"
