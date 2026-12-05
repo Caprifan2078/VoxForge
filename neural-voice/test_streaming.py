@@ -609,6 +609,13 @@ class StreamingTests(unittest.TestCase):
             for _ in range(FAST.device_hop//BLOCK-1):
                 self.assertTrue(b.exchange(inp,out,BLOCK));b.input.get_nowait();self.assertFalse(any(out))
             level.set(.5)
+            # The continuous FIR resampler intentionally carries 6.67 ms of
+            # the previous hop into this output hop. Check that transition
+            # separately, then require the following full block to be negative.
+            self.assertTrue(b.exchange(inp,out,BLOCK));b.input.get_nowait()
+            transition=float(np.mean(np.frombuffer(out,dtype="<i2")))
+            self.assertLess(transition,0)
+            self.assertGreater(transition,-5000)
             self.assertTrue(b.exchange(inp,out,BLOCK));b.input.get_nowait()
             self.assertLess(float(np.mean(np.frombuffer(out,dtype="<i2"))),-5000)
             with self.assertRaises(ValueError):level.set(.51)
