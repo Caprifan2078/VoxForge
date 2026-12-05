@@ -1,5 +1,5 @@
 import unittest
-from audio_devices import AudioDevice,list_devices,choices,confirm_device,discord_pairs,cable_endpoint
+from audio_devices import AudioDevice,list_devices,choices,confirm_device,discord_pairs,cable_endpoint,filter_devices
 class DeviceTests(unittest.TestCase):
     def setUp(self):
         self.hosts=[{"name":"WASAPI"},{"name":"MME"}]
@@ -13,6 +13,12 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual([d.index for d in choices(self.devices,"output",self.devices[0])],[1,3])
         self.assertEqual([d.index for d in choices(self.devices,"output",self.devices[3])],[1])
         self.assertNotEqual(self.devices[1].label,self.devices[2].label)
+    def test_filter_stable_identity(self):
+        self.assertEqual(filter_devices(self.devices,"cable wasapi"),[self.devices[1]])
+        self.assertEqual(filter_devices(self.devices,"MME CABLE"),[self.devices[2]])
+        self.assertEqual(filter_devices(self.devices,"duplex 2 in"),[self.devices[3]])
+        self.assertEqual(filter_devices(self.devices,"   "),self.devices)
+        self.assertEqual(filter_devices(self.devices,"absent"),[])
     def test_snapshot(self):
         self.assertEqual(confirm_device(self.devices[1],self.devices),1)
         for current in (self.devices[:1],list(reversed(self.devices)),list_devices([self.raw[0],{**self.raw[1],"name":"Other"},*self.raw[2:]],self.hosts)):

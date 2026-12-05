@@ -47,25 +47,76 @@ def confirm_device(snapshot,current):
         raise RuntimeError("Аудиоустройство изменилось. Выберите его заново.")
     return snapshot.index
 
+def filter_devices(entries,query):
+    """Stable snapshot IDs; filtering only changes visibility."""
+    terms=query.casefold().split()
+    return [d for d in entries if all(t in (d.label+f" {d.inputs} in {d.outputs} out").casefold() for t in terms)]
+
 def choose_device(parent,title,entries):
-    """Modal list; explicit selection required. Cancel or close returns None."""
+    """Searchable dark modal. No automatic selection, capture or output."""
     import tkinter as tk
-    from tkinter import ttk,simpledialog
+    from tkinter import ttk
+    entries=tuple(entries)
     if not entries:raise RuntimeError("Нет совместимых аудиоустройств")
-    class Picker(simpledialog.Dialog):
-        def body(self,master):
-            ttk.Label(master,text="Выберите устройство из списка").pack(anchor="w",pady=4)
-            row=ttk.Frame(master);row.pack(fill="both",expand=True)
-            self.listbox=tk.Listbox(row,height=min(12,len(entries)),width=62,exportselection=False,background="#202b3b",foreground="#e5edf8",selectbackground="#16734e",selectforeground="#ffffff")
-            bar=ttk.Scrollbar(row,orient="vertical",command=self.listbox.yview)
-            self.listbox.configure(yscrollcommand=bar.set)
-            bar.pack(side="right",fill="y");self.listbox.pack(side="left",fill="both",expand=True)
-            for device in entries:self.listbox.insert("end",device.label)
-            self.listbox.bind("<Double-Button-1>",lambda e:self.ok())
-            self.listbox.bind("<Return>",lambda e:self.ok())
-            return self.listbox
-        def validate(self):
-            return bool(self.listbox.curselection())
-        def apply(self):
-            self.result=entries[self.listbox.curselection()[0]]
-    return Picker(parent,title=title).result
+    lookup={str(d.index):d for d in entries}
+    if len(lookup)!=len(entries):raise ValueError("Duplicate device index")
+    previous=parent.grab_current();result=None
+    dialog=tk.Toplevel(parent,background="#141e2b")
+    dialog.title(title);dialog.transient(parent);dialog.geometry("620x440");dialog.minsize(360,300)
+    style=ttk.Style(dialog)
+    style.configure("NeuralDevice.Treeview",background="#202b3b",fieldbackground="#202b3b",foreground="#edf5fb",rowheight=34,borderwidth=0,font=("Segoe UI",10))
+    style.map("NeuralDevice.Treeview",background=[("selected","#147c70")],foreground=[("selected","#ffffff")])
+    style.configure("NeuralDevice.Treeview.Heading",background="#26354a",foreground="#edf5fb",padding=(6,8),font=("Segoe UI",10,"bold"))
+    panel=ttk.Frame(dialog,padding=16);panel.pack(fill="both",expand=True)
+    ttk.Label(panel,text=title,font=("Segoe UI",18,"bold"),wraplength=550).pack(anchor="w")
+    ttk.Label(panel,text="Поиск по названию устройства или аудио API",foreground="#b7c8d8").pack(anchor="w",pady=(4,6))
+    query=tk.StringVar(master=dialog);entry=ttk.Entry(panel,textvariable=query);entry.pack(fill="x",pady=(0,8))
+    area=ttk.Frame(panel);area.pack(fill="both",expand=True)
+    rows=ttk.Treeview(area,style="NeuralDevice.Treeview",columns=("name","api","id"),show="headings",selectmode="browse",height=6)
+    for col,label,width,stretch in (("name","Устройство",320,True),("api","Аудио API",120,False),("id","ID",52,False)):
+        rows.heading(col,text=label);rows.column(col,width=width,minwidth=width//2,stretch=stretch)
+    vertical=ttk.Scrollbar(area,command=rows.yview);horizontal=ttk.Scrollbar(area,orient="horizontal",command=rows.xview)
+    rows.configure(yscrollcommand=vertical.set,xscrollcommand=horizontal.set)
+    area.columnconfigure(0,weight=1);area.rowconfigure(0,weight=1)
+    rows.grid(row=0,column=0,sticky="nsew");vertical.grid(row=0,column=1,sticky="ns");horizontal.grid(row=1,column=0,sticky="ew")
+    detail=tk.StringVar(master=dialog,value="Выберите устройство.")
+    ttk.Label(panel,textvariable=detail,foreground="#b7c8d8",wraplength=550).pack(anchor="w",fill="x",pady=8)
+    def close():
+        try:dialog.grab_release()
+        except tk.TclError:pass
+        dialog.destroy()
+        if previous is not None:
+            try:previous.grab_set()
+            except tk.TclError:pass
+    def accept(_=None):
+        nonlocal result
+        selection=rows.selection()
+        if selection:
+            result=lookup[selection[0]];close()
+    actions=ttk.Frame(panel);actions.pack(fill="x")
+    ttk.Button(actions,text="Отмена",command=close).pack(side="right")
+    ok=ttk.Button(actions,text="Выбрать",style="Live.TButton",command=accept,state="disabled");ok.pack(side="right",padx=8)
+    def selected(_=None):
+        selection=rows.selection()
+        d=lookup[selection[0]] if selection else None
+        detail.set(f"{d.name}\n{d.host_name} · #{d.index} · Входы: {d.inputs} · Выходы: {d.outputs}" if d else "Выберите устройство.")
+        ok.configure(state="normal" if d else "disabled")
+    def refresh(*_):
+        selection=rows.selection()
+        children=rows.get_children()
+        if children:rows.delete(*children)
+        visible=filter_devices(entries,query.get())
+        for d in visible:rows.insert("","end",iid=str(d.index),values=(d.name,d.host_name,d.index))
+        if selection and rows.exists(selection[0]):rows.selection_set(selection[0])
+        selected()
+        if not visible:detail.set("Нет подходящих устройств.")
+    query.trace_add("write",refresh);refresh()
+    rows.bind("<<TreeviewSelect>>",selected);rows.bind("<Double-Button-1>",accept);rows.bind("<Return>",accept)
+    def focus_list(_):
+        children=rows.get_children()
+        if children:rows.focus_set();rows.focus(children[0]);rows.selection_set(children[0])
+        return "break"
+    entry.bind("<Down>",focus_list);entry.bind("<Return>",accept)
+    dialog.protocol("WM_DELETE_WINDOW",close);dialog.bind("<Escape>",lambda _:close())
+    dialog.update_idletasks();dialog.grab_set();entry.focus_set();parent.wait_window(dialog)
+    return result
