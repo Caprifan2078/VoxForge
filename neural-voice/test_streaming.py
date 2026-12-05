@@ -254,6 +254,38 @@ class StreamingTests(unittest.TestCase):
                 with self.assertRaises(ValueError):fresh.observe(voiced,silent[:-1])
                 with self.assertRaises(ValueError):fresh.observe(voiced,np.full(c.hop,np.nan))
 
+    def test_watchdog_short_active_speech(self):
+        from streaming import SpeechWatchdog
+        for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            for offset in (0,220,c.hop//2,c.hop-220):
+                with self.subTest(profile=c,offset=offset):
+                    source=np.zeros(c.window,dtype=np.float32)
+                    source[c.context+offset:c.context+offset+220]=.009
+                    silent=np.zeros(c.hop,dtype=np.float32)
+                    good=silent.copy()
+                    good[offset:offset+220]=.0002
+                    watchdog=SpeechWatchdog(c)
+                    for _ in range(3):watchdog.observe(source,good)
+                    self.assertEqual(watchdog.lost_hops,0)
+                    watchdog.observe(source,silent)
+                    watchdog.observe(source,silent)
+                    with self.assertRaisesRegex(RuntimeError,"теряет активную речь"):
+                        watchdog.observe(source,silent)
+            # Loud discarded context and lookahead do not trigger the watchdog.
+            pause=np.zeros(c.window,dtype=np.float32)
+            pause[:c.context]=.5
+            pause[c.context+c.hop:]=.5
+            watchdog=SpeechWatchdog(c)
+            for _ in range(3):watchdog.observe(pause,np.zeros(c.hop,dtype=np.float32))
+            self.assertEqual(watchdog.lost_hops,0)
+            for bad in (np.nan,np.inf):
+                for source_bad in (False,True):
+                    source=np.full(c.window,.15,dtype=np.float32)
+                    output=np.zeros(c.hop,dtype=np.float32)
+                    if source_bad:source[c.context]=bad
+                    else:output[0]=bad
+                    with self.assertRaises(ValueError):watchdog.observe(source,output)
+
     def test_live_watchdog_uses_actual_stitched_output(self):
         from streaming import SpeechWatchdog
         c=FAST
@@ -270,12 +302,103 @@ class StreamingTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"теряет активную речь"):
             check.observe(source,stitch.push(source))
 
+    def test_activity_straddling_frame_boundary(self):
+        from streaming import peak_frame_power,SpeechWatchdog
+        frame=RATE//50
+        for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            with self.subTest(profile=c):
+                window=np.zeros(c.window,dtype=np.float32)
+                start=frame-110
+                window[c.context+start:c.context+start+220]=.005
+                active=window[c.context:c.context+c.hop]
+                # Both non-overlapping frames fall below the old threshold.
+                self.assertLess(float(np.max(np.mean(active.reshape(-1,frame)**2,axis=1))),.003**2)
+                self.assertGreaterEqual(peak_frame_power(active),.003**2)
+                calls=[]
+                stitch=Stitcher(lambda w,i:(calls.append(i),w.copy())[1],c)
+                out=stitch.push(window)
+                self.assertEqual(calls,[0])
+                np.testing.assert_array_equal(out,active)
+                good=np.zeros(c.hop,dtype=np.float32)
+                good[start:start+220]=.00017
+                self.assertLess(float(np.max(np.mean(good.reshape(-1,frame)**2,axis=1))),.0001**2)
+                check=SpeechWatchdog(c)
+                check.observe(window,good)
+                self.assertEqual(check.lost_hops,0)
+                for _ in range(2):check.observe(window,np.zeros_like(good))
+                with self.assertRaisesRegex(RuntimeError,"теряет активную речь"):
+                    check.observe(window,np.zeros_like(good))
+        self.assertAlmostEqual(peak_frame_power(np.full(frame,.1,dtype=np.float32)),.01)
+        for bad in (np.zeros(0),np.zeros(frame-1),np.zeros((1,frame)),np.full(frame,np.nan),np.full(frame,np.inf)):
+            with self.assertRaises(ValueError):peak_frame_power(bad)
+
+    def test_short_activity_survives_silence_gate(self):
+        for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            frame=RATE//50
+            for offset in (0,frame//2,c.hop-frame//2,c.hop+c.overlap-frame):
+                with self.subTest(profile=c,offset=offset):
+                    calls=[]
+                    def convert(w,i):
+                        calls.append(i);return w.copy()
+                    window=np.zeros(c.window,dtype=np.float32)
+                    start=c.context+offset
+                    window[start:start+frame//2]=.009
+                    # Reproduce the old whole-window rejection.
+                    self.assertLess(float(np.sqrt(np.mean(window[c.context:]**2))),.003)
+                    stitch=Stitcher(convert,c)
+                    emitted=stitch.push(window)
+                    self.assertEqual(calls,[0])
+                    np.testing.assert_array_equal(emitted,window[c.context:c.context+c.hop])
+                    np.testing.assert_array_equal(stitch.tail,window[c.context+c.hop:])
+            calls=[]
+            def convert(w,i):
+                calls.append(i);return w.copy()
+            quiet=np.full(c.window,.002,dtype=np.float32)
+            quiet[:c.context]=.5
+            stitch=Stitcher(convert,c)
+            self.assertFalse(np.any(stitch.push(quiet)))
+            self.assertEqual(calls,[])
+
     def test_past_context_silence(self):
         def forbidden(x,i):
             self.fail("Silent hop should not call model")
         w=np.zeros(FAST.window,dtype=np.float32);w[:FAST.context]=.5
         stitch=Stitcher(forbidden,FAST)
         self.assertFalse(np.any(stitch.push(w)))
+    def test_live_resampling_preserves_default_filter(self):
+        from scipy.signal import resample_poly
+        from streaming import _LIVE_FILTER
+        rng=np.random.default_rng(20261205)
+        for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            for up,down,n in ((147,320,c.device_window),(320,147,c.hop)):
+                t=np.arange(n,dtype=np.float32)
+                impulse=np.zeros(n,dtype=np.float32)
+                impulse[[0,n//2,n-1]]=1
+                cases=(np.zeros(n,np.float32),np.full(n,.4,np.float32),impulse,
+                       np.sin(t*.1).astype(np.float32),rng.normal(0,.1,n).astype(np.float32),
+                       rng.integers(-32768,32768,n,dtype=np.int16).astype(np.float32)/32768)
+                for x in cases:
+                    expected=resample_poly(x,up,down)
+                    actual=resample_poly(x,up,down,window=_LIVE_FILTER)
+                    self.assertEqual(actual.dtype,np.float32)
+                    np.testing.assert_array_equal(actual,expected)
+                    if up==320:
+                        for channels in (1,2):
+                            b=AudioBuffers(channels,c,OutputLevel())
+                            for gain in (.25,1.):
+                                b.publish(x,gain)
+                                pcm=np.rint(np.clip(expected*gain,-.98,.98)*32767).astype("<i2")
+                                if channels==2:pcm=np.repeat(pcm,2)
+                                self.assertEqual(b.output.get_nowait(),pcm.tobytes())
+            assembler=CaptureAssembler(c)
+            raw=rng.integers(-32768,32768,c.device_window-c.device_context,dtype=np.int16).astype("<i2")
+            actual=None
+            for offset in range(0,len(raw),BLOCK):
+                actual=assembler.push(raw[offset:offset+BLOCK].tobytes())
+            expected=resample_poly(np.pad(raw.astype(np.float32)/32768,(c.device_context,0)),147,320)
+            np.testing.assert_array_equal(actual,expected)
+        self.assertFalse(_LIVE_FILTER.flags.writeable)
+
     def test_assembler_alignment(self):
         for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
             a=CaptureAssembler(c)

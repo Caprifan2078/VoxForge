@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import queue
 import time
 import numpy as np
-from scipy.signal import resample_poly
+from scipy.signal import firwin, resample_poly
 
 RATE=22050
 DEVICE_RATE=48000
@@ -16,6 +16,15 @@ DEVICE_OVERLAP=DEVICE_RATE//5
 DEVICE_WINDOW=DEVICE_HOP+DEVICE_OVERLAP
 BLOCK=960
 BLOCKS_PER_HOP=DEVICE_HOP//BLOCK
+
+# Both 48 kHz <-> 22.05 kHz directions use the same reduced max factor.
+# Match scipy.signal.resample_poly's default float32 Kaiser FIR exactly.
+def _live_filter():
+    taps=firwin(6401,1./320,window=('kaiser',5.)).astype(np.float32)
+    taps.setflags(write=False)
+    return taps
+
+_LIVE_FILTER=_live_filter()
 
 @dataclass(frozen=True)
 class StreamConfig:
@@ -53,8 +62,34 @@ SHORT=StreamConfig(300,60,240)
 CONTEXT_RAPID=StreamConfig(400,80,920)
 
 
+def peak_frame_power(samples):
+    """Peak 20 ms mean-square energy, including half-frame shifted windows.
+
+    Overlap avoids suppressing brief activity merely because it straddles a
+    frame boundary. No padding or audio from discarded context is introduced.
+    All streaming profiles contain a whole number of 20 ms frames.
+    """
+    frame=RATE//50
+    if samples.ndim!=1 or not len(samples) or len(samples)%frame:
+        raise ValueError("Invalid activity frame length")
+    frames=samples.reshape(-1,frame)
+    peak=float(np.max(np.einsum("ij,ij->i",frames,frames,dtype=np.float64)/frame))
+    if len(samples)>frame:
+        shift=frame//2
+        shifted=samples[shift:shift+len(samples)-frame].reshape(-1,frame)
+        other=float(np.max(np.einsum("ij,ij->i",shifted,shifted,dtype=np.float64)/frame))
+        if not math.isfinite(other):raise ValueError("Invalid activity audio")
+        peak=max(peak,other)
+    if not math.isfinite(peak):raise ValueError("Invalid activity audio")
+    return peak
+
+def has_active_frame(samples):
+    """Energy gate only, not a speech classifier."""
+    return peak_frame_power(samples)>=.003**2
+
+
 class Stitcher:
-    """One second hop, 200 ms overlap. Fixed crossfade, not phase-aligned SOLA."""
+    """Fixed crossfade, not phase-aligned SOLA."""
     def __init__(self,convert,config=STABLE):
         self.convert=convert;self.config=config
         self.tail=None
@@ -67,7 +102,7 @@ class Stitcher:
         if window.shape!=(c.window,) or not np.isfinite(window).all():
             raise ValueError("Invalid neural window")
         # Old voiced context alone must not trigger synthesis of a silent hop.
-        if float(np.sqrt(np.mean(window[c.context:]*window[c.context:])))<.003:
+        if not has_active_frame(window[c.context:]):
             z=np.zeros(c.window,dtype=np.float32)
         else:
             z=np.asarray(self.convert(window,self.count),dtype=np.float32)
@@ -102,11 +137,14 @@ class SpeechWatchdog:
         if source.shape!=(c.window,) or output.shape!=(c.hop,):
             raise ValueError("Invalid speech watchdog framing")
         active=source[c.context:c.context+c.hop]
-        input_rms=float(np.sqrt(np.mean(active.astype(np.float64)**2)))
-        output_rms=float(np.sqrt(np.mean(output.astype(np.float64)**2)))
-        if not math.isfinite(input_rms) or not math.isfinite(output_rms):
-            raise ValueError("Invalid speech watchdog audio")
-        if input_rms>=.003 and output_rms<.0001:
+        # Match the short-activity gate: a whole-hop average can hide a
+        # lost syllable, and can also misclassify valid short output as silence.
+        try:
+            input_power=peak_frame_power(active)
+            output_power=peak_frame_power(output)
+        except ValueError as exc:
+            raise ValueError("Invalid speech watchdog audio") from exc
+        if input_power>=.003**2 and output_power<.0001**2:
             self.lost_hops+=1
             if self.lost_hops>=3:
                 raise RuntimeError("Нейросеть теряет активную речь. LIVE остановлен; исходный голос не передаётся.")
@@ -127,7 +165,7 @@ class CaptureAssembler:
         if len(self.pending)!=c.device_window*2:raise ValueError("Capture framing drift")
         window=np.frombuffer(self.pending[:c.device_window*2],dtype="<i2").astype(np.float32)/32768
         del self.pending[:c.device_hop*2]
-        x=resample_poly(window,147,320).astype(np.float32)
+        x=resample_poly(window,147,320,window=_LIVE_FILTER).astype(np.float32)
         if x.shape!=(c.window,):raise ValueError("Capture resampling length")
         return x
 
@@ -216,7 +254,7 @@ class AudioBuffers:
         if not math.isfinite(gain) or not 0<=gain<=(1. if self.output_level is not None else .5):raise ValueError("Unsafe output gain")
         mono=np.asarray(mono,dtype=np.float32)
         if mono.shape!=(self.config.hop,) or not np.isfinite(mono).all():raise ValueError("Invalid output hop")
-        x=resample_poly(mono,320,147)
+        x=resample_poly(mono,320,147,window=_LIVE_FILTER)
         if x.shape!=(self.config.device_hop,):raise ValueError("Output resampling length")
         pcm=np.rint(np.clip(x*gain,-.98,.98)*32767).astype("<i2")
         if self.channels==2:pcm=np.repeat(pcm,2)
