@@ -10,7 +10,7 @@ import os
 import sys
 import subprocess
 import tempfile
-from clone_audition import audition,audition_mix
+from clone_audition import audition,audition_mix,dispose_audition
 from long_render import run_extended
 from voice_converter import run, VoiceConverter, read_wav
 from install_models import install
@@ -509,39 +509,46 @@ def main(qa=None):
         threading.Thread(target=work,daemon=False).start()
     def show_audition(temp,rows,args):
         mix_comparison=args.get("comparison")=="mix"
-        dialog=tk.Toplevel(root);dialog.title("VoxForge • Сравнение смеси" if mix_comparison else "VoxForge • Сравнение тембра");dialog.transient(root);dialog.grab_set()
-        dialog.geometry("520x390");dialog.minsize(420,330)
-        panel=ttk.Frame(dialog,padding=16);panel.pack(fill="both",expand=True)
-        ttk.Label(panel,text="Выберите голос на слух",font=("Segoe UI",16,"bold")).pack(anchor="w")
-        description=(f"Один результат модели, три смеси с исходной речью. Тембр: {rows[0]['strength']}%. Только для WAV." if mix_comparison else f"Одна фраза, три силы преобразования. Смесь: {rows[0]['wet_mix']*100:.0f}% нейросеть.")
-        if args.get("comparison")=="clarity":description+=" Подготовка речи включена, исходник не подмешивается."
-        ttk.Label(panel,text=description+" Сходство не оценивается автоматически.",wraplength=440).pack(anchor="w",pady=6)
-        controls=ttk.Frame(panel);controls.pack(fill="x")
-        ttk.Button(controls,text="▶ Исходник",command=lambda:play_file(args["source"])).pack(side="left")
-        ttk.Button(controls,text="▶ Эталон",command=lambda:play_file(args["reference"])).pack(side="left",padx=4)
-        def dismiss():
-            stop_audio();dialog.destroy()
-            try:temp.cleanup()
-            except OSError as e:status.set("Не удалось удалить временные записи: "+str(e))
-        def apply(row):
-            if mix_comparison:
-                value=round(row["wet_mix"]*100);set_wet(value);message=f"Смесь WAV: {value}% нейросеть. LIVE не изменён."
-            else:
-                value=row["strength"]
-                if args.get("comparison")=="clarity":conditioned_preset(value)
-                else:set_strength(value)
-                message=f"Выбран тембр {value}%. Микрофон выключен."
-            dismiss();status.set(message)
-        for row in rows:
-            bar=ttk.Frame(panel);bar.pack(fill="x",pady=5)
-            percent=round(row["wet_mix"]*100) if mix_comparison else row["strength"]
-            ttk.Label(bar,text=f"{percent}% · {row['seconds']:.1f} с").pack(side="left")
-            ttk.Button(bar,text="Применить",command=lambda r=row:apply(r)).pack(side="right")
-            ttk.Button(bar,text="▶ Слушать",command=lambda p=row["path"]:play_file(p)).pack(side="right",padx=4)
-        bottom=ttk.Frame(panel);bottom.pack(fill="x",pady=6)
-        ttk.Button(bottom,text="Стоп звука",command=stop_audio).pack(side="left")
-        ttk.Button(bottom,text="Закрыть сравнение",command=dismiss).pack(side="right")
-        dialog.protocol("WM_DELETE_WINDOW",dismiss);dialog.bind("<Escape>",lambda _:dismiss())
+        dialog=tk.Toplevel(root)
+        try:
+            dialog.title("VoxForge • Сравнение смеси" if mix_comparison else "VoxForge • Сравнение тембра");dialog.transient(root);dialog.grab_set()
+            dialog.geometry("520x390");dialog.minsize(420,330)
+            panel=ttk.Frame(dialog,padding=16);panel.pack(fill="both",expand=True)
+            ttk.Label(panel,text="Выберите голос на слух",font=("Segoe UI",16,"bold")).pack(anchor="w")
+            description=(f"Один результат модели, три смеси с исходной речью. Тембр: {rows[0]['strength']}%. Только для WAV." if mix_comparison else f"Одна фраза, три силы преобразования. Смесь: {rows[0]['wet_mix']*100:.0f}% нейросеть.")
+            if args.get("comparison")=="clarity":description+=" Подготовка речи включена, исходник не подмешивается."
+            ttk.Label(panel,text=description+" Сходство не оценивается автоматически.",wraplength=440).pack(anchor="w",pady=6)
+            controls=ttk.Frame(panel);controls.pack(fill="x")
+            ttk.Button(controls,text="▶ Исходник",command=lambda:play_file(args["source"])).pack(side="left")
+            ttk.Button(controls,text="▶ Эталон",command=lambda:play_file(args["reference"])).pack(side="left",padx=4)
+            def dismiss():
+                try:dispose_audition(temp,stop_audio,dialog.destroy)
+                except Exception as e:
+                    status.set("Ошибка закрытия сравнения: "+str(e));return False
+                return True
+            def apply(row):
+                if mix_comparison:
+                    value=round(row["wet_mix"]*100);set_wet(value);message=f"Смесь WAV: {value}% нейросеть. LIVE не изменён."
+                else:
+                    value=row["strength"]
+                    if args.get("comparison")=="clarity":conditioned_preset(value)
+                    else:set_strength(value)
+                    message=f"Выбран тембр {value}%. Микрофон выключен."
+                if dismiss():status.set(message)
+            for row in rows:
+                bar=ttk.Frame(panel);bar.pack(fill="x",pady=5)
+                percent=round(row["wet_mix"]*100) if mix_comparison else row["strength"]
+                ttk.Label(bar,text=f"{percent}% · {row['seconds']:.1f} с").pack(side="left")
+                ttk.Button(bar,text="Применить",command=lambda r=row:apply(r)).pack(side="right")
+                ttk.Button(bar,text="▶ Слушать",command=lambda p=row["path"]:play_file(p)).pack(side="right",padx=4)
+            bottom=ttk.Frame(panel);bottom.pack(fill="x",pady=6)
+            ttk.Button(bottom,text="Стоп звука",command=stop_audio).pack(side="left")
+            ttk.Button(bottom,text="Закрыть сравнение",command=dismiss).pack(side="right")
+            dialog.protocol("WM_DELETE_WINDOW",dismiss);dialog.bind("<Escape>",lambda _:dismiss())
+        except Exception:
+            dialog.destroy()
+            raise
+
     route=None;discord_input=None
     route_status=tk.StringVar(value="Выход: не настроен")
     def select_live_route(discord=False):
@@ -857,7 +864,18 @@ def main(qa=None):
             if ok and data is None:status.set("Модели проверены. Выберите исходник и образец.")
             elif ok and len(data)==4 and data[0]=="audition":
                 _,temp,rows,args=data
-                status.set("Три варианта готовы для прослушивания.");show_audition(temp,rows,args)
+                if cancelled.is_set():
+                    try:temp.cleanup()
+                    except OSError as e:status.set("Не удалось удалить временные записи: "+str(e))
+                    else:status.set("Сравнение отменено")
+                else:
+                    try:
+                        show_audition(temp,rows,args)
+                        status.set("Три варианта готовы для прослушивания.")
+                    except Exception as e:
+                        try:temp.cleanup()
+                        except OSError as cleanup:status.set(f"Ошибка сравнения: {e}; очистка: {cleanup}")
+                        else:status.set("Ошибка сравнения: "+str(e))
             elif ok and len(data)==2 and data[0]=="calibration":
                 _,m=data
                 cpu_choice.set(str(m["threads"]))
