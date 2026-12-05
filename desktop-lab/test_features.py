@@ -11,7 +11,7 @@ class FeatureTests(unittest.TestCase):
         a=("Bass",4,-5,-3,0,0);b=("Robot",4,4,2,0,1)
         self.assertEqual(effective_preset(a,"fast"),a)
         self.assertEqual(effective_preset(a,"tracked"),("Bass",8,-5,-3,0,0))
-        for mode in range(10):
+        for mode in range(12):
             p=("QA",mode,0,0,0,0)
             self.assertEqual(effective_preset(p,"tracked")[1],{4:8,5:9}.get(mode,mode))
         self.assertEqual(effective_blend((b,35),"tracked"),(("Robot",8,4,2,0,1),35))
@@ -19,10 +19,13 @@ class FeatureTests(unittest.TestCase):
         self.assertTrue(live_voice_choice(a,("Tracked",8,0,0,0,0),"tracked"))
         self.assertFalse(live_voice_choice(a,("Tracked",8,0,0,0,0)))
         self.assertFalse(live_voice_choice(a,("Hybrid",5,0,0,0,0),"tracked"))
-        for mode in range(10):
+        for mode in range(12):
             p=("QA",mode,0,0,0,0)
             self.assertEqual(effective_preset(p,"studio")[1],{4:2,5:3}.get(mode,mode))
         self.assertEqual(effective_blend((b,35),"studio")[0][1],2)
+        for mode in range(12):
+            self.assertEqual(effective_preset(("QA",mode,0,0,0,0),"balanced")[1],{4:10,5:11}.get(mode,mode))
+        self.assertEqual(mixer_candidates([a,b],a,"balanced"),[a,b])
         self.assertTrue(live_voice_choice(a,("Studio",2,0,0,0,0),"studio"))
         with self.assertRaises(ValueError):effective_preset(a,"invalid")
         gentle=("Gentle",8,-3.75,-2.25,0,0)
@@ -37,7 +40,7 @@ class FeatureTests(unittest.TestCase):
             save_presets(p,values)
             self.assertEqual(load_presets(p),values)
             old=p.read_bytes()
-            for bad in [("bad",10,0,0,0,0),("bad",5,float("nan"),0,0,0),("bad",5,0,7,0,0),("bad",5,0,0,2,0),("bad",4,0,0,0,12)]:
+            for bad in [("bad",12,0,0,0,0),("bad",5,float("nan"),0,0,0),("bad",5,0,7,0,0),("bad",5,0,0,2,0),("bad",4,0,0,0,12)]:
                 with self.assertRaises(ValueError):save_presets(p,[bad])
             with self.assertRaises(ValueError):save_presets(p,[values[0],values[0]])
             self.assertEqual(p.read_bytes(),old)

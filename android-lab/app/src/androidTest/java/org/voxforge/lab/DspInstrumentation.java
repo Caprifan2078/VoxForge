@@ -19,11 +19,11 @@ public final class DspInstrumentation extends Instrumentation {
             long h=MainActivity.create(0);req(h!=0,"dry JNI create");
             try{req(MainActivity.delay(h)==0,"dry delay");req(MainActivity.process(h,in,out,0,0,0),"dry JNI process");req(Arrays.equals(in,out),"dry PCM exact");}
             finally{MainActivity.destroy(h);}
-            for(int mode=1;mode<=9;mode++){
+            for(int mode=1;mode<=11;mode++){
                 h=MainActivity.create(mode);req(h!=0,"mode create "+mode);
                 double energy=0, re=0,im=0, baseRe=0,baseIm=0;
                 try{
-                    int delay=MainActivity.delay(h);req(delay>=0&&delay<=48000,"delay");
+                    int delay=MainActivity.delay(h);req(delay>=0&&delay<=48000,"delay");if(mode==10||mode==11)req(delay==(mode==10?4320:4800),"balanced latency");
                     for(int b=0;b<300;b++){
                         for(int i=0;i<480;i++)in[i]=(short)Math.round(7000*Math.sin(2*Math.PI*220*(b*480+i)/48000.));
                         req(MainActivity.process(h,in,out,7,0,1),"JNI process mode "+mode);
@@ -34,7 +34,7 @@ public final class DspInstrumentation extends Instrumentation {
                         }
                     }
                     req(energy>1,"silent mode "+mode);
-                    if(mode==2||mode==4||mode==6||mode==8)req(re*re+im*im>10*(baseRe*baseRe+baseIm*baseIm),"target pitch");
+                    if(mode==2||mode==4||mode==6||mode==8||mode==10)req(re*re+im*im>10*(baseRe*baseRe+baseIm*baseIm),"target pitch");
                 }finally{MainActivity.destroy(h);}
             }
             for(VoiceCatalog.Voice v:VoiceCatalog.ALL){
@@ -100,7 +100,7 @@ public final class DspInstrumentation extends Instrumentation {
             }
             NeuralSpeech.render(model,raw,wav,nSpeech,()->false);
             req(wav.length()==44L+nSpeech*2,"neural render duration");
-            result.putString("stream","\nVOXLAB_ANDROID_JNI_PASS: 2700 frames; ten modes; all previews decoded; aligned WAV export\n"+result.getString("neural")+"\n");
+            result.putString("stream","\nVOXLAB_ANDROID_JNI_PASS: 3300 frames; twelve modes; all previews decoded; aligned WAV export\n"+result.getString("neural")+"\n");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable e){
             result.putString("stream","\nVOXLAB_ANDROID_JNI_FAIL: "+e+"\n");

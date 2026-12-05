@@ -250,7 +250,9 @@ int main(){
     require(energy>1&&delta>energy*.001,"formant parameter must affect audio");
     int normalDelay=Processor(Mode::Pitch).delaySamples();
     require(Processor(Mode::PitchFast).delaySamples()<normalDelay,"fast mode must reduce delay");
-    for(auto mode:{Mode::Clean,Mode::Pitch,Mode::Both,Mode::PitchFast,Mode::BothFast,Mode::PitchAdaptive,Mode::BothAdaptive,Mode::PitchTracked,Mode::BothTracked}){
+    require(Processor(Mode::PitchBalanced).delaySamples()==4320,"balanced latency");
+    require(Processor(Mode::BothBalanced).delaySamples()==4800,"balanced hybrid latency");
+    for(auto mode:{Mode::Clean,Mode::Pitch,Mode::Both,Mode::PitchFast,Mode::BothFast,Mode::PitchAdaptive,Mode::BothAdaptive,Mode::PitchTracked,Mode::BothTracked,Mode::PitchBalanced,Mode::BothBalanced}){
         Processor p(mode); require(p.delaySamples()>=0,"invalid latency");
         std::vector<double> samples,ms; samples.reserve(rate);
         uint32_t rng=12345;
@@ -259,7 +261,7 @@ int main(){
             const float shift=b<200?7.f:static_cast<float>((b/40)%25-12);
             for(int i=0;i<frame;i++){
                 rng=rng*1664525u+1013904223u;
-                double n=(mode==Mode::Pitch||mode==Mode::PitchFast||mode==Mode::PitchAdaptive||mode==Mode::PitchTracked)?0:((rng>>16)/65535.0-.5)*1400;
+                double n=(mode==Mode::Pitch||mode==Mode::PitchFast||mode==Mode::PitchAdaptive||mode==Mode::PitchTracked||mode==Mode::PitchBalanced)?0:((rng>>16)/65535.0-.5)*1400;
                 in[i]=static_cast<int16_t>(7000*sin(2*pi*220*(b*frame+i)/rate)+n);
             }
             auto t=std::chrono::steady_clock::now();
@@ -269,7 +271,7 @@ int main(){
             for(auto x:out){require(std::abs(int(x))<=32114,"clipping bound");total+=double(x)*x;if(b>=100&&b<200)samples.push_back(x);}
         }
         require(total>1,"silent processor");
-        if(mode==Mode::Pitch||mode==Mode::PitchFast||mode==Mode::PitchAdaptive||mode==Mode::PitchTracked){
+        if(mode==Mode::Pitch||mode==Mode::PitchFast||mode==Mode::PitchAdaptive||mode==Mode::PitchTracked||mode==Mode::PitchBalanced){
             double target=220*std::pow(2.,7./12.);
             require(power(samples,target)>power(samples,220)*10,"pitch target not dominant");
         }
@@ -277,5 +279,5 @@ int main(){
         std::sort(ms.begin(),ms.end());
         std::cout<<"mode "<<int(mode)<<" algorithm samples "<<p.delaySamples()<<" p95 ms "<<ms[ms.size()*95/100]<<" max ms "<<ms.back()<<"\n";
     }
-    std::cout<<"27000 processed frames; dry, pitch, noise, mixed and invalid-pitch checks passed\n";
+    std::cout<<"33000 processed frames; dry, pitch, noise, mixed and invalid-pitch checks passed\n";
 }

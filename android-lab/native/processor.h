@@ -5,7 +5,7 @@
 namespace voxlab {
 constexpr int frame = 480;
 constexpr int rate = 48000;
-enum class Mode { Dry, Clean, Pitch, Both, PitchFast, BothFast, PitchAdaptive, BothAdaptive, PitchTracked, BothTracked };
+enum class Mode { Dry, Clean, Pitch, Both, PitchFast, BothFast, PitchAdaptive, BothAdaptive, PitchTracked, BothTracked, PitchBalanced, BothBalanced };
 class Processor {
 public:
     explicit Processor(Mode mode);

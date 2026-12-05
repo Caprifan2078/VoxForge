@@ -7,7 +7,7 @@ from native import Engine, FRAME
 LIB=sys.argv.pop(1)
 class DesktopDSP(unittest.TestCase):
     def test_bad_mode(self):
-        with self.assertRaises(ValueError):Engine(LIB,10)
+        with self.assertRaises(ValueError):Engine(LIB,12)
     def test_mono_stereo_and_gain(self):
         source=array.array("h",[16000]*FRAME).tobytes()
         with Engine(LIB,0) as engine:
@@ -21,7 +21,7 @@ class DesktopDSP(unittest.TestCase):
                 self.assertEqual(array.array("h",out)[-1],0)
             with self.assertRaises(ValueError):engine.process(source,bytearray(3),1)
     def test_all_modes(self):
-        for mode in range(10):
+        for mode in range(12):
             with Engine(LIB,mode) as engine:
                 self.assertGreaterEqual(engine.delay_ms,0)
                 energy=0
@@ -218,6 +218,11 @@ class DesktopDSP(unittest.TestCase):
         self.assertEqual(len(tracked),len(data));self.assertTrue(any(tracked))
         studio=render_clip(LIB,data,effective_preset(classic,"studio"),effective_blend((other,35),"studio"),.5)
         self.assertEqual(len(studio),len(data));self.assertTrue(any(studio))
+        balanced=render_clip(LIB,data,effective_preset(classic,"balanced"),effective_blend((other,35),"balanced"),.5)
+        self.assertEqual(len(balanced),len(data));self.assertTrue(any(balanced))
+        self.assertLessEqual(max(abs(v) for v in array.array("h",balanced)),16384)
+        for mode,delay in ((10,90),(11,100)):
+            with Engine(LIB,mode) as engine:self.assertEqual(engine.delay_ms,delay)
         self.assertLessEqual(max(abs(v) for v in array.array("h",studio)),16384)
         self.assertLessEqual(max(abs(v) for v in array.array("h",tracked)),16384)
         with self.assertRaises(ValueError):render_clip(LIB,data,effective_preset(classic,"tracked"),(other,35))

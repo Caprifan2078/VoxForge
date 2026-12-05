@@ -106,7 +106,7 @@ class App:
         ttk.Label(header,text="VoxForge",font=("Segoe UI",24,"bold")).pack(side="left")
         ttk.Button(header,text="AI Studio →",command=self.open_neural).pack(side="right")
         self.wav_test_btn=ttk.Button(header,text="WAV-тест",command=self.wav_test);self.wav_test_btn.pack(side="right",padx=5)
-        self.profile_labels={"Быстрый · 50 мс":"fast","F0 · 50 мс":"tracked","Студия · 140 мс":"studio"}
+        self.profile_labels={"Быстрый · 50 мс":"fast","F0 · 50 мс":"tracked","Студия · 140 мс":"studio","Баланс · 90 мс":"balanced"}
         self.profile_choice=Choice(header,values=list(self.profile_labels),title="Профиль DSP · задержка алгоритма",width=20)
         self.profile_choice.current(0);self.profile_choice.pack(side="right",padx=5)
         self.profile_choice.bind("<<ComboboxSelected>>",lambda _:self.change_profile())
@@ -201,7 +201,8 @@ class App:
         self.dsp_profile=selected;self.show_voice()
         self.status.set({"fast":"Быстрый DSP: 50 мс для Classic без шумоподавления.",
                          "tracked":"F0: экспериментальное отслеживание основной частоты.",
-                         "studio":"Студия: длинное окно анализа, 140 мс; предпочтительно для WAV, качество проверяется."}[selected])
+                         "studio":"Студия: длинное окно анализа, 140 мс; предпочтительно для WAV, качество проверяется.",
+                         "balanced":"Баланс: 90 мс для Classic без очистки; точность низкого тона проверена на синтетической речи."}[selected])
 
     def wav_test(self):
         if self.wav_job is not None:return
@@ -311,7 +312,7 @@ class App:
         p=self.presets[index]
         self.sync_tuning(index)
         self.favorite_btn.configure(text="★" if p[0].casefold() in self.favorites else "☆")
-        self.voice_name.set(("LIVE · " if self.live is not None else "")+p[0]+"\n"+({"tracked":"F0 · эксперимент","studio":"Студия · длинное окно"}[self.dsp_profile] if self.dsp_profile!="fast" and p[1] in (4,5) else ("Собственный DSP-эффект" if index>=len(PRESETS) else "Встроенный голосовой эффект")))
+        self.voice_name.set(("LIVE · " if self.live is not None else "")+p[0]+"\n"+({"tracked":"F0 · эксперимент","studio":"Студия · длинное окно","balanced":"Баланс · 90 мс"}[self.dsp_profile] if self.dsp_profile!="fast" and p[1] in (4,5) else ("Собственный DSP-эффект" if index>=len(PRESETS) else "Встроенный голосовой эффект")))
     def change_voice(self):
         if not self.preset.curselection():return
         index=self.selected_index()
@@ -696,7 +697,7 @@ def main():
             app.search.set("nonexistent");app.start()
             if app.live is not None or "Выберите голос" not in app.status.get():raise AssertionError("Empty catalog start")
             app.search.set("");app.quick_voice(4)
-            for index,profile,expected in ((1,"tracked",8),(2,"studio",2),(0,"fast",4)):
+            for index,profile,expected in ((1,"tracked",8),(2,"studio",2),(3,"balanced",10),(0,"fast",4)):
                 app.profile_choice.current(index);app.change_profile()
                 if app.dsp_profile!=profile or effective_preset(app.presets[app.selected_index()],profile)[1]!=expected:raise AssertionError("DSP profile selection")
             app.live=object();app.profile_choice.current(2);app.change_profile()

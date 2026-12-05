@@ -17,7 +17,7 @@ def validate_preset(p):
     if not isinstance(p,(list,tuple)) or len(p)!=6:raise ValueError("Invalid preset")
     name,mode,pitch,formant,mix,effect=p
     if not isinstance(name,str) or not name.strip() or len(name)>48 or any(ord(c)<32 for c in name):raise ValueError("Invalid name")
-    if type(mode)!=int or not 0<=mode<=9 or type(effect)!=int or not 0<=effect<=11:raise ValueError("Invalid engine/effect")
+    if type(mode)!=int or not 0<=mode<=11 or type(effect)!=int or not 0<=effect<=11:raise ValueError("Invalid engine/effect")
     for x,lo,hi in ((pitch,-12,12),(formant,-6,6),(mix,0,1)):
         if type(x) not in (int,float) or not math.isfinite(x) or not lo<=x<=hi:raise ValueError("Invalid DSP parameter")
     return (name.strip(),mode,float(pitch),float(formant),float(mix),effect)
@@ -273,7 +273,7 @@ def discord_output(rows,input_id,preferred_output=None):
     return pairs[0] if len(pairs)==1 else None
 
 
-DSP_PROFILES={"fast":{}, "tracked":{4:8,5:9}, "studio":{4:2,5:3}}
+DSP_PROFILES={"fast":{}, "tracked":{4:8,5:9}, "studio":{4:2,5:3}, "balanced":{4:10,5:11}}
 def effective_preset(preset,profile="fast"):
     """Map only ordinary fast presets; explicit custom engines stay intact."""
     p=validate_preset(preset)
@@ -285,7 +285,7 @@ def effective_blend(blend,profile="fast"):
 
 def mixer_candidates(presets,primary,profile="fast"):
     mode=effective_preset(primary,profile)[1]
-    if mode not in (2,4,8):return []
+    if mode not in (2,4,8,10):return []
     return [p for p in presets if effective_preset(p,profile)[1]==mode]
 
 def live_voice_choice(current,target,profile="fast"):

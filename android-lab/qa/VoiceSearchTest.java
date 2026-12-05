@@ -10,11 +10,11 @@ public final class VoiceSearchTest {
             if(i>=2)req(v.mode==(v.id.equals("gentlebass")?8:4)&&v.mix==0,"Classic voice must bypass RNNoise: "+v.id);
             req(match(i,v.id)&&match(i,v.name)&&match(i,""),"base search "+v.id);
             req(!match(i,"zxq-not-a-real-voice"),"unrelated query");
-            req(v.mode>=0&&v.mode<=9&&Math.abs(v.pitch)<=12&&Math.abs(v.formant)<=6&&v.mix>=0&&v.mix<=100&&v.effect>=0&&v.effect<=11,"invalid DSP preset");
+            req(v.mode>=0&&v.mode<=11&&Math.abs(v.pitch)<=12&&Math.abs(v.formant)<=6&&v.mix>=0&&v.mix<=100&&v.effect>=0&&v.effect<=11,"invalid DSP preset");
         }
         req(VoiceCatalog.canSwitch(4,2)&&VoiceCatalog.canSwitch(4,44),"live compatible switch");
         req(!VoiceCatalog.canSwitch(4,0)&&!VoiceCatalog.canSwitch(4,1)&&!VoiceCatalog.canSwitch(4,-1),"live mode guard");
-        for(int engine:new int[]{2,4,6,8})for(int i=2;i<45;i++)req(VoiceCatalog.canSwitch(engine,i),"classic live switch");
+        for(int engine:new int[]{2,4,6,8,10})for(int i=2;i<45;i++)req(VoiceCatalog.canSwitch(engine,i),"classic live switch");
         req(VoiceCatalog.canSwitch(8,45)&&!VoiceCatalog.canSwitch(4,45),"explicit F0 mode");
         req(VoiceCatalog.mixerCompatible(8,45)&&!VoiceCatalog.mixerCompatible(4,45)&&!VoiceCatalog.mixerCompatible(0,0),"mixer mode guard");
         VoiceCatalog.Voice gentle=VoiceCatalog.ALL[45];

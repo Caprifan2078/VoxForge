@@ -128,7 +128,7 @@ public final class MainActivity extends Activity {
         Button advancedToggle=new Button(this);advancedToggle.setText("Настроить голос ⌄");UiStyle.action(advancedToggle,false,false);library.addView(advancedToggle);
         LinearLayout advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);advanced.setVisibility(View.GONE);library.addView(advanced);
         advancedToggle.setOnClickListener(v->{boolean open=advanced.getVisibility()!=View.VISIBLE;advanced.setVisibility(open?View.VISIBLE:View.GONE);advancedToggle.setText(open?"Настроить голос ⌃":"Настроить голос ⌄");});
-        mode=new UiStyle.Choice(this,"Движок",new String[]{"Оригинал (контроль)","RNNoise: очистка","Signalsmith: тон","Гибрид: очистка + тон","Signalsmith LIVE: быстрый","Гибрид LIVE: быстрый","Адаптивный тембр","Адаптивный тембр + очистка","Отслеживание F0","Отслеживание F0 + очистка"});
+        mode=new UiStyle.Choice(this,"Движок",new String[]{"Оригинал (контроль)","RNNoise: очистка","Signalsmith: тон","Гибрид: очистка + тон","Signalsmith LIVE: быстрый","Гибрид LIVE: быстрый","Адаптивный тембр","Адаптивный тембр + очистка","Отслеживание F0","Отслеживание F0 + очистка","Баланс · 90 мс","Баланс + очистка · 100 мс"});
         advanced.addView(mode);
         oboeInput=new CheckBox(this);oboeInput.setText("Oboe: экспериментальный захват микрофона");oboeInput.setTextColor(Color.WHITE);
         advanced.addView(oboeInput);
@@ -151,7 +151,7 @@ public final class MainActivity extends Activity {
             public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
         });
         mode.onChange(n->{
-            boolean pitchEnabled=n>=2, noiseEnabled=n==1||n==3||n==5||n==7||n==9;
+            boolean pitchEnabled=n>=2, noiseEnabled=n==1||n==3||n==5||n==7||n==9||n==11;
             p.setEnabled(pitchEnabled);f.setEnabled(pitchEnabled);mix.setEnabled(noiseEnabled);
             if(worker==null&&mixIndex>=0&&!VoiceCatalog.mixerCompatible(n,mixIndex)){
                 mixIndex=-1;mixButton.setText("Микшер · выкл.");status.setText("Второй голос отключён: изменился движок.");

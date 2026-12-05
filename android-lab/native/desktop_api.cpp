@@ -21,7 +21,7 @@ struct State {
 }
 VOX_API int vox_version() noexcept { return 1; }
 VOX_API void* vox_create(int mode) noexcept {
-    try { if(mode<0||mode>9)return nullptr;return new State(mode); }
+    try { if(mode<0||mode>11)return nullptr;return new State(mode); }
     catch(...) {return nullptr;}
 }
 VOX_API void vox_destroy(void* h) noexcept { delete static_cast<State*>(h); }

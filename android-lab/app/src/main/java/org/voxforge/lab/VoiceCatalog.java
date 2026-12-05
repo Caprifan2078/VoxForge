@@ -21,7 +21,7 @@ final class VoiceCatalog {
     static int formantProgress(float value){return Math.round((value+6)*4);}
     static float pitchValue(int progress){return progress/4f-12;}
     static float formantValue(int progress){return progress/4f-6;}
-    static boolean classicEngine(int mode){return mode==2||mode==4||mode==6||mode==8;}
+    static boolean classicEngine(int mode){return mode==2||mode==4||mode==6||mode==8||mode==10;}
     static boolean canSwitch(int activeMode,int index){
         return index>=0&&index<ALL.length&&(activeMode<0||ALL[index].mode==activeMode||(classicEngine(activeMode)&&ALL[index].mode==4));
     }

@@ -79,14 +79,16 @@ struct Processor::Impl {
         if(effect==11){metallic.fill(0);metallicPos=0;}
     }
     explicit Impl(Mode m,long seed) : mode(m),stretch(seed) {
-        if (m < Mode::Dry || m > Mode::BothTracked) throw std::invalid_argument("mode");
+        if (m < Mode::Dry || m > Mode::BothBalanced) throw std::invalid_argument("mode");
         if (usesNoise()) {
             if (rnnoise_get_frame_size() != frame) throw std::runtime_error("RNNoise frame size");
             noise.reset(rnnoise_create(nullptr));
             if (!noise) throw std::runtime_error("RNNoise init");
         }
         if (usesPitch()) {
-            if (mode == Mode::PitchFast || mode == Mode::BothFast || mode == Mode::PitchAdaptive || mode == Mode::BothAdaptive || mode == Mode::PitchTracked || mode == Mode::BothTracked) {
+            if (mode==Mode::PitchBalanced||mode==Mode::BothBalanced) {
+                stretch.configure(1,3840,480,true);
+            } else if (mode == Mode::PitchFast || mode == Mode::BothFast || mode == Mode::PitchAdaptive || mode == Mode::BothAdaptive || mode == Mode::PitchTracked || mode == Mode::BothTracked) {
                 #ifdef VOXLAB_QA_WINDOW
                 stretch.configure(1, VOXLAB_QA_WINDOW, 480, true);
 #else
@@ -99,8 +101,8 @@ struct Processor::Impl {
             stretch.setFormantFactor(1.f, true);
         }
     }
-    bool usesNoise() const { return mode == Mode::Clean || mode == Mode::Both || mode == Mode::BothFast || mode==Mode::BothAdaptive || mode==Mode::BothTracked; }
-    bool usesPitch() const { return mode == Mode::Pitch || mode == Mode::Both || mode == Mode::PitchFast || mode == Mode::BothFast || mode==Mode::PitchAdaptive || mode==Mode::BothAdaptive || mode==Mode::PitchTracked || mode==Mode::BothTracked; }
+    bool usesNoise() const { return mode == Mode::Clean || mode == Mode::Both || mode == Mode::BothFast || mode==Mode::BothAdaptive || mode==Mode::BothTracked || mode==Mode::BothBalanced; }
+    bool usesPitch() const { return mode == Mode::Pitch || mode == Mode::Both || mode == Mode::PitchFast || mode == Mode::BothFast || mode==Mode::PitchAdaptive || mode==Mode::BothAdaptive || mode==Mode::PitchTracked || mode==Mode::BothTracked || mode==Mode::PitchBalanced || mode==Mode::BothBalanced; }
 };
 Processor::Processor(Mode mode) : Processor(mode,static_cast<long>(std::random_device{}())) {}
 Processor::Processor(Mode mode,long seed) : p(std::make_unique<Impl>(mode,seed)) {}
