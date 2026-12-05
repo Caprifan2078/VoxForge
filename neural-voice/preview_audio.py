@@ -5,12 +5,12 @@ from pathlib import Path
 
 def _load_preview(path, read_audio=None):
     """Read and validate the bounded PCM16 WAV before opening any output backend."""
+    import numpy as np
     from voice_converter import RATE
     if read_audio is None:
         from voice_converter import read_wav
         samples = read_wav(path, max_seconds=120)
     else:
-        import numpy as np
         samples = np.asarray(read_audio(path), dtype=np.float32)
     if (samples.ndim != 1 or samples.size < RATE or
             not np.isfinite(samples).all() or
