@@ -72,6 +72,20 @@ class FeatureTests(unittest.TestCase):
         self.assertIsNone(discord_output(rows+[(5,"CABLE Output",0,"WASAPI",2,0)],0))
         for _ in range(1000):
             self.assertEqual(discord_output(rows,0),(1,"CABLE Output"))
+    def test_classic_catalog_avoids_rnnoise(self):
+        import ast
+        tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))
+        catalog=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="PRESETS" for t in n.targets))
+        self.assertEqual(catalog[0][1],0)
+        self.assertEqual(catalog[1][1],1)
+        for p in catalog[2:]:
+            self.assertEqual((p[1],p[4]),(4,0),p[0])
+    def test_multiple_cables_explicit_selection(self):
+        rows=[(0,"XLR Interface",0,"WASAPI",2,0),(1,"CABLE Input",0,"WASAPI",0,2),(2,"CABLE Output",0,"WASAPI",2,0),(3,"CABLE-A Input",0,"WASAPI",0,2),(4,"CABLE-A Output",0,"WASAPI",2,0)]
+        self.assertIsNone(discord_output(rows,0))
+        self.assertEqual(discord_output(rows,0,3),(3,"CABLE-A Output"))
+        self.assertEqual(discord_output(rows,0,1),(1,"CABLE Output"))
+        self.assertIsNone(discord_output(rows,0,4))
     def test_live_voice_choice(self):
         a=("Bass",5,-5,-3,.75,0);b=("Robot",5,-2,-1,.6,1)
         self.assertTrue(live_voice_choice(a,b))

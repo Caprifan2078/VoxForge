@@ -7,6 +7,7 @@ public final class VoiceSearchTest {
         for(int i=0;i<VoiceCatalog.ALL.length;i++){
             VoiceCatalog.Voice v=VoiceCatalog.ALL[i];
             req(ids.add(v.id),"duplicate voice ID");
+            if(i>=2)req(v.mode==4&&v.mix==0,"Classic voice must bypass RNNoise: "+v.id);
             req(match(i,v.id)&&match(i,v.name)&&match(i,""),"base search "+v.id);
             req(!match(i,"zxq-not-a-real-voice"),"unrelated query");
             req(v.mode>=0&&v.mode<=9&&Math.abs(v.pitch)<=12&&Math.abs(v.formant)<=6&&v.mix>=0&&v.mix<=100&&v.effect>=0&&v.effect<=7,"invalid DSP preset");

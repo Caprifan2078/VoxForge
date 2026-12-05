@@ -105,7 +105,7 @@ def device_catalog(devices,hosts,defaults=(-1,-1)):
         if out>0:outputs[("Системный · " if i==defaults[1] else "")+label]=i
     return rows,inputs,outputs
 
-def discord_output(rows,input_id):
+def discord_output(rows,input_id,preferred_output=None):
     """Offer exactly one matched VB-CABLE pair on the selected input API."""
     import re
     def endpoint(name):
@@ -119,6 +119,9 @@ def discord_output(rows,input_id):
         if row[0]==input_id or row[2]!=source[2] or row[5]<=0 or not match or match[1]!="input":continue
         peers=[x for x in rows if x[2]==row[2] and x[4]>0 and x[0]!=row[0] and endpoint(x[1])==(match[0],"output")]
         if len(peers)==1:pairs.append((row[0],peers[0][1]))
+    if preferred_output is not None:
+        preferred=[p for p in pairs if p[0]==preferred_output]
+        if len(preferred)==1:return preferred[0]
     return pairs[0] if len(pairs)==1 else None
 
 

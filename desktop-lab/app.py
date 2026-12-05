@@ -12,15 +12,15 @@ from features import Soundboard, load_clip, load_presets, save_presets, validate
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
-    ("Глубокий бас",5,-5,-3,.75,0),("Светлый голос",5,4,2,.7,0),
-    ("Мультяшный",5,9,5,.5,0),("Робот",5,-2,-1,.6,1),
-    ("Рация",5,0,0,.5,2),("Призрак",5,-3,-4,.35,6),
-    ("Гелий",5,12,6,.8,0),("Великан",5,-9,-5,.9,0),
-    ("Демон",5,-8,-4,.8,6),("Инопланетянин",5,7,3,.8,1),
-    ("Гоблин",5,5,-4,.85,0),("Командир по рации",5,-4,-2,.8,2),
-    ("Киборг",5,-5,2,.85,1),("Мрачный рассказчик",5,-3,-2,.9,0),
-    ("Пещерный хитрец",5,3,-4,.8,5),("Древний мудрец",5,-2,-1,.8,7),
-    ("Космический шлем",5,-3,1,.85,3),("Чародей",5,1,-2,.8,4),
+    ("Глубокий бас",4,-5,-3,0,0),("Светлый голос",4,4,2,0,0),
+    ("Мультяшный",4,9,5,0,0),("Робот",4,-2,-1,0,1),
+    ("Рация",4,0,0,0,2),("Призрак",4,-3,-4,0,6),
+    ("Гелий",4,12,6,0,0),("Великан",4,-9,-5,0,0),
+    ("Демон",4,-8,-4,0,6),("Инопланетянин",4,7,3,0,1),
+    ("Гоблин",4,5,-4,0,0),("Командир по рации",4,-4,-2,0,2),
+    ("Киборг",4,-5,2,0,1),("Мрачный рассказчик",4,-3,-2,0,0),
+    ("Пещерный хитрец",4,3,-4,0,5),("Древний мудрец",4,-2,-1,0,7),
+    ("Космический шлем",4,-3,1,0,3),("Чародей",4,1,-2,0,4),
 )
 
 def sibling_executable(executable, target):
@@ -124,13 +124,13 @@ class App:
         frame=ttk.Frame(root,padding=(18,14));frame.pack(fill="both",expand=True)
         header=ttk.Frame(frame);header.pack(fill="x",pady=(0,12))
         ttk.Label(header,text="VoxForge",font=("Segoe UI",24,"bold")).pack(side="left")
-        ttk.Button(header,text="Нейросетевые голоса →",command=self.open_neural).pack(side="right")
-        ttk.Label(header,text="LIVE STUDIO",foreground="#9fb4cb").pack(side="right",padx=10)
+        ttk.Button(header,text="AI Studio →",command=self.open_neural).pack(side="right")
+        ttk.Label(header,text="CLASSIC · ОФЛАЙН",foreground="#9fb4cb").pack(side="right",padx=10)
         body=ttk.Frame(frame);body.pack(fill="both",expand=True)
         body.columnconfigure(0,weight=0,minsize=230);body.columnconfigure(1,weight=1);body.rowconfigure(0,weight=1)
         left=ttk.Frame(body,style="Panel.TFrame",padding=14);left.grid(row=0,column=0,sticky="nsew",padx=(0,12))
         ttk.Label(left,text="Голоса",style="Title.TLabel").pack(anchor="w")
-        ttk.Label(left,text="DSP · F1–F12 в окне",style="Muted.TLabel").pack(anchor="w",pady=(1,8))
+        ttk.Label(left,text="Обычные эффекты · F1–F12",style="Muted.TLabel").pack(anchor="w",pady=(1,8))
         list_row=ttk.Frame(left,style="Panel.TFrame");list_row.pack(fill="both",expand=True)
         self.preset=tk.Listbox(list_row,background="#202e43",foreground="#e5edf8",selectbackground="#16734e",
             selectforeground="#ffffff",highlightthickness=0,borderwidth=0,activestyle="none",exportselection=False,font=("Segoe UI",11),height=8,width=22)
@@ -247,8 +247,9 @@ class App:
     def setup_discord(self):
         if self.live:return
         try:
-            pair=discord_output(self.device_rows,self.inputs[self.input.get()])
-            if pair is None:raise ValueError("Нет однозначной пары VB-CABLE для выбранного микрофона. Проверьте драйвер и аудио API.")
+            if self.input.get() not in self.inputs:raise ValueError("Сначала выберите ваш микрофон / XLR-интерфейс.")
+            pair=discord_output(self.device_rows,self.inputs[self.input.get()],self.outputs.get(self.output.get()))
+            if pair is None:raise ValueError("Не найдена единственная пара VB-CABLE на том же аудио API. Если кабелей несколько, сначала выберите нужный CABLE Input в поле «Выход». Если кабеля нет — установите драйвер или выберите Loopback вашего интерфейса вручную.")
             output_id,peer=pair
             self.output.set(next(k for k,v in self.outputs.items() if v==output_id))
             self.safe.set(False)
@@ -263,10 +264,10 @@ class App:
         if pitch is None:return
         formant=simpledialog.askfloat("Тембр","Полутоны −6…6",initialvalue=base[3],minvalue=-6,maxvalue=6,parent=self.root)
         if formant is None:return
-        mix=simpledialog.askfloat("Очистка","Интенсивность 0…100%",initialvalue=base[4]*100,minvalue=0,maxvalue=100,parent=self.root)
+        mix=simpledialog.askfloat("Очистка","Шумоподавление RNNoise: 0 = выключено, 100 = максимум",initialvalue=base[4]*100,minvalue=0,maxvalue=100,parent=self.root)
         if mix is None:return
         try:
-            p=validate_preset((name,5,pitch,formant,mix/100,base[5]))
+            p=validate_preset((name,5 if mix>0 else 4,pitch,formant,mix/100,base[5]))
             if p[0].casefold() in {v[0].casefold() for v in self.presets}:raise ValueError("Название уже существует")
             values=self.custom+[p]
             save_presets(preset_path(),values);self.custom=values;self.presets=list(PRESETS)+values
