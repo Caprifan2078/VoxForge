@@ -541,7 +541,7 @@ class StreamingTests(unittest.TestCase):
                             level.set(0. if i%2 else .25)
                             self.assertTrue(b.exchange(inp,out,BLOCK))
                             b.input.get_nowait()
-                            self.assertEqual(b.software_delay_ms,startup*20+OUTPUT_RESAMPLER_DELAY_MS)
+                            self.assertEqual(b.software_delay_ms,round(startup*20+OUTPUT_RESAMPLER_DELAY_MS))
                             if i%2:self.assertFalse(any(out))
                         self.assertFalse(b.exchange(inp,out,BLOCK))
                         self.assertIsNone(b.software_delay_ms)
