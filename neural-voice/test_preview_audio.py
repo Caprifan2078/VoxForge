@@ -59,7 +59,7 @@ class PreviewTests(unittest.TestCase):
                 audio.play.assert_not_called()
                 audio.stop.assert_called_once()
 
-    def test_missing_and_symlink_paths_rejected(self):
+    def test_missing_path_rejected_and_symlink_is_supported(self):
         audio = Mock()
         with self.assertRaises(FileNotFoundError):
             play_preview(self.path.with_name("missing.wav"), "linux",
@@ -70,8 +70,10 @@ class PreviewTests(unittest.TestCase):
             link.symlink_to(self.path)
         except (OSError, NotImplementedError):
             self.skipTest("Symlinks unavailable")
-        with self.assertRaises(FileNotFoundError):
-            play_preview(link, "linux", sounddevice_module=audio)
+        self.assertEqual(play_preview(link, "linux", sounddevice_module=audio,
+                                      read_audio=lambda _: np.zeros(RATE, dtype=np.float32)),
+                         "sounddevice")
+        audio.play.assert_called_once()
 
     def test_stop_only_targets_active_backend(self):
         native, audio = Mock(), Mock()
