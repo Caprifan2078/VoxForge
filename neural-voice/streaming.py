@@ -278,7 +278,7 @@ class SilentActiveOutput(ValueError):
     """A valid model buffer lost speech in this profile's emitted interval."""
 
 
-def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_counter,rounds=3,transport_channels=None):
+def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_counter,rounds=3,transport_channels=None,stop_on_overrun=False):
     """Warmup plus 3 timed calls on the selected reference, before mic opens.
     This is a conservative screening test, not a hardware latency guarantee."""
     if type(rounds)!=int or not 3<=rounds<=12:raise ValueError("Invalid preflight rounds")
@@ -311,6 +311,7 @@ def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_c
         publisher=AudioBuffers(transport_channels,config,OutputLevel())
         device_sample=resample_poly(sample,320,147,window=_LIVE_FILTER)
         device_pcm=np.clip(np.rint(device_sample*32768),-32768,32767).astype("<i2").tobytes()
+    limit=config.hop_ms*.8/1000
     times=[]
     for i in range(rounds+1):
         if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
@@ -329,9 +330,10 @@ def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_c
         elapsed=clock()-start
         if elapsed<0 or not math.isfinite(elapsed):raise ValueError("Invalid preflight timing")
         if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
-        if i:times.append(elapsed)
+        if i:
+            times.append(elapsed)
+            if stop_on_overrun and elapsed>limit:break
     # Reserve 20% for scheduling, stitching, callbacks and variation.
-    limit=config.hop_ms*.8/1000
     return {"max_seconds":max(times),"limit_seconds":limit,"eligible":max(times)<=limit,"measured_calls":len(times)}
 
 def auto_profile(probe,cancel=lambda:False):
@@ -378,7 +380,7 @@ def preflight_model_profile(model,reference,profile,strength,adjustable,match_vo
             except SilentConvertedVoice as exc:
                 raise SilentActiveOutput(f"Neural LIVE preflight produced effectively silent active audio ({amount*100:.0f}%)") from exc
         result=probe_profile(convert,reference,profile,cancel,clock,
-                             rounds=12 if profile in (SHORT,CONTEXT_RAPID) else 3,transport_channels=transport_channels)
+                             rounds=12 if profile in (SHORT,CONTEXT_RAPID) else 3,transport_channels=transport_channels,stop_on_overrun=True)
         results.append(result)
         if not result["eligible"]:break
     return {"max_seconds":max(r["max_seconds"] for r in results),
