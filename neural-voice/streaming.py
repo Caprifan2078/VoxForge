@@ -53,8 +53,19 @@ SHORT=StreamConfig(300,60,240)
 CONTEXT_RAPID=StreamConfig(400,80,920)
 
 
+def has_active_frame(samples):
+    """20 ms energy gate, not a speech classifier.
+
+    Never average short activity across a full silent hop. The caller excludes
+    discarded left context; validated timing profiles contain whole frames.
+    """
+    frame=RATE//50
+    frames=samples.reshape(-1,frame)
+    return bool(np.any(np.mean(frames*frames,axis=1,dtype=np.float64)>=.003**2))
+
+
 class Stitcher:
-    """One second hop, 200 ms overlap. Fixed crossfade, not phase-aligned SOLA."""
+    """Fixed crossfade, not phase-aligned SOLA."""
     def __init__(self,convert,config=STABLE):
         self.convert=convert;self.config=config
         self.tail=None
@@ -67,7 +78,7 @@ class Stitcher:
         if window.shape!=(c.window,) or not np.isfinite(window).all():
             raise ValueError("Invalid neural window")
         # Old voiced context alone must not trigger synthesis of a silent hop.
-        if float(np.sqrt(np.mean(window[c.context:]*window[c.context:])))<.003:
+        if not has_active_frame(window[c.context:]):
             z=np.zeros(c.window,dtype=np.float32)
         else:
             z=np.asarray(self.convert(window,self.count),dtype=np.float32)
