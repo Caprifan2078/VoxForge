@@ -31,6 +31,7 @@ public final class MainActivity extends Activity {
     private volatile AudioTrack activeOutput;
     private final RouteGuard routeGuard=new RouteGuard();
     private final Object outputGate=new Object();
+    private final RouteGuard.MonitorMute monitorMute=new RouteGuard.MonitorMute();
     private Thread worker;
     private boolean visible;
     private UiStyle.Choice mode;
@@ -49,6 +50,7 @@ public final class MainActivity extends Activity {
     private ProgressBar signal;
     private SeekBar monitorLevel;
     private TextView monitorLabel;
+    private Button muteButton;
     private int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
     private TextView text(String s,int size,int color){
         TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;
@@ -88,7 +90,10 @@ public final class MainActivity extends Activity {
         start.setOnClickListener(v->requestStart());stop.setOnClickListener(v->halt());
         meter=text("DSP · микрофон выключен",11,0xffb7c8d8);meter.setMaxLines(2);liveCard.addView(meter);
         signal=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);signal.setMax(100);signal.setProgress(0);signal.setProgressTintList(android.content.res.ColorStateList.valueOf(0xff69e4d7));signal.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff344657));signal.setContentDescription("Уровень обработанного сигнала");liveCard.addView(signal,new LinearLayout.LayoutParams(-1,dp(6)));
-        monitorLabel=text("Мониторинг · 25%",12,0xffb7c8d8);liveCard.addView(monitorLabel);
+        LinearLayout monitorRow=new LinearLayout(this);monitorRow.setGravity(android.view.Gravity.CENTER_VERTICAL);liveCard.addView(monitorRow);
+        monitorLabel=text("Мониторинг · 25%",12,0xffb7c8d8);monitorRow.addView(monitorLabel,new LinearLayout.LayoutParams(0,-2,1));
+        muteButton=new Button(this);muteButton.setId(R.id.live_mute);muteButton.setText("Без звука");UiStyle.action(muteButton,false,false);muteButton.setEnabled(false);monitorRow.addView(muteButton,new LinearLayout.LayoutParams(-2,dp(44)));
+        muteButton.setOnClickListener(v->toggleMute());
         monitorLevel=new SeekBar(this);monitorLevel.setId(R.id.live_volume);monitorLevel.setMax(100);monitorLevel.setProgress(25);monitorLevel.setContentDescription("Громкость мониторинга");UiStyle.slider(monitorLevel);liveCard.addView(monitorLevel,new LinearLayout.LayoutParams(-1,dp(38)));
         monitorLevel.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar s,int n,boolean user){if(user)gain=n/100f;updateMonitorLabel();}
@@ -231,6 +236,18 @@ public final class MainActivity extends Activity {
         for(AudioDeviceInfo d:outputs())if(d.getId()==id&&(isHeadphone(d)||d.getType()==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))return d;
         return null;
     }
+    private void toggleMute(){
+        synchronized(outputGate){
+            AudioTrack track=activeOutput;
+            if(!running||track==null||routeGuard.isStopped())return;
+            try{
+                track.setVolume(0);
+                monitorMute.toggle(track.getBufferSizeInFrames()+FRAME);
+                muteButton.setText(monitorMute.muted()?"Вернуть звук":"Без звука");
+                muteButton.setContentDescription(monitorMute.muted()?"Вернуть звук мониторинга":"Отключить звук мониторинга");
+            }catch(RuntimeException e){routeGuard.stop();running=false;}
+        }
+    }
     private void updateMonitorLabel(){
         if(monitorLabel==null||monitorLevel==null)return;
         monitorLabel.setText(selectedRoute==-1?"Мониторинг выключен · DSP активен в LIVE":"Мониторинг · "+monitorLevel.getProgress()+"%"+(monitorLevel.getMax()==10?" (макс. 10% для динамика)":""));
@@ -282,7 +299,7 @@ public final class MainActivity extends Activity {
         if(mixIndex>=0&&selected!=4){status.setText("Микшер требует основной голос Classic DSP");return;}
         mixButton.setEnabled(mixIndex>=0);
         boolean useOboe=oboeInput.isChecked()&&!speaker;oboeInput.setEnabled(false);
-        stopDemo();liveMode=selected;picker.setLiveMode(selected);demo.setEnabled(false);favorite.setEnabled(false);routeGuard.reset();running=true;studio.setEnabled(false);start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);routeButton.setEnabled(false);
+        stopDemo();liveMode=selected;picker.setLiveMode(selected);demo.setEnabled(false);favorite.setEnabled(false);routeGuard.reset();synchronized(outputGate){monitorMute.reset();}muteButton.setText("Без звука");muteButton.setEnabled(d!=null);running=true;studio.setEnabled(false);start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);routeButton.setEnabled(false);
         status.setText("Запуск…");
         worker=new Thread(()->loop(selected,d,useOboe,speaker),"VoxLabAudio");worker.start();
     }
@@ -292,7 +309,7 @@ public final class MainActivity extends Activity {
             AudioTrack t=activeOutput;
             if(t!=null)try{t.setVolume(0);}catch(RuntimeException ignored){}
         }
-        if(worker!=null){stop.setEnabled(false);status.setText("Остановка…");}
+        if(worker!=null){stop.setEnabled(false);muteButton.setEnabled(false);status.setText("Остановка…");}
     }
     private boolean safeRoute(AudioTrack t,AudioDeviceInfo target){
         AudioDeviceInfo d=t.getRoutedDevice();return d!=null&&d.getId()==target.getId();
@@ -346,7 +363,7 @@ public final class MainActivity extends Activity {
             if(rec!=null)rec.startRecording();
             else if(!startOboe(capture))throw new IllegalStateException("Oboe: микрофон не запустился");
             short[] in=new short[FRAME], wet=new short[FRAME], zeros=new short[FRAME], other=new short[FRAME];
-            int pos=0,blocks=0,over=0,routeMiss=0,peakWindow=0;long sum=0;float lastGain=0;
+            int pos=0,blocks=0,over=0,routeMiss=0,peakWindow=0;long sum=0;
             GainRamp ramp=new GainRamp();
             RouteGuard.Overload overload=new RouteGuard.Overload();
             long lastInput=System.nanoTime();
@@ -373,19 +390,20 @@ public final class MainActivity extends Activity {
                 if(target!=null){
                 if(!route){if(routeGuard.isStopped()||++routeMiss>100)throw new IllegalStateException("Аудиомаршрут потерян");}
                 else routeMiss=0;
-                // Software gain ramps across the frame. Hardware stays muted unless the route is verified.
-                ramp.apply(wet,route&&running?RouteGuard.monitorGain(gain,speaker):0);
                 synchronized(outputGate){
-                    float desired=routeGuard.observe(safeRoute(out,target))&&running?1:0;
-                    if(desired!=lastGain){out.setVolume(desired);lastGain=desired;}
+                    ramp.apply(wet,route&&running&&monitorMute.allowsSound()?RouteGuard.monitorGain(gain,speaker):0);
                 }
                 int offset=0;long lastWrite=System.nanoTime();
                 while(running&&offset<FRAME){
-                    boolean allowed=routeGuard.observe(safeRoute(out,target))&&running;
-                    if(!allowed&&lastGain!=0){
-                        synchronized(outputGate){out.setVolume(0);lastGain=0;}
+                    int w;
+                    // Nonblocking write and hardware mute are serialized with the
+                    // UI mute action, so a stale callback cannot restore volume.
+                    synchronized(outputGate){
+                        boolean allowed=routeGuard.observe(safeRoute(out,target))&&running&&monitorMute.allowsSound();
+                        out.setVolume(allowed?1:0);
+                        w=out.write(allowed?wet:zeros,offset,FRAME-offset,AudioTrack.WRITE_NON_BLOCKING);
+                        if(!allowed&&w>0)monitorMute.wroteSilence(w);
                     }
-                    int w=out.write(allowed?wet:zeros,offset,FRAME-offset,AudioTrack.WRITE_NON_BLOCKING);
                     if(w<0)throw new IllegalStateException("Ошибка выхода: "+w);
                     if(w==0){
                         if(System.nanoTime()-lastWrite>1_000_000_000L)throw new IllegalStateException("Выход не принимает аудио");
@@ -406,7 +424,7 @@ public final class MainActivity extends Activity {
         finally{
             routeGuard.stop();running=false;
             synchronized(outputGate){
-                activeOutput=null;
+                activeOutput=null;monitorMute.reset();
                 if(out!=null){try{out.setVolume(0);}catch(RuntimeException ignored){}}
             }
             if(out!=null){try{out.pause();out.flush();}catch(RuntimeException ignored){}try{out.release();}catch(RuntimeException ignored){}}
@@ -415,7 +433,7 @@ public final class MainActivity extends Activity {
             if(capture!=0)closeOboe(capture);
             if(second!=0)destroy(second);
             if(h!=0)destroy(h);
-            String msg=end;runOnUiThread(()->{worker=null;liveMode=-1;mixButton.setEnabled(true);picker.setLiveMode(-1);demo.setEnabled(true);favorite.setEnabled(true);studio.setEnabled(true);mode.setEnabled(true);routeButton.setEnabled(true);oboeInput.setEnabled(true);start.setEnabled(true);stop.setEnabled(false);signal.setProgress(0);meter.setText("DSP · микрофон выключен");status.setText(msg);});
+            String msg=end;runOnUiThread(()->{worker=null;liveMode=-1;mixButton.setEnabled(true);picker.setLiveMode(-1);demo.setEnabled(true);favorite.setEnabled(true);studio.setEnabled(true);mode.setEnabled(true);routeButton.setEnabled(true);oboeInput.setEnabled(true);start.setEnabled(true);stop.setEnabled(false);muteButton.setEnabled(false);muteButton.setText("Без звука");signal.setProgress(0);meter.setText("DSP · микрофон выключен");status.setText(msg);});
         }
     }
 }

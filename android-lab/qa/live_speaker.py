@@ -33,6 +33,10 @@ else:
     else:raise AssertionError("Speaker LIVE did not start: "+status)
     Path("emulator-qa/live-speaker.png").write_bytes(subprocess.check_output(["adb","exec-out","screencap","-p"],timeout=30))
     adb("pull","/sdcard/speaker-qa.xml","emulator-qa/live-speaker.xml")
+    click(byid("live_mute",ns))
+    ns=nodes();assert byid("live_mute",ns).get("text")=="Вернуть звук"
+    click(byid("live_mute",ns))
+    ns=nodes();assert byid("live_mute",ns).get("text")=="Без звука"
     click(byid("live_stop",ns))
     for _ in range(10):
         ns=nodes()

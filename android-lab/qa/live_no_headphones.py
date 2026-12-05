@@ -34,3 +34,21 @@ for _ in range(10):
     time.sleep(.5)
 else:raise AssertionError("Silent LIVE did not stop")
 print("LIVE without headphones: capture + DSP + stop PASS; no AudioTrack")
+
+# A second session must stop when the app leaves foreground and never resume itself.
+click(byid("live_start",nodes()))
+for _ in range(10):
+    ns=nodes()
+    if byid("live_status",ns).get("text")=="LIVE · без звука":break
+    time.sleep(.5)
+else:raise AssertionError("Silent LIVE restart failed")
+adb("shell","input","keyevent","KEYCODE_HOME")
+time.sleep(1)
+adb("shell","am","start","-W","-n","org.voxforge.lab/.MainActivity")
+for _ in range(10):
+    ns=nodes()
+    if byid("live_start",ns).get("enabled")=="true" and byid("live_stop",ns).get("enabled")=="false":break
+    time.sleep(.5)
+else:raise AssertionError("Microphone session survived background")
+assert "LIVE ·" not in byid("live_status",ns).get("text","")
+print("LIVE restart and background stop PASS")

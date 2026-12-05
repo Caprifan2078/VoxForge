@@ -14,6 +14,20 @@ final class RouteGuard {
             return consecutive>=30;
         }
     }
+    /** Caller holds the audio output lock. Drain old buffered audio as zeros
+     * before explicit unmute; no automatic recovery after route loss. */
+    static final class MonitorMute {
+        private boolean muted;
+        private int drain;
+        void reset(){muted=false;drain=0;}
+        void toggle(int bufferFrames){
+            if(muted){muted=false;drain=Math.max(1,bufferFrames);}
+            else{muted=true;drain=0;}
+        }
+        boolean muted(){return muted;}
+        boolean allowsSound(){return !muted&&drain==0;}
+        void wroteSilence(int frames){if(!muted&&frames>0)drain=Math.max(0,drain-frames);}
+    }
     private static final int WAIT=0, CONFIRMED=1, STOPPED=2;
     private final AtomicInteger state=new AtomicInteger(WAIT);
     void reset(){state.set(WAIT);}

@@ -12,6 +12,16 @@ public final class RouteGuardTest {
         req(!overload.observe(quiet),"quiet resets counter");
         for(int i=0;i<29;i++)req(!overload.observe(hot),"not premature");
         req(overload.observe(hot),"300 ms overload stop");
+        RouteGuard.MonitorMute mute=new RouteGuard.MonitorMute();
+        req(mute.allowsSound(),"new session audible");
+        for(int i=0;i<10000;i++){
+            mute.toggle(960);req(mute.muted()&&!mute.allowsSound(),"hard mute");
+            mute.wroteSilence(960);req(!mute.allowsSound(),"no automatic resume");
+            mute.toggle(960);req(!mute.muted()&&!mute.allowsSound(),"buffer drain");
+            mute.wroteSilence(959);req(!mute.allowsSound(),"incomplete drain");
+            mute.wroteSilence(1);req(mute.allowsSound(),"explicit resume after drain");
+        }
+        mute.toggle(960);mute.reset();req(mute.allowsSound(),"fresh session reset");
         RouteGuard g=new RouteGuard();
         req(!g.observe(false)&&!g.isStopped(),"startup may wait");
         req(g.observe(true),"confirm");
