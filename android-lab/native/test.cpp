@@ -123,7 +123,7 @@ int main(){
     }
     std::cout<<"Pitch tracker: 324 sweep cases, 20 dominant-harmonic cases and invalid-input recovery passed\n";
     // Each special effect must actually alter PCM, remain bounded and retain energy.
-    for(int effect=1;effect<=9;effect++){
+    for(int effect=1;effect<=11;effect++){
         Processor plain(Mode::PitchFast),fx(Mode::PitchFast);
         std::array<int16_t,frame> normal{},styled{};
         double delta=0, energy=0;
@@ -139,7 +139,7 @@ int main(){
         }
         require(energy>1&&delta>100000,"effect does not affect signal");
     }
-    std::cout<<"9 special effects: 1800 frames, bounded distinct audio passed\n";
+    std::cout<<"11 special effects: 2200 frames, bounded distinct audio passed\n";
     // Switching filters must not reuse stale memory or introduce a hard cut.
     {
         Processor mixed(Mode::PitchFast,1337),old(Mode::PitchFast,1337),next(Mode::PitchFast,1337);
@@ -162,6 +162,39 @@ int main(){
             for(auto x:out){if(k>=40&&k<70)tail+=double(x)*x;if(k>=280)late+=double(x)*x;require(std::abs(int(x))<=32114,"delay effect bound");}
         }
         require(tail>1&&late<tail*.001,"delay tail decay");
+    }
+    // New character layers must preserve direct speech harmonics better than
+    // the original generic ring effect. Identical seed, pitch and source.
+    {
+        Processor plain(Mode::PitchFast,1337),ring(Mode::PitchFast,1337),helmetFx(Mode::PitchFast,1337),metalFx(Mode::PitchFast,1337);
+        std::array<int16_t,frame> a{},b{},c{},d{};
+        std::vector<double> base,old,newA,newB;
+        for(int k=0;k<200;k++){
+            for(int i=0;i<frame;i++)in[i]=static_cast<int16_t>(7000*sin(2*pi*220*(k*frame+i)/rate)+1600*sin(2*pi*1760*(k*frame+i)/rate));
+            plain.process(in.data(),a.data(),0,0,0,0);
+            ring.process(in.data(),b.data(),0,0,0,1);
+            helmetFx.process(in.data(),c.data(),0,0,0,10);
+            metalFx.process(in.data(),d.data(),0,0,0,11);
+            if(k>=100)for(int i=0;i<frame;i++){base.push_back(a[i]);old.push_back(b[i]);newA.push_back(c[i]);newB.push_back(d[i]);}
+        }
+        for(double hz:{220.,1760.}){
+            double ref=power(base,hz),generic=power(old,hz);
+            require(ref>1,"character harmonic fixture");
+            require(power(newA,hz)>ref*.35&&power(newB,hz)>ref*.35,"direct speech harmonic loss");
+            require(power(newA,hz)>generic&&power(newB,hz)>generic,"generic ring loses less harmonic energy");
+        }
+        require(newA!=newB,"character layers indistinguishable");
+    }
+    // Random rapid switching under loud and silent input; no stale delay tails
+    // or out-of-range PCM may survive a prolonged zero input.
+    {
+        Processor p(Mode::PitchFast,1337);uint32_t rng=73;
+        for(int k=0;k<1600;k++){
+            for(int i=0;i<frame;i++){rng=rng*1664525u+1013904223u;in[i]=k<1200?static_cast<int16_t>(rng>>16):0;}
+            int effect=k<1200?int((rng>>16)%12):11;
+            p.process(in.data(),out.data(),0,0,0,effect);
+            for(auto v:out){require(std::abs(int(v))<=32114,"rapid switch clipped");if(k>=1550)require(std::abs(int(v))<=1,"stale character tail");}
+        }
     }
     // Formant controls must change a harmonic-rich signal, not its target pitch.
     Processor f1(Mode::Pitch), f2(Mode::Pitch);

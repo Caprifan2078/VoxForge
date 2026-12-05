@@ -18,7 +18,10 @@ struct Processor::Impl {
     std::array<float, frame> in{}, clean{}, shifted{}, previous{};
     float lastPitch = 1000, lastFormants = 1000, lastMix = -1;
     struct FxState {float hp=0,prev=0,lp=0,held=0,envelope=0;unsigned phase=0,ticks=0;};
-    std::array<FxState,10> fx{};
+    std::array<FxState,12> fx{};
+    std::array<float,317> helmet{};
+    std::array<float,229> metallic{};
+    size_t helmetPos=0,metallicPos=0;
     // Preallocated delay lines; no heap allocation in the processing callback.
     std::array<float,8640> echo{};
     std::array<float,1499> roomA{};
@@ -40,6 +43,29 @@ struct Processor::Impl {
             roomA[roomPosA]=.55f*x+.35f*a;roomB[roomPosB]=.55f*x+.30f*b;
             roomPosA=(roomPosA+1)%roomA.size();roomPosB=(roomPosB+1)%roomB.size();
             x=.78f*x+.17f*a+.17f*b;break;}
+        case 10:{
+            // Helmet coloration: preserve a direct speech path, add filtered
+            // early reflection and gentle nonlinearity. No synthetic breathing.
+            s.lp+=.30f*(x-s.lp);
+            s.hp+=.018f*(s.lp-s.hp);
+            float band=s.lp-s.hp;
+            float d=helmet[helmetPos];
+            helmet[helmetPos]=band;helmetPos=(helmetPos+1)%helmet.size();
+            float color=std::tanh(1.7f*(band+.26f*d))/1.7f;
+            x=.72f*x+.38f*color;
+            break;}
+        case 11:{
+            // Metallic resonance is a short comb layer, not a full ring modulator.
+            s.lp+=.45f*(x-s.lp);
+            s.hp+=.025f*(s.lp-s.hp);
+            float band=s.lp-s.hp;
+            float d=metallic[metallicPos];
+            metallic[metallicPos]=.62f*band+.24f*d;
+            metallicPos=(metallicPos+1)%metallic.size();
+            float pulse=.80f+.20f*std::sin(6.28318530718f*float(s.phase)/720.f);
+            s.phase=(s.phase+1)%720;
+            x=.70f*x+.31f*band*pulse+.18f*d;
+            break;}
         }
         return x;
     }
@@ -47,6 +73,8 @@ struct Processor::Impl {
         fx[effect]=FxState{};
         if(effect==8){echo.fill(0);echoPos=0;}
         if(effect==9){roomA.fill(0);roomB.fill(0);roomPosA=roomPosB=0;}
+        if(effect==10){helmet.fill(0);helmetPos=0;}
+        if(effect==11){metallic.fill(0);metallicPos=0;}
     }
     explicit Impl(Mode m,long seed) : mode(m),stretch(seed) {
         if (m < Mode::Dry || m > Mode::BothTracked) throw std::invalid_argument("mode");
@@ -128,7 +156,7 @@ void Processor::process(const int16_t* input, int16_t* output, float semitones, 
         p->stretch.process(ins,frame,outs,frame);
         src=p->shifted.data();
     }
-    effect=std::clamp(effect,0,9);
+    effect=std::clamp(effect,0,11);
     const int old=p->lastEffect;
     const bool switching=old>=0&&old!=effect;
     if(switching)p->resetFx(effect);

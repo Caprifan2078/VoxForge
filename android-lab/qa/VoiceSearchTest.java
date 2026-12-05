@@ -10,7 +10,7 @@ public final class VoiceSearchTest {
             if(i>=2)req(v.mode==4&&v.mix==0,"Classic voice must bypass RNNoise: "+v.id);
             req(match(i,v.id)&&match(i,v.name)&&match(i,""),"base search "+v.id);
             req(!match(i,"zxq-not-a-real-voice"),"unrelated query");
-            req(v.mode>=0&&v.mode<=9&&Math.abs(v.pitch)<=12&&Math.abs(v.formant)<=6&&v.mix>=0&&v.mix<=100&&v.effect>=0&&v.effect<=9,"invalid DSP preset");
+            req(v.mode>=0&&v.mode<=9&&Math.abs(v.pitch)<=12&&Math.abs(v.formant)<=6&&v.mix>=0&&v.mix<=100&&v.effect>=0&&v.effect<=11,"invalid DSP preset");
         }
         req(VoiceCatalog.canSwitch(4,2)&&VoiceCatalog.canSwitch(4,44),"live compatible switch");
         req(!VoiceCatalog.canSwitch(4,0)&&!VoiceCatalog.canSwitch(4,1)&&!VoiceCatalog.canSwitch(4,-1),"live mode guard");
@@ -27,6 +27,7 @@ public final class VoiceSearchTest {
         short[] a={32767,-32768,1000,-1000},b={-32768,32767,3000,-3000};
         VoiceCatalog.blend(a,b,25);req(a[0]==16383&&a[1]==-16384&&a[2]==1500&&a[3]==-1500,"PCM blend");
         VoiceCatalog.blend(a,b,100);req(java.util.Arrays.equals(a,b),"100% second");
+        req(VoiceCatalog.ALL[24].effect==10&&VoiceCatalog.ALL[28].effect==11,"dedicated character effects");
         req(VoiceCatalog.classic(16)&&!VoiceCatalog.classic(20),"categories");
         req(VoiceCatalog.ALL.length==45,"expanded pack");
         req(match(24,"darth vader")&&VoiceCatalog.inCategory(24,3),"movie pack");

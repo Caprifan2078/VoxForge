@@ -14,7 +14,7 @@ class FeatureTests(unittest.TestCase):
             save_presets(p,values)
             self.assertEqual(load_presets(p),values)
             old=p.read_bytes()
-            for bad in [("bad",10,0,0,0,0),("bad",5,float("nan"),0,0,0),("bad",5,0,7,0,0),("bad",5,0,0,2,0)]:
+            for bad in [("bad",10,0,0,0,0),("bad",5,float("nan"),0,0,0),("bad",5,0,7,0,0),("bad",5,0,0,2,0),("bad",4,0,0,0,12)]:
                 with self.assertRaises(ValueError):save_presets(p,[bad])
             with self.assertRaises(ValueError):save_presets(p,[values[0],values[0]])
             self.assertEqual(p.read_bytes(),old)
