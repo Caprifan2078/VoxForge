@@ -106,6 +106,33 @@ class StreamingTests(unittest.TestCase):
         with self.assertRaises(ValueError):auto_profile(lambda _:{"max_seconds":float("nan")})
         with self.assertRaises(InterruptedError):auto_profile(lambda _:{"max_seconds":.1},lambda:True)
 
+    def test_auto_profile_exhaustive_timing_and_silence(self):
+        from itertools import product
+        from streaming import SilentActiveOutput
+        profiles=(RAPID,FAST,STABLE)
+        for timings in product((0.,.32,.48,.8,1.,None),repeat=3):
+            calls=[]
+            def probe(c):
+                calls.append(c)
+                t=timings[profiles.index(c)]
+                if t is None:raise SilentActiveOutput("silent")
+                return {"max_seconds":t}
+            expected=next((c for c,t in zip(profiles,timings) if t is not None and t<=c.hop_ms*.8/1000),None)
+            if expected is None:
+                with self.assertRaises(RuntimeError):auto_profile(probe)
+            else:
+                self.assertEqual(auto_profile(probe),expected)
+            self.assertEqual(calls,list(profiles[:profiles.index(expected)+1] if expected else profiles))
+        for stop_after in range(1,4):
+            for silent in (False,True):
+                calls=[]
+                def probe(c):
+                    calls.append(c)
+                    if silent:raise SilentActiveOutput("silent")
+                    return {"max_seconds":1.}
+                with self.assertRaises(InterruptedError):auto_profile(probe,lambda:len(calls)>=stop_after)
+                self.assertEqual(len(calls),stop_after)
+
     def test_auto_profile_emitted_speech_fallback(self):
         from streaming import SilentActiveOutput
         calls=[]
