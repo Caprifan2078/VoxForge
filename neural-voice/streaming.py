@@ -215,20 +215,16 @@ def probe_profile(convert,reference,config,cancel=lambda:False,clock=time.perf_c
     return {"max_seconds":max(times),"limit_seconds":limit,"eligible":max(times)<=limit,"measured_calls":len(times)}
 
 def auto_profile(probe,cancel=lambda:False):
-    """Probe the shared one-second context once, then the stable context if needed."""
-    if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
-    fast=probe(RAPID)
-    elapsed=fast["max_seconds"]
-    if not math.isfinite(elapsed) or elapsed<0:raise ValueError("Invalid preflight timing")
-    if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
-    for profile in (RAPID,FAST):
+    """Measure each eligible profile on its own emitted interval before LIVE."""
+    for profile in (RAPID,FAST,STABLE):
+        if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
+        result=probe(profile)
+        elapsed=result["max_seconds"]
+        if not math.isfinite(elapsed) or elapsed<0:raise ValueError("Invalid preflight timing")
+        if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
         if elapsed<=profile.hop_ms*.8/1000:return profile
-    stable=probe(STABLE)
-    elapsed=stable["max_seconds"]
-    if not math.isfinite(elapsed) or elapsed<0:raise ValueError("Invalid preflight timing")
-    if cancel():raise InterruptedError("LIVE cancelled before microphone opened")
-    if elapsed<=STABLE.hop_ms*.8/1000:return STABLE
     raise RuntimeError(f"CPU не успевает даже в стабильном режиме ({elapsed*1000:.0f} мс). Микрофон не открыт. Используйте быстрый DSP LIVE или другой CPU/GPU.")
+
 
 def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None,output_level=None,strength_control=None):
     """Actual mic -> selected output. Delayed prototype; requires physical testing."""
