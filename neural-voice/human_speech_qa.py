@@ -7,7 +7,7 @@ import numpy as np
 import pyarrow.parquet as pq
 from vosk import Model,SetLogLevel
 from quality_eval import norm,edit,recognize,acoustic
-from voice_converter import VoiceConverter,read_wav,RATE,spectrogram,mix_rendered
+from voice_converter import VoiceConverter,SilentConvertedVoice,read_wav,RATE,spectrogram,mix_rendered
 from streaming import Stitcher,SpeechWatchdog,FAST
 
 # Disjoint exploratory validation subset: never reuse the initial rows used
@@ -80,7 +80,15 @@ def render_streaming(converter,x,ref,strength):
     count=(len(x)+c.hop-1)//c.hop
     padded=np.pad(x,(c.context,count*c.hop-len(x)+c.overlap))
     converter.reference_embedding(ref)
-    stitch=Stitcher(lambda v,i:converter.convert(v,ref,seed=i,strength=strength,match_volume=True)[0],c)
+    silent_model_hops=[]
+    def diagnostic_convert(v,i):
+        try:return converter.convert(v,ref,seed=i,strength=strength,match_volume=True)[0]
+        except SilentConvertedVoice:
+            # Only in offline QA: retain position and record a fatal LIVE event.
+            # Never substitute source audio or swallow any other model error.
+            silent_model_hops.append(i)
+            return np.zeros_like(v)
+    stitch=Stitcher(diagnostic_convert,c)
     watchdog=SpeechWatchdog(c)
     pieces=[];times=[];lost=0;would_stop=0
     for i in range(count):
@@ -100,7 +108,9 @@ def render_streaming(converter,x,ref,strength):
     wet=np.concatenate(pieces)[:len(x)]
     return wet,{"inference_seconds":sum(times),"seconds":len(x)/RATE,
                 "input_gain_db":None,"hops":count,"lost_hops":lost,
-                "would_stop":would_stop,"p95_ms":float(np.percentile(times,95))*1000,
+                "would_stop":would_stop,"silent_model_hops":silent_model_hops,
+                "live_failed":bool(would_stop or silent_model_hops),
+                "p95_ms":float(np.percentile(times,95))*1000,
                 "max_ms":max(times)*1000,
                 "misses_margin":sum(t>c.hop_ms*.8/1000 for t in times),
                 "misses_hop":sum(t>c.hop_ms/1000 for t in times)}
@@ -158,7 +168,9 @@ def main():
                     if not a.heldout and strength==.45 and mode=="conditioned":
                         conditioned_wet[key]=wet.copy()
                     assert wet.shape==x.shape and np.isfinite(wet).all()
-                    m=acoustic(wet,RATE);assert m["clipped_samples"]==0 and m["voiced_fraction"]>.05
+                    m=acoustic(wet,RATE);assert m["clipped_samples"]==0
+                    if not a.streaming:assert m["voiced_fraction"]>.05
+                    elif m["voiced_fraction"]<=.05:stats["live_failed"]=True
                     words=recognize(asr,wet,RATE);errors=edit(truth,norm(words))
                     target_embedding,_=converter.reference_embedding(ref)
                     converted_embedding=converter.embed(spectrogram(wet))
@@ -206,6 +218,8 @@ def main():
                 "streaming":({"hops":sum(c["streaming"]["hops"] for c in selected),
                     "lost_hops":sum(c["streaming"]["lost_hops"] for c in selected),
                     "would_stop":sum(c["streaming"]["would_stop"] for c in selected),
+                    "silent_model_hops":sum(len(c["streaming"]["silent_model_hops"]) for c in selected),
+                    "failed_clips":sum(c["streaming"]["live_failed"] for c in selected),
                     "worst_clip_p95_ms":max(c["streaming"]["p95_ms"] for c in selected),
                     "max_ms":max(c["streaming"]["max_ms"] for c in selected),
                     "misses_margin":sum(c["streaming"]["misses_margin"] for c in selected),
@@ -230,7 +244,7 @@ def main():
             "heldout":a.heldout,"streaming_profile":"FAST" if a.streaming else None,"row_range":[HELDOUT_START,HELDOUT_END] if a.heldout else None,
             "baseline_screening":screened if a.heldout else None,"accepted_by_gender":groups,
             "reference_pcm_sha256":{k:hashlib.sha256(np.ascontiguousarray(v,dtype="<f4").tobytes()).hexdigest() for k,v in references.items()},
-            "note":"Vosk proxy only; baseline eligibility fixed before conversion; not MOS or live latency; eight clips are exploratory; heldout uses disjoint rows, baseline-only preselection and no dry mix; legacy mix uses two synthetic targets at conditioned strength 0.45; same-model cosine is diagnostic only. Streaming uses actual model windows and watchdog, no driver; diagnostic WER includes any audio after a simulated watchdog stop, so report stop counts separately."}
+            "note":"Vosk proxy only; baseline eligibility fixed before conversion; not MOS or live latency; eight clips are exploratory; heldout uses disjoint rows, baseline-only preselection and no dry mix; legacy mix uses two synthetic targets at conditioned strength 0.45; same-model cosine is diagnostic only. Streaming uses actual model windows and watchdog, no driver; diagnostic WER includes silence substituted for fatal silent model blocks and audio after a simulated stop; failed_clips must be zero for any LIVE candidate. All other errors remain fatal."}
     out=pathlib.Path(a.report);out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     print("HUMAN AGGREGATE",json.dumps(aggregates,ensure_ascii=False))
