@@ -11,6 +11,10 @@ on:
       - '!neural-voice/README.md'
       - '.github/workflows/neural-voice.yml'
   workflow_dispatch:
+concurrency:
+  group: neural-voice-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 jobs:
