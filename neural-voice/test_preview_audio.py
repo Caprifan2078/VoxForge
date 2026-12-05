@@ -116,6 +116,8 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(play_preview(self.path, "win32", native, audio,
                                       lambda _: np.full(RATE, 0.1, dtype=np.float32)),
                          "sounddevice")
+        native.PlaySound.assert_any_call(None, 0)
+        self.assertEqual(native.PlaySound.call_count, 2)
         audio.play.assert_called_once()
 
     def test_invalid_audio_never_reaches_output(self):
