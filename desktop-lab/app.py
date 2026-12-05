@@ -7,6 +7,7 @@ from tkinter import ttk, messagebox, filedialog, simpledialog
 import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
 from live import Live, export_clip, start_render_task
+from ui import Choice, install_theme
 from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites
 
 PRESETS=(
@@ -80,6 +81,7 @@ class App:
         style.configure("TScale",background="#10151e",troughcolor="#26354a")
         root.option_add("*TCombobox*Listbox.background","#202b3b")
         root.option_add("*TCombobox*Listbox.foreground","#e5edf8")
+        install_theme(root)
         root.geometry("940x650");root.minsize(820,610)
         self.device_rows=[];self.active_voice=None;self.qa=qa
         self.custom=[];self.clip=None;self.blend=None;self.preview_route=None;self.visible_indices=[];self.monitor_id=None
@@ -108,7 +110,7 @@ class App:
         body.columnconfigure(0,weight=0,minsize=230);body.columnconfigure(1,weight=1);body.rowconfigure(0,weight=1)
         left=ttk.Frame(body,style="Panel.TFrame",padding=14);left.grid(row=0,column=0,sticky="nsew",padx=(0,12))
         ttk.Label(left,text="Голоса",style="Title.TLabel").pack(anchor="w")
-        self.category=ttk.Combobox(left,state="readonly",values=("Все","Избранное","Classic","Characters","Кино","Мультфильмы","Аниме","Игры","Пародии","Мои"),width=20)
+        self.category=Choice(left,state="readonly",title="Категория голосов",values=("Все","Избранное","Classic","Characters","Кино","Мультфильмы","Аниме","Игры","Пародии","Мои"),width=20)
         self.category.set("Все");self.category.pack(fill="x",pady=(2,5));self.category.bind("<<ComboboxSelected>>",lambda _:self.change_category())
         self.search=tk.StringVar()
         self.search_entry=ttk.Entry(left,textvariable=self.search,width=22)
@@ -136,9 +138,9 @@ class App:
         ttk.Label(right,text="Микрофон и выход",style="Title.TLabel").pack(anchor="w")
         self.inputs={};self.outputs={}
         ttk.Label(right,text="01  Вход · ваш настоящий микрофон",style="Panel.TLabel").pack(anchor="w",pady=(7,3))
-        self.input=ttk.Combobox(right,state="readonly");self.input.pack(fill="x")
+        self.input=Choice(right,state="readonly",title="Микрофон · вход");self.input.pack(fill="x")
         ttk.Label(right,text="02  Выход · наушники или виртуальный кабель",style="Panel.TLabel").pack(anchor="w",pady=(7,3))
-        self.output=ttk.Combobox(right,state="readonly");self.output.pack(fill="x")
+        self.output=Choice(right,state="readonly",title="Аудиовыход");self.output.pack(fill="x")
         route=ttk.Frame(right,style="Panel.TFrame");route.pack(fill="x",pady=5)
         self.refresh_btn=ttk.Button(route,text="Обновить",command=self.refresh);self.refresh_btn.pack(side="left")
         self.discord_btn=ttk.Button(route,text="Discord",command=self.setup_discord);self.discord_btn.pack(side="right")
@@ -353,7 +355,7 @@ class App:
         dialog=tk.Toplevel(self.root);dialog.title("Микшер Classic");dialog.transient(self.root);dialog.grab_set()
         body=ttk.Frame(dialog,padding=18);body.pack(fill="both",expand=True)
         ttk.Label(body,text="Второй голос • независимый DSP-слой").pack(anchor="w")
-        picker=ttk.Combobox(body,state="readonly",values=[p[0] for p in choices],width=32)
+        picker=Choice(body,state="readonly",title="Второй голос",values=[p[0] for p in choices],width=32)
         picker.current(choices.index(self.blend[0]) if self.blend and self.blend[0] in choices else 0);picker.pack(fill="x",pady=8)
         value=tk.IntVar(value=self.blend[1] if self.blend else 35)
         ttk.Label(body,text="Доля второго голоса, %").pack(anchor="w")
@@ -375,7 +377,7 @@ class App:
             dialog=tk.Toplevel(self.root);dialog.title("Мониторинг вместе с Discord");dialog.transient(self.root);dialog.grab_set()
             panel=ttk.Frame(dialog,padding=18);panel.pack(fill="both",expand=True)
             ttk.Label(panel,text="Второй выход: только надетые наушники.\nГромкость мониторинга — 50% от основного сигнала.",justify="left").pack(anchor="w")
-            selector=ttk.Combobox(panel,values=list(choices),state="readonly",width=58);selector.pack(fill="x",pady=8)
+            selector=Choice(panel,values=list(choices),state="readonly",title="Наушники для мониторинга",width=42);selector.pack(fill="x",pady=8)
             if choices:selector.current(0)
             else:ttk.Label(panel,text="Отдельные наушники не найдены. Проверьте устройства.").pack(anchor="w")
             confirm=tk.BooleanVar(value=False)
@@ -400,7 +402,7 @@ class App:
             dialog=tk.Toplevel(self.root);dialog.title("Прослушать себя");dialog.transient(self.root);dialog.grab_set()
             panel=ttk.Frame(dialog,padding=18);panel.pack(fill="both",expand=True)
             ttk.Label(panel,text="Наденьте наушники. Discord на время теста не получает звук.").pack(anchor="w")
-            selector=ttk.Combobox(panel,values=choices,state="readonly",width=58);selector.current(0);selector.pack(fill="x",pady=8)
+            selector=Choice(panel,values=choices,state="readonly",title="Наушники для прослушивания",width=42);selector.current(0);selector.pack(fill="x",pady=8)
             def listen():
                 self.preview_route=(self.output.get(),self.gain.get())
                 self.output.set(selector.get());self.safe.set(True);self.gain.set(min(25,self.gain.get()));self.set_gain()
@@ -579,6 +581,17 @@ def main():
                         raise AssertionError("Control clipped at "+size+": "+str(w))
                 if app.preset.size()!=len(PRESETS):raise AssertionError("Voice catalog incomplete")
                 if app.mic_state.get()!="Микрофон выключен" or app.live is not None:raise AssertionError("Mic not off")
+            app.input.configure(values=["Микрофон XLR — WASAPI","USB Headset — MME"])
+            if app.input.filtered("xlr wasapi")!=[0]:raise AssertionError("Device picker filter")
+            app.input.select(0);root.update()
+            if app.input.get()!="Микрофон XLR — WASAPI":raise AssertionError("Device picker selection")
+            app.input.open();root.update()
+            if app.input._dialog is None or not app.input._dialog.winfo_ismapped():raise AssertionError("Device picker popup")
+            app.input._dialog.event_generate("<Escape>");root.update()
+            if app.input._dialog is not None:raise AssertionError("Device picker dismissal")
+            app.input.configure(state="disabled");app.input.select(1)
+            if app.input.current()!=0:raise AssertionError("Disabled device picker")
+            app.input.configure(state="readonly");app.input.set("")
             app.search.set("darth vader")
             if len(app.visible_indices)!=1 or "Вейдер" not in app.voice_name.get():raise AssertionError("Search alias failed")
             app.search.set("not-a-real-voice")
