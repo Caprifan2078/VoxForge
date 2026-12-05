@@ -240,6 +240,9 @@ class DesktopDSP(unittest.TestCase):
                     self.assertEqual(live.health(),(None,live.monitor_error))
                     out=bytearray(FRAME*channels*2)
                     live.callback(source,out,FRAME,None,False)
+                    # Native gain ramps from zero during the first block.
+                    self.assertEqual(array.array("h",out)[-1],6000)
+                    live.callback(source,out,FRAME,None,False)
                     self.assertEqual(array.array("h",out).tolist(),[6000]*(FRAME*channels))
                     monitor=bytearray([255])*(FRAME*2)
                     with self.assertRaises(Audio.CallbackAbort):live.monitor_callback(monitor,FRAME,None,False)
