@@ -28,6 +28,63 @@ class ModePaths(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"widget destroyed"):scope["stop"](app)
         self.assertEqual(events,["audio closed","catalog"])
         self.assertIsNone(app.live);self.assertIsNone(app.active_voice)
+    def test_stop_clears_session_even_if_status_fails(self):
+        from types import SimpleNamespace
+        tree=ast.parse((ROOT/"desktop-lab/app.py").read_text(encoding="utf-8"))
+        node=next(m for n in tree.body if isinstance(n,ast.ClassDef)
+                  for m in n.body if isinstance(m,ast.FunctionDef) and m.name=="stop")
+        scope={}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),"app.py","exec"),scope)
+        for close_error in (False,True):
+            events=[]
+            def close():
+                events.append("audio closed")
+                if close_error:raise OSError("device removed")
+            def status(value):
+                events.append("status")
+                raise RuntimeError("widget destroyed")
+            app=SimpleNamespace(live=SimpleNamespace(close=close),active_voice=1,
+                                status=SimpleNamespace(set=status))
+            with self.assertRaisesRegex(RuntimeError,"widget destroyed"):scope["stop"](app)
+            self.assertEqual(events,["audio closed","status"])
+            self.assertIsNone(app.live);self.assertIsNone(app.active_voice)
+
+    def test_poll_closes_audio_and_reschedules_on_ui_error(self):
+        from types import SimpleNamespace
+        tree=ast.parse((ROOT/"desktop-lab/app.py").read_text(encoding="utf-8"))
+        node=next(m for n in tree.body if isinstance(n,ast.ClassDef)
+                  for m in n.body if isinstance(m,ast.FunctionDef) and m.name=="poll")
+        scope={}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),"app.py","exec"),scope)
+        events=[]
+        class BrokenMeter:
+            def __setitem__(self,key,value):raise RuntimeError("widget destroyed")
+        app=SimpleNamespace(live=SimpleNamespace(health=lambda:(None,None),input_peak=.2),
+                            meter=BrokenMeter(),root=SimpleNamespace(after=lambda ms,fn:events.append(("after",ms))))
+        app.poll=lambda:scope["poll"](app)
+        def stop():
+            events.append("audio closed");app.live=None
+            raise OSError("cleanup widget failed")
+        app.stop=stop
+        with self.assertRaisesRegex(RuntimeError,"widget destroyed"):app.poll()
+        self.assertEqual(events,["audio closed",("after",250)])
+        self.assertIsNone(app.live)
+
+    def test_quit_destroys_window_even_when_stop_fails(self):
+        from types import SimpleNamespace
+        tree=ast.parse((ROOT/"desktop-lab/app.py").read_text(encoding="utf-8"))
+        node=next(m for n in tree.body if isinstance(n,ast.ClassDef)
+                  for m in n.body if isinstance(m,ast.FunctionDef) and m.name=="quit")
+        scope={}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),"app.py","exec"),scope)
+        events=[]
+        def stop():
+            events.append("stop")
+            raise RuntimeError("UI cleanup failed")
+        app=SimpleNamespace(wav_job=None,stop=stop,root=SimpleNamespace(destroy=lambda:events.append("destroy")))
+        with self.assertRaisesRegex(RuntimeError,"UI cleanup failed"):scope["quit"](app)
+        self.assertEqual(events,["stop","destroy"])
+
     def test_both_modes(self):
         for path in (ROOT/"desktop-lab/app.py",ROOT/"neural-voice/studio.py"):
             fn=helper(path)
