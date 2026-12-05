@@ -66,7 +66,7 @@ final class UiStyle {
         EditText search=new EditText(context);search.setSingleLine(true);search.setHint("Поиск");field(search);
         if(names.length>8)panel.addView(search,new LinearLayout.LayoutParams(-1,dp(panel,46)));
         ScrollView scroll=new ScrollView(context);LinearLayout rows=new LinearLayout(context);rows.setOrientation(LinearLayout.VERTICAL);scroll.addView(rows);
-        int height=Math.min(dp(panel,360),Math.max(dp(panel,120),panel.getResources().getDisplayMetrics().heightPixels/3));
+        int height=Math.min(dp(panel,360),Math.max(dp(panel,80),panel.getResources().getDisplayMetrics().heightPixels/3));
         panel.addView(scroll,new LinearLayout.LayoutParams(-1,height));
         Runnable refresh=()->{
             rows.removeAllViews();
@@ -92,7 +92,7 @@ final class UiStyle {
         Window window=dialog.getWindow();
         if(window!=null){window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);}
         dialog.show();
-        if(window!=null)window.setLayout(Math.min(dp(panel,520),panel.getResources().getDisplayMetrics().widthPixels-dp(panel,24)),-2);
+        if(window!=null)window.setLayout(Math.min(dp(panel,520),Math.max(dp(panel,220),panel.getResources().getDisplayMetrics().widthPixels-dp(panel,24))),-2);
     }
     static final class Choice extends Button {
         private final String title;private final String[] names;private int selected=0;private Selection callback;

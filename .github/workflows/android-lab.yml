@@ -225,6 +225,7 @@ jobs:
             python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/studio.xml'); n=next(n for n in x.iter('node') if 'Попробовать на примере' in n.get('text','')); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-sample
             adb shell input tap $(cat /tmp/voxlab-sample)
             python3 android-lab/qa/neural_studio_ui.py
+            python3 android-lab/qa/compact_ui.py
             adb shell am force-stop org.voxforge.lab
             adb shell am start -W -n org.voxforge.lab/.MainActivity
             adb shell pidof org.voxforge.lab

@@ -60,7 +60,12 @@ public final class MainActivity extends Activity {
                 dp(12)+i.getSystemWindowInsetRight(),dp(8)+i.getSystemWindowInsetBottom());return i;
         });
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
-        shell.addView(root);
+        android.content.res.Configuration config=getResources().getConfiguration();
+        boolean compact=config.screenHeightDp<600||config.fontScale>1.2f;
+        if(compact){
+            ScrollView full=new ScrollView(this);full.setFillViewport(true);full.addView(root);
+            shell.addView(full,new LinearLayout.LayoutParams(-1,0,1));
+        }else shell.addView(root);
         shell.setFocusableInTouchMode(true);shell.requestFocus();
         TextView title=text("VoxForge",27,0xff69e4d7);title.setId(R.id.main_title);root.addView(title);
         root.addView(text("CLASSIC · OFFLINE  /  Голосовая студия",13,0xffb7c8d8));
@@ -90,8 +95,12 @@ public final class MainActivity extends Activity {
         LinearLayout filters=new LinearLayout(this);filters.setGravity(android.view.Gravity.CENTER_VERTICAL);root.addView(filters);
         EditText search=new EditText(this);search.setId(R.id.voice_search);search.setSingleLine(true);search.setTextSize(14);search.setHint("Поиск голоса");UiStyle.field(search);filters.addView(search,new LinearLayout.LayoutParams(0,dp(46),3));
         CheckBox favorites=new CheckBox(this);favorites.setText("★");favorites.setContentDescription("Только избранные");filters.addView(favorites,new LinearLayout.LayoutParams(0,dp(46),1));
-        ScrollView scroll=new ScrollView(this);shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout library=new LinearLayout(this);library.setOrientation(LinearLayout.VERTICAL);scroll.addView(library);
+        LinearLayout library=new LinearLayout(this);library.setOrientation(LinearLayout.VERTICAL);
+        if(compact)root.addView(library);
+        else{
+            ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.addView(library);
+            shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        }
         TextView libraryTitle=text("БИБЛИОТЕКА  ·  "+VoiceCatalog.ALL.length,14,0xffb7c8d8);libraryTitle.setPadding(dp(4),dp(8),0,dp(4));library.addView(libraryTitle);
         UiStyle.Choice category=new UiStyle.Choice(this,"Категория",new String[]{"Все голоса","Обычные","Персонажи","Кино","Мультфильмы","Аниме","Игры","Пародии"});library.addView(category);
         category.onChange(n->{if(picker!=null)picker.category(n);});
@@ -136,8 +145,13 @@ public final class MainActivity extends Activity {
         for(SeekBar slider:new SeekBar[]{p,f,mix,g})UiStyle.slider(slider);
         p.setContentDescription("Высота голоса");f.setContentDescription("Форманты");
         mix.setContentDescription("Интенсивность шумоподавления");g.setContentDescription("Громкость мониторинга");
-        Button reset=new Button(this);reset.setText("Сброс настроек звука");UiStyle.action(reset,false,false);advanced.addView(reset);
-        reset.setOnClickListener(v->{VoiceCatalog.Settings old=settings;settings=new VoiceCatalog.Settings(0,0,1,old.effect);p.setProgress(12);f.setProgress(6);mix.setProgress(100);g.setProgress(25);});
+        Button reset=new Button(this);reset.setText("Восстановить параметры голоса");UiStyle.action(reset,false,false);advanced.addView(reset);
+        reset.setOnClickListener(v->{
+            VoiceCatalog.Voice chosen=VoiceCatalog.ALL[voiceIndex];
+            settings=VoiceCatalog.settings(chosen);
+            p.setProgress(chosen.pitch+12);f.setProgress(chosen.formant+6);mix.setProgress(chosen.mix);
+            gain=.25f;g.setProgress(25);volume.setText("Громкость: 25%");
+        });
         advanced.addView(text("48 кГц • кадры 10 мс • локально, без записи и Интернета. Не системный микрофон. Быстрые режимы экспериментальные. Голоса одного движка можно менять на ходу. Смена движка требует остановки.",14,0xffb7c8d8));
         library.addView(catalog);
         picker=new VoicePicker(this,index->{

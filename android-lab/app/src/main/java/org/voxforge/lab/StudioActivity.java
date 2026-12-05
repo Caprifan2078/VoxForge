@@ -50,8 +50,8 @@ public final class StudioActivity extends Activity {
             raw=new File(directory,"capture.pcm");original=new File(directory,"original.wav");processed=new File(directory,"processed.wav");
         }catch(IOException e){Toast.makeText(this,"Нет доступа к кэшу",Toast.LENGTH_LONG).show();finish();return;}
         ScrollView scroll=new ScrollView(this);LinearLayout root=new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(20),dp(20),dp(20),dp(20));root.setBackgroundColor(0xff101923);
-        root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(20)+i.getSystemWindowInsetLeft(),dp(20)+i.getSystemWindowInsetTop(),dp(20)+i.getSystemWindowInsetRight(),dp(20)+i.getSystemWindowInsetBottom());return i;});
+        root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(12),dp(12),dp(12),dp(12));root.setBackgroundColor(0xff101923);
+        root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(12)+i.getSystemWindowInsetLeft(),dp(12)+i.getSystemWindowInsetTop(),dp(12)+i.getSystemWindowInsetRight(),dp(12)+i.getSystemWindowInsetBottom());return i;});
         scroll.addView(root);setContentView(scroll);
         TextView title=label("VOXFORGE / STUDIO",25);title.setTextColor(0xff69e4d7);title.setTypeface(null,android.graphics.Typeface.BOLD);root.addView(title);
         TextView subtitle=label("Запись и обработка · локально",13);subtitle.setTextColor(0xffb7c8d8);root.addView(subtitle);
