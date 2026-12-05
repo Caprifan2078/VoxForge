@@ -133,15 +133,15 @@ public final class MainActivity extends Activity {
         oboeInput=new CheckBox(this);oboeInput.setText("Oboe: экспериментальный захват микрофона");oboeInput.setTextColor(Color.WHITE);
         advanced.addView(oboeInput);
         TextView pitchLabel=text("Высота: 0 полутонов",16,Color.WHITE);advanced.addView(pitchLabel);
-        SeekBar p=new SeekBar(this);p.setMax(24);p.setProgress(12);advanced.addView(p);
+        SeekBar p=new SeekBar(this);p.setMax(96);p.setProgress(48);advanced.addView(p);
         p.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onProgressChanged(SeekBar s,int n,boolean user){if(user)settings=settings.withPitch(n-12);pitchLabel.setText("Высота: "+(n-12)+" полутонов");}
+            public void onProgressChanged(SeekBar s,int n,boolean user){if(user)settings=settings.withPitch(VoiceCatalog.pitchValue(n));pitchLabel.setText("Высота: "+VoiceCatalog.pitchValue(n)+" полутонов");}
             public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
         });
         TextView timbre=text("Тембр: 0 полутонов",16,Color.WHITE);advanced.addView(timbre);
-        SeekBar f=new SeekBar(this);f.setMax(12);f.setProgress(6);advanced.addView(f);
+        SeekBar f=new SeekBar(this);f.setMax(48);f.setProgress(24);advanced.addView(f);
         f.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onProgressChanged(SeekBar s,int n,boolean user){if(user)settings=settings.withFormant(n-6);timbre.setText("Тембр: "+(n-6)+" полутонов");}
+            public void onProgressChanged(SeekBar s,int n,boolean user){if(user)settings=settings.withFormant(VoiceCatalog.formantValue(n));timbre.setText("Тембр: "+VoiceCatalog.formantValue(n)+" полутонов");}
             public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
         });
         TextView strength=text("Очистка: 100%",16,Color.WHITE);advanced.addView(strength);
@@ -153,6 +153,9 @@ public final class MainActivity extends Activity {
         mode.onChange(n->{
             boolean pitchEnabled=n>=2, noiseEnabled=n==1||n==3||n==5||n==7||n==9;
             p.setEnabled(pitchEnabled);f.setEnabled(pitchEnabled);mix.setEnabled(noiseEnabled);
+            if(worker==null&&mixIndex>=0&&!VoiceCatalog.mixerCompatible(n,mixIndex)){
+                mixIndex=-1;mixButton.setText("Микшер · выкл.");status.setText("Второй голос отключён: изменился движок.");
+            }
         });
         for(SeekBar slider:new SeekBar[]{p,f,mix})UiStyle.slider(slider);
         p.setContentDescription("Высота голоса");f.setContentDescription("Форманты");
@@ -161,7 +164,7 @@ public final class MainActivity extends Activity {
         reset.setOnClickListener(v->{
             VoiceCatalog.Voice chosen=VoiceCatalog.ALL[voiceIndex];
             settings=VoiceCatalog.settings(chosen);
-            p.setProgress(chosen.pitch+12);f.setProgress(chosen.formant+6);mix.setProgress(chosen.mix);
+            p.setProgress(VoiceCatalog.pitchProgress(chosen.pitch));f.setProgress(VoiceCatalog.formantProgress(chosen.formant));mix.setProgress(chosen.mix);
             gain=monitorLevel.getMax()==10?.10f:.25f;monitorLevel.setProgress(Math.round(gain*100));updateMonitorLabel();
         });
         advanced.addView(text("48 кГц • кадры 10 мс • локально, без записи и Интернета. Не системный микрофон. Быстрые режимы экспериментальные. Голоса одного движка можно менять на ходу. Смена движка требует остановки.",14,0xffb7c8d8));
@@ -171,7 +174,7 @@ public final class MainActivity extends Activity {
             stopDemo();voiceIndex=index;VoiceCatalog.Voice v=VoiceCatalog.ALL[index];
             settings=VoiceCatalog.settings(v);
             if(worker==null)mode.setSelection(VoiceCatalog.classicEngine(mode.getSelectedItemPosition())&&v.mode==4?mode.getSelectedItemPosition():v.mode);
-            p.setProgress(v.pitch+12);f.setProgress(v.formant+6);mix.setProgress(v.mix);
+            p.setProgress(VoiceCatalog.pitchProgress(v.pitch));f.setProgress(VoiceCatalog.formantProgress(v.formant));mix.setProgress(v.mix);
             selectedVoice.setText("Выбран: "+v.name);updateFavorite();
             getPreferences(MODE_PRIVATE).edit().putInt("voice",index).apply();
         });catalog.addView(picker);picker.select(getPreferences(MODE_PRIVATE).getInt("voice",0));
@@ -206,15 +209,19 @@ public final class MainActivity extends Activity {
             });
             UiStyle.slider(slider);UiStyle.sheet(this,VoiceCatalog.ALL[mixIndex].name,"Баланс меняется во время LIVE",panel,null,"Готово",null);return;
         }
-        String[] names=new String[VoiceCatalog.ALL.length-1];names[0]="Выключить микшер";
-        for(int i=2;i<VoiceCatalog.ALL.length;i++)names[i-1]=VoiceCatalog.ALL[i].name;
-        UiStyle.choose(this,"Второй голос","Выберите голос для смешивания",names,mixIndex<0?0:mixIndex-1,n->{
+        final int engine=mode.getSelectedItemPosition();
+        java.util.ArrayList<Integer> indices=new java.util.ArrayList<>();
+        indices.add(-1);
+        for(int i=2;i<VoiceCatalog.ALL.length;i++)if(VoiceCatalog.mixerCompatible(engine,i))indices.add(i);
+        String[] names=new String[indices.size()];names[0]="Выключить микшер";
+        for(int i=1;i<indices.size();i++)names[i]=VoiceCatalog.ALL[indices.get(i)].name;
+        UiStyle.choose(this,"Второй голос","Совместимые голоса · тот же DSP",names,Math.max(0,indices.indexOf(mixIndex)),n->{
             if(n==0){mixIndex=-1;mixButton.setText("Микшер · выкл.");return;}
-            int next=n+1;SeekBar slider=new SeekBar(this);slider.setMax(100);slider.setProgress(mixPercent);
+            int next=indices.get(n);SeekBar slider=new SeekBar(this);slider.setMax(100);slider.setProgress(mixPercent);
             LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(20),dp(10),dp(20),dp(10));
             TextView label=text("Второй голос: "+mixPercent+"%",16,Color.WHITE);panel.addView(label);panel.addView(slider);
             slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar s,int v,boolean u){label.setText("Второй голос: "+v+"%");}public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}});
-            UiStyle.slider(slider);UiStyle.sheet(this,names[n],"Выберите долю второго голоса",panel,"Отмена","Применить",()->{mixIndex=next;mixPercent=slider.getProgress();mixButton.setText("Микшер · "+mixPercent+"%");});
+            UiStyle.slider(slider);UiStyle.sheet(this,names[n],"Выберите долю второго голоса",panel,"Отмена","Применить",()->{if(worker!=null||mode.getSelectedItemPosition()!=engine||!VoiceCatalog.mixerCompatible(engine,next))return;mixIndex=next;mixPercent=slider.getProgress();mixButton.setText("Микшер · "+mixPercent+"%");});
         });
     }
     private void updateFavorite(){if(picker==null)return;boolean saved=picker.favorite(voiceIndex);favorite.setText(saved?"★":"☆");favorite.setContentDescription(saved?"Убрать из избранного":"Добавить в избранное");}
@@ -322,7 +329,7 @@ public final class MainActivity extends Activity {
         if(requested>=0&&d==null){selectedRoute=-2;status.setText("Аудиовыход изменился. Выберите снова.");return;}
         boolean speaker=d!=null&&d.getType()==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
         int selected=mode.getSelectedItemPosition();
-        if(mixIndex>=0&&!VoiceCatalog.classicEngine(selected)){status.setText("Микшер требует Classic DSP без шумоподавления");return;}
+        if(mixIndex>=0&&!VoiceCatalog.mixerCompatible(selected,mixIndex)){status.setText("Микшер требует Classic DSP без шумоподавления");return;}
         mixButton.setEnabled(mixIndex>=0);
         boolean useOboe=oboeInput.isChecked()&&!speaker;oboeInput.setEnabled(false);
         stopDemo();liveMode=selected;picker.setLiveMode(selected);demo.setEnabled(false);favorite.setEnabled(false);routeGuard.reset();synchronized(outputGate){monitorMute.reset();}muteButton.setText("Без звука");muteButton.setEnabled(d!=null);running=true;studio.setEnabled(false);start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);routeButton.setEnabled(false);

@@ -187,7 +187,9 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(catalog[0][1],0)
         self.assertEqual(catalog[1][1],1)
         for p in catalog[2:]:
-            self.assertEqual((p[1],p[4]),(4,0),p[0])
+            self.assertEqual(p[4],0,p[0])
+            self.assertEqual(p[1],8 if p[0]=="Мягкий бас · F0" else 4,p[0])
+        self.assertIn(("Мягкий бас · F0",8,-3.75,-2.25,0,0),catalog)
     def test_multiple_cables_explicit_selection(self):
         rows=[(0,"XLR Interface",0,"WASAPI",2,0),(1,"CABLE Input",0,"WASAPI",0,2),(2,"CABLE Output",0,"WASAPI",2,0),(3,"CABLE-A Input",0,"WASAPI",0,2),(4,"CABLE-A Output",0,"WASAPI",2,0)]
         self.assertIsNone(discord_output(rows,0))

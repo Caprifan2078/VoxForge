@@ -35,11 +35,12 @@ public final class StudioActivity extends Activity {
         if(subtitle!=null){TextView info=label(subtitle,12);info.setTextColor(0xffb7c8d8);info.setPadding(0,dp(4),0,dp(6));panel.addView(info);}
         return panel;
     }
-    private SeekBar slider(LinearLayout root,String name,int min,int max,int value){
+    private SeekBar slider(LinearLayout root,String name,int min,int max,int value){return slider(root,name,min,max,value,1);}
+    private SeekBar slider(LinearLayout root,String name,int min,int max,int value,int steps){
         TextView t=label(name+": "+value,16);root.addView(t);
-        SeekBar s=new SeekBar(this);s.setMax(max-min);s.setProgress(value-min);s.setContentDescription(name);UiStyle.slider(s);root.addView(s);
+        SeekBar s=new SeekBar(this);s.setMax((max-min)*steps);s.setProgress((value-min)*steps);s.setContentDescription(name);UiStyle.slider(s);root.addView(s);
         s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onProgressChanged(SeekBar bar,int v,boolean user){t.setText(name+": "+(v+min));}
+            public void onProgressChanged(SeekBar bar,int v,boolean user){t.setText(name+": "+(steps==1?Integer.toString(v+min):Float.toString(v/(float)steps+min)));}
             public void onStartTrackingTouch(SeekBar b){} public void onStopTrackingTouch(SeekBar b){}
         });return s;
     }
@@ -67,9 +68,9 @@ public final class StudioActivity extends Activity {
         Button settings=button(processing,"Ручные настройки ⌄",()->advanced.setVisibility(advanced.getVisibility()==android.view.View.VISIBLE?android.view.View.GONE:android.view.View.VISIBLE));
         processing.addView(advanced);
         mode=new UiStyle.Choice(this,"Движок",new String[]{"Оригинал","RNNoise","Signalsmith — студия","Гибрид — студия","Signalsmith — LIVE","Гибрид — LIVE","Адаптивные форманты","Адаптивные форманты + очистка","Отслеживание F0","Отслеживание F0 + очистка"});mode.setSelection(3);advanced.addView(mode);
-        pitch=slider(advanced,"Высота", -12,12,0);formant=slider(advanced,"Тембр",-6,6,0);mix=slider(advanced,"Очистка, %",0,100,100);
+        pitch=slider(advanced,"Высота", -12,12,0,4);formant=slider(advanced,"Тембр",-6,6,0,4);mix=slider(advanced,"Очистка, %",0,100,100);
         voice.onChange(n->{
-            VoiceCatalog.Voice v=VoiceCatalog.ALL[n];effect=v.effect;mode.setSelection(v.mode);pitch.setProgress(v.pitch+12);formant.setProgress(v.formant+6);mix.setProgress(v.mix);
+            VoiceCatalog.Voice v=VoiceCatalog.ALL[n];effect=v.effect;mode.setSelection(v.mode);pitch.setProgress(VoiceCatalog.pitchProgress(v.pitch));formant.setProgress(VoiceCatalog.formantProgress(v.formant));mix.setProgress(v.mix);
         });
         voice.setSelection(VoiceCatalog.valid(getIntent().getIntExtra("voice",0)));
         render=button(processing,"Обработать запись",this::render);
@@ -156,7 +157,7 @@ public final class StudioActivity extends Activity {
     }
     private void render(){
         if(worker!=null||samples<=0||player!=null||!visible)return;
-        final int m=mode.getSelectedItemPosition(),p=pitch.getProgress()-12,f=formant.getProgress()-6;
+        final int m=mode.getSelectedItemPosition();final float p=VoiceCatalog.pitchValue(pitch.getProgress()),f=VoiceCatalog.formantValue(formant.getProgress());
         final float strength=mix.getProgress()/100f;final int fx=effect;
         final String chosen=VoiceCatalog.ALL[voice.getSelectedItemPosition()].name+" (тон "+p+", тембр "+f+")";
         final int count=samples;cancel=false;status.setText("Обработка…");
