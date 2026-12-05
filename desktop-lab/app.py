@@ -8,7 +8,7 @@ import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
 from live import Live, export_clip, start_render_task
 from ui import Choice, install_theme, device_parts, notice, edit_preset, preset_values
-from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label
+from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label, tested_profile_hint
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
@@ -316,7 +316,10 @@ class App:
         p=self.presets[index]
         self.sync_tuning(index)
         self.favorite_btn.configure(text="★" if p[0].casefold() in self.favorites else "☆")
-        self.voice_name.set(("LIVE · " if self.live is not None else "")+p[0]+"\n"+dsp_mode_label(effective_preset(p,self.dsp_profile)[1]))
+        label=("LIVE · " if self.live is not None else "")+p[0]+"\n"+dsp_mode_label(effective_preset(p,self.dsp_profile)[1])
+        hint=tested_profile_hint(p) if index<len(PRESETS) and (self.tune_pitch.get(),self.tune_formant.get())==(p[2],p[3]) else None
+        if hint and self.live is None and hint[0]!=self.dsp_profile:label+="\n"+hint[1]
+        self.voice_name.set(label)
     def change_voice(self):
         if not self.preset.curselection():return
         index=self.selected_index()

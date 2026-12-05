@@ -109,8 +109,9 @@ public final class MainActivity extends Activity {
         });
         TextView selectedVoice=text("Выбран: Оригинал",18,0xffedf5fb);selectedVoice.setTypeface(null,android.graphics.Typeface.BOLD);selectedVoice.setMaxLines(2);root.addView(selectedVoice);
         TextView selectedEngine=text(VoiceCatalog.engineLabel(0),13,0xffb7c8d8);root.addView(selectedEngine);
+        Runnable refreshEngine=()->{int n=mode==null?0:mode.getSelectedItemPosition();String hint=VoiceCatalog.testedEngineHint(VoiceCatalog.ALL[voiceIndex],settings,n);selectedEngine.setText(VoiceCatalog.engineLabel(n)+(hint.isEmpty()?"":"\n"+hint));};
         LinearLayout audition=new LinearLayout(this);root.addView(audition);
-        demo=new Button(this);demo.setAllCaps(false);demo.setId(R.id.preview_voice);demo.setText("▶ Послушать пример");audition.addView(demo,new LinearLayout.LayoutParams(0,dp(48),3));demo.setOnClickListener(v->playDemo());UiStyle.action(demo,false,false);
+        demo=new Button(this);demo.setAllCaps(false);demo.setId(R.id.preview_voice);demo.setText("▶ Пример пресета");audition.addView(demo,new LinearLayout.LayoutParams(0,dp(48),3));demo.setOnClickListener(v->playDemo());UiStyle.action(demo,false,false);
         favorite=new Button(this);favorite.setAllCaps(false);favorite.setId(R.id.favorite_voice);favorite.setText("☆");audition.addView(favorite,new LinearLayout.LayoutParams(0,dp(48),1));
         UiStyle.action(favorite,false,false);
         favorite.setOnClickListener(v->{picker.toggleFavorite(voiceIndex);updateFavorite();});
@@ -136,23 +137,23 @@ public final class MainActivity extends Activity {
         TextView pitchLabel=text("Высота: 0 полутонов",16,Color.WHITE);advanced.addView(pitchLabel);
         SeekBar p=new SeekBar(this);p.setMax(96);p.setProgress(48);advanced.addView(p);
         p.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onProgressChanged(SeekBar s,int n,boolean user){if(user)settings=settings.withPitch(VoiceCatalog.pitchValue(n));pitchLabel.setText("Высота: "+VoiceCatalog.pitchValue(n)+" полутонов");}
+            public void onProgressChanged(SeekBar s,int n,boolean user){if(user){settings=settings.withPitch(VoiceCatalog.pitchValue(n));refreshEngine.run();}pitchLabel.setText("Высота: "+VoiceCatalog.pitchValue(n)+" полутонов");}
             public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
         });
         TextView timbre=text("Тембр: 0 полутонов",16,Color.WHITE);advanced.addView(timbre);
         SeekBar f=new SeekBar(this);f.setMax(48);f.setProgress(24);advanced.addView(f);
         f.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onProgressChanged(SeekBar s,int n,boolean user){if(user)settings=settings.withFormant(VoiceCatalog.formantValue(n));timbre.setText("Тембр: "+VoiceCatalog.formantValue(n)+" полутонов");}
+            public void onProgressChanged(SeekBar s,int n,boolean user){if(user){settings=settings.withFormant(VoiceCatalog.formantValue(n));refreshEngine.run();}timbre.setText("Тембр: "+VoiceCatalog.formantValue(n)+" полутонов");}
             public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
         });
         TextView strength=text("Очистка: 100%",16,Color.WHITE);advanced.addView(strength);
         SeekBar mix=new SeekBar(this);mix.setMax(100);mix.setProgress(100);advanced.addView(mix);
         mix.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onProgressChanged(SeekBar s,int n,boolean user){if(user)settings=settings.withMix(n/100f);strength.setText("Очистка: "+n+"%");}
+            public void onProgressChanged(SeekBar s,int n,boolean user){if(user){settings=settings.withMix(n/100f);refreshEngine.run();}strength.setText("Очистка: "+n+"%");}
             public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
         });
         mode.onChange(n->{
-            selectedEngine.setText(VoiceCatalog.engineLabel(n));
+            refreshEngine.run();
             boolean pitchEnabled=n>=2, noiseEnabled=n==1||n==3||n==5||n==7||n==9||n==11;
             p.setEnabled(pitchEnabled);f.setEnabled(pitchEnabled);mix.setEnabled(noiseEnabled);
             if(worker==null&&mixIndex>=0&&!VoiceCatalog.mixerCompatible(n,mixIndex)){
@@ -165,7 +166,7 @@ public final class MainActivity extends Activity {
         Button reset=new Button(this);reset.setText("Восстановить параметры голоса");UiStyle.action(reset,false,false);advanced.addView(reset);
         reset.setOnClickListener(v->{
             VoiceCatalog.Voice chosen=VoiceCatalog.ALL[voiceIndex];
-            settings=VoiceCatalog.settings(chosen);
+            settings=VoiceCatalog.settings(chosen);refreshEngine.run();
             p.setProgress(VoiceCatalog.pitchProgress(chosen.pitch));f.setProgress(VoiceCatalog.formantProgress(chosen.formant));mix.setProgress(chosen.mix);
             gain=monitorLevel.getMax()==10?.10f:.25f;monitorLevel.setProgress(Math.round(gain*100));updateMonitorLabel();
         });
@@ -177,7 +178,7 @@ public final class MainActivity extends Activity {
             settings=VoiceCatalog.settings(v);
             if(worker==null)mode.setSelection(VoiceCatalog.classicEngine(mode.getSelectedItemPosition())&&v.mode==4?mode.getSelectedItemPosition():v.mode);
             p.setProgress(VoiceCatalog.pitchProgress(v.pitch));f.setProgress(VoiceCatalog.formantProgress(v.formant));mix.setProgress(v.mix);
-            selectedVoice.setText("Выбран: "+v.name);updateFavorite();
+            selectedVoice.setText("Выбран: "+v.name);refreshEngine.run();updateFavorite();
             getPreferences(MODE_PRIVATE).edit().putInt("voice",index).apply();
         });catalog.addView(picker);picker.select(getPreferences(MODE_PRIVATE).getInt("voice",0));
         search.addTextChangedListener(new android.text.TextWatcher(){

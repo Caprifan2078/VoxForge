@@ -7,6 +7,14 @@ import wave
 from features import *
 
 class FeatureTests(unittest.TestCase):
+    def test_measured_hints(self):
+        bass=("Глубокий бас",4,-5,-3,0,0)
+        vader=("Дарт Вейдер · стиль",4,-7,-3,0,10)
+        self.assertEqual(tested_profile_hint(bass)[0],"tracked")
+        self.assertEqual(tested_profile_hint(vader)[0],"fast")
+        self.assertIsNone(tested_profile_hint(("Глубокий бас",4,-4,-3,0,0)))
+        self.assertIsNone(tested_profile_hint(("Дарт Вейдер · стиль",4,-7,-3,0,0)))
+        self.assertIsNone(tested_profile_hint(("Робот",4,-2,-1,0,1)))
     def test_dsp_labels(self):
         self.assertEqual(len(DSP_MODE_INFO),12)
         self.assertEqual(dsp_mode_label(8),"F0 · DSP 50 мс")

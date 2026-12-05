@@ -39,6 +39,10 @@ public final class VoiceSearchTest {
         req(VoiceCatalog.ALL[24].effect==10&&VoiceCatalog.ALL[28].effect==11,"dedicated character effects");
         req(VoiceCatalog.classic(16)&&!VoiceCatalog.classic(20),"categories");
         req(VoiceCatalog.engineLabels().length==12&&VoiceCatalog.engineLabel(8).equals("F0 · DSP 50 мс")&&VoiceCatalog.engineDelayMs(11)==100,"engine metadata");
+        req(VoiceCatalog.testedEngineHint(VoiceCatalog.ALL[2],VoiceCatalog.settings(VoiceCatalog.ALL[2]),4).contains("F0"),"bass recommendation");
+        req(VoiceCatalog.testedEngineHint(VoiceCatalog.ALL[2],VoiceCatalog.settings(VoiceCatalog.ALL[2]),8).isEmpty(),"bass already selected");
+        req(VoiceCatalog.testedEngineHint(VoiceCatalog.ALL[2],VoiceCatalog.settings(VoiceCatalog.ALL[2]).withPitch(-4),4).isEmpty(),"modified preset no recommendation");
+        req(VoiceCatalog.testedEngineHint(VoiceCatalog.ALL[24],VoiceCatalog.settings(VoiceCatalog.ALL[24]),2).contains("быстрый"),"Vader recommendation");
         req(VoiceCatalog.ALL.length==46,"expanded pack");
         req(match(24,"darth vader")&&VoiceCatalog.inCategory(24,3),"movie pack");
         req(match(33,"naruto")&&VoiceCatalog.inCategory(33,5),"anime pack");

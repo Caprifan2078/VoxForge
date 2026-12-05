@@ -282,6 +282,13 @@ def dsp_mode_label(mode):
     name,delay=DSP_MODE_INFO[mode]
     return f"{name} · DSP {delay} мс"
 
+def tested_profile_hint(preset):
+    """Only exact presets with comparatively strong exploratory WER evidence."""
+    p=validate_preset(preset)
+    if p==("Глубокий бас",4,-5,-3,0,0):return "tracked","По тесту речи: F0"
+    if p==("Дарт Вейдер · стиль",4,-7,-3,0,10):return "fast","По тесту речи: быстрый"
+    return None
+
 def effective_preset(preset,profile="fast"):
     """Map only ordinary fast presets; explicit custom engines stay intact."""
     p=validate_preset(preset)

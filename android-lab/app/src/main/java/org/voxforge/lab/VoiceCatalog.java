@@ -25,6 +25,12 @@ final class VoiceCatalog {
     private static final int[] ENGINE_DELAY_MS={0,10,140,150,50,60,50,60,50,60,90,100};
     static int engineDelayMs(int mode){if(mode<0||mode>=ENGINE_DELAY_MS.length)throw new IllegalArgumentException("DSP mode");return ENGINE_DELAY_MS[mode];}
     static String engineLabel(int mode){return ENGINE_NAMES[mode]+" · DSP "+engineDelayMs(mode)+" мс";}
+    static String testedEngineHint(Voice v,Settings cfg,int mode){
+        if(cfg.pitch!=v.pitch||cfg.formant!=v.formant||cfg.effect!=v.effect||cfg.mix!=0)return "";
+        if(v.id.equals("bass")&&mode!=8)return "По тесту речи: F0";
+        if(v.id.equals("vader")&&mode!=4)return "По тесту речи: быстрый";
+        return "";
+    }
     static String[] engineLabels(){String[] a=new String[ENGINE_NAMES.length];for(int i=0;i<a.length;i++)a[i]=engineLabel(i);return a;}
     static boolean classicEngine(int mode){return mode==2||mode==4||mode==6||mode==8||mode==10;}
     static boolean canSwitch(int activeMode,int index){
