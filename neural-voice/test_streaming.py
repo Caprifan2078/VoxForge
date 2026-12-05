@@ -249,6 +249,36 @@ class StreamingTests(unittest.TestCase):
             preflight_model_profile(model,ref,FAST,.25,True,False,lambda:len(model.calls)>=4,clock=clock())
         self.assertEqual(len(model.calls),4)
 
+    def test_preflight_includes_pcm_transport_budget(self):
+        import streaming
+        from unittest.mock import patch
+        actual_resample=streaming.resample_poly
+        for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            budget=c.hop_ms/1000
+            for channels in (1,2):
+                for cost,eligible in ((.65,True),(.75,False)):
+                    with self.subTest(profile=c,channels=channels,cost=cost):
+                        now=[0.];events=[]
+                        def resample(x,up,down,**kwargs):
+                            events.append((up,down))
+                            now[0]+=.04*budget
+                            return actual_resample(x,up,down,**kwargs)
+                        def model(x,i):
+                            self.assertEqual(x.shape,(c.window,))
+                            self.assertEqual(x.dtype,np.float32)
+                            now[0]+=cost*budget
+                            events.append("model")
+                            return x.copy()
+                        ref=np.full(c.window,.15,dtype=np.float32)
+                        baseline=probe_profile(model,ref,c,clock=lambda:now[0])
+                        self.assertTrue(baseline["eligible"])
+                        events.clear()
+                        with patch.object(streaming,"resample_poly",side_effect=resample):
+                            result=probe_profile(model,ref,c,clock=lambda:now[0],transport_channels=channels)
+                        self.assertEqual(result["eligible"],eligible)
+                        self.assertAlmostEqual(result["max_seconds"],(cost+.08)*budget)
+                        self.assertEqual(events,[(320,147)]+[(147,320),"model",(320,147)]*4)
+
     def test_preflight_leading_silence(self):
         ref=np.concatenate((np.zeros(2*RATE,dtype=np.float32),np.full(FAST.window,.2,dtype=np.float32),np.zeros(RATE,dtype=np.float32)))
         calls=[]
