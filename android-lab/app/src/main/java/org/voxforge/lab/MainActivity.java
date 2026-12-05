@@ -46,6 +46,7 @@ public final class MainActivity extends Activity {
     private MediaPlayer preview;
     private int voiceIndex=0;
     private TextView status, meter;
+    private ProgressBar signal;
     private int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
     private TextView text(String s,int size,int color){
         TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;
@@ -63,7 +64,9 @@ public final class MainActivity extends Activity {
         shell.setFocusableInTouchMode(true);shell.requestFocus();
         TextView title=text("VoxForge",27,0xff69e4d7);title.setId(R.id.main_title);root.addView(title);
         root.addView(text("CLASSIC · OFFLINE  /  Голосовая студия",13,0xffb7c8d8));
-        status=text("Готов к запуску",14,Color.WHITE);root.addView(status);
+        LinearLayout liveCard=new LinearLayout(this);liveCard.setOrientation(LinearLayout.VERTICAL);liveCard.setBackground(UiStyle.bg(liveCard,0xff172431,0xff304252));liveCard.setPadding(dp(9),dp(6),dp(9),dp(6));
+        LinearLayout.LayoutParams liveCardLp=new LinearLayout.LayoutParams(-1,-2);liveCardLp.setMargins(0,dp(6),0,dp(6));root.addView(liveCard,liveCardLp);
+        status=text("Готов к запуску",14,0xffedf5fb);status.setId(R.id.live_status);liveCard.addView(status);
         LinearLayout transport=new LinearLayout(this);transport.setOrientation(LinearLayout.HORIZONTAL);
         start=new Button(this);start.setId(R.id.live_start);start.setText("● LIVE");UiStyle.action(start,true,false);
         stop=new Button(this);stop.setText("■ Стоп");stop.setId(R.id.live_stop);UiStyle.action(stop,false,true);stop.setEnabled(false);
@@ -71,13 +74,14 @@ public final class MainActivity extends Activity {
         for(Button b:new Button[]{start,stop,studio}){
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(46),1);lp.setMargins(dp(2),dp(3),dp(2),dp(3));transport.addView(b,lp);
         }
-        root.addView(transport);
-        routeButton=new Button(this);routeButton.setText("Аудиовыход · выбрать ⌄");UiStyle.action(routeButton,false,false);root.addView(routeButton);
+        liveCard.addView(transport);
+        routeButton=new Button(this);routeButton.setText("Аудиовыход · выбрать ⌄");UiStyle.action(routeButton,false,false);routeButton.setMaxLines(2);liveCard.addView(routeButton);
         routeButton.setOnClickListener(v->chooseRoute(false));
         studio.setOnClickListener(v->{if(worker==null){stopDemo();startActivity(new android.content.Intent(this,StudioActivity.class).putExtra("voice",voiceIndex));}});
         start.setOnClickListener(v->requestStart());stop.setOnClickListener(v->halt());
-        meter=text("DSP: —",12,0xffb7c8d8);
-        TextView selectedVoice=text("Выбран: Оригинал",18,0xff69e4d7);root.addView(selectedVoice);
+        meter=text("DSP · микрофон выключен",11,0xffb7c8d8);meter.setMaxLines(2);liveCard.addView(meter);
+        signal=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);signal.setMax(100);signal.setProgress(0);signal.setProgressTintList(android.content.res.ColorStateList.valueOf(0xff69e4d7));signal.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff344657));signal.setContentDescription("Уровень обработанного сигнала");liveCard.addView(signal,new LinearLayout.LayoutParams(-1,dp(6)));
+        TextView selectedVoice=text("Выбран: Оригинал",18,0xffedf5fb);selectedVoice.setTypeface(null,android.graphics.Typeface.BOLD);selectedVoice.setMaxLines(2);root.addView(selectedVoice);
         LinearLayout audition=new LinearLayout(this);root.addView(audition);
         demo=new Button(this);demo.setAllCaps(false);demo.setId(R.id.preview_voice);demo.setText("▶ Послушать пример");audition.addView(demo,new LinearLayout.LayoutParams(0,dp(48),3));demo.setOnClickListener(v->playDemo());UiStyle.action(demo,false,false);
         favorite=new Button(this);favorite.setAllCaps(false);favorite.setId(R.id.favorite_voice);favorite.setText("☆");audition.addView(favorite,new LinearLayout.LayoutParams(0,dp(48),1));
@@ -88,14 +92,14 @@ public final class MainActivity extends Activity {
         CheckBox favorites=new CheckBox(this);favorites.setText("★");favorites.setContentDescription("Только избранные");filters.addView(favorites,new LinearLayout.LayoutParams(0,dp(46),1));
         ScrollView scroll=new ScrollView(this);shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout library=new LinearLayout(this);library.setOrientation(LinearLayout.VERTICAL);scroll.addView(library);
-        library.addView(text("БИБЛИОТЕКА • "+VoiceCatalog.ALL.length,15,0xffb7c8d8));
+        TextView libraryTitle=text("БИБЛИОТЕКА  ·  "+VoiceCatalog.ALL.length,14,0xffb7c8d8);libraryTitle.setPadding(dp(4),dp(8),0,dp(4));library.addView(libraryTitle);
         UiStyle.Choice category=new UiStyle.Choice(this,"Категория",new String[]{"Все голоса","Обычные","Персонажи","Кино","Мультфильмы","Аниме","Игры","Пародии"});library.addView(category);
         category.onChange(n->{if(picker!=null)picker.category(n);});
         mixButton=new Button(this);mixButton.setText("Микшер · выкл.");UiStyle.action(mixButton,false,false);library.addView(mixButton);mixButton.setOnClickListener(v->chooseMix());
-        library.addView(text("LIVE работает с наушниками, динамиком (тихо) или без звука.",13,0xffb7c8d8));
+        
         LinearLayout catalog=new LinearLayout(this);catalog.setOrientation(LinearLayout.VERTICAL);library.addView(catalog);
         Button advancedToggle=new Button(this);advancedToggle.setText("⚙ Ручные настройки");UiStyle.action(advancedToggle,false,false);library.addView(advancedToggle);
-        LinearLayout advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);advanced.setVisibility(View.GONE);library.addView(advanced);advanced.addView(meter);
+        LinearLayout advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);advanced.setVisibility(View.GONE);library.addView(advanced);
         advancedToggle.setOnClickListener(v->advanced.setVisibility(advanced.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
         mode=new UiStyle.Choice(this,"Движок",new String[]{"Оригинал (контроль)","RNNoise: очистка","Signalsmith: тон","Гибрид: очистка + тон","Signalsmith LIVE: быстрый","Гибрид LIVE: быстрый","Адаптивный тембр","Адаптивный тембр + очистка","Отслеживание F0","Отслеживание F0 + очистка"});
         advanced.addView(mode);
@@ -312,7 +316,7 @@ public final class MainActivity extends Activity {
             if(rec!=null)rec.startRecording();
             else if(!startOboe(capture))throw new IllegalStateException("Oboe: микрофон не запустился");
             short[] in=new short[FRAME], wet=new short[FRAME], zeros=new short[FRAME], other=new short[FRAME];
-            int pos=0,blocks=0,over=0,routeMiss=0;long sum=0;float lastGain=0;
+            int pos=0,blocks=0,over=0,routeMiss=0,peakWindow=0;long sum=0;float lastGain=0;
             GainRamp ramp=new GainRamp();
             long lastInput=System.nanoTime();
             while(running){
@@ -329,6 +333,7 @@ public final class MainActivity extends Activity {
                 if(!processStyled(h,in,wet,cfg.pitch,cfg.formant,cfg.mix,cfg.effect))throw new IllegalStateException("Ошибка DSP");
                 if(extra!=null){if(!processStyled(second,in,other,extra.pitch,extra.formant,0,extra.effect))throw new IllegalStateException("Ошибка второго DSP");int targetBlend=mixPercent;VoiceCatalog.rampBlend(wet,other,lastBlend,targetBlend);lastBlend=targetBlend;}
                 long dt=System.nanoTime()-a;sum+=dt;if(dt>10_000_000L)over++;
+                for(short sample:wet)peakWindow=Math.max(peakWindow,Math.abs((int)sample));
                 boolean route=target==null||routeGuard.observe(safeRoute(out,target));
                 if(target!=null){
                 if(!route){if(routeGuard.isStopped()||++routeMiss>100)throw new IllegalStateException("Аудиомаршрут потерян");}
@@ -357,8 +362,8 @@ public final class MainActivity extends Activity {
                 if(++blocks==50){
                     final String label=String.format(java.util.Locale.ROOT,"DSP %.2f мс / 10 мс • просрочено %d • алгоритм %.1f мс",sum/50e6,over,alg/48.0);
                     final boolean active=route;
-                    int peak=0;for(short sample:wet)peak=Math.max(peak,Math.abs((int)sample));final int level=peak;
-                    runOnUiThread(()->{if(running){status.setText(active?(target==null?"LIVE · без звука":speaker?"LIVE · динамик (тихо)":"LIVE · наушники"):"Ожидание маршрута…");meter.setText(backend+" • "+label+" • уровень "+Math.round(level*100f/32768)+"%");}});
+                    final int level=peakWindow;peakWindow=0;
+                    runOnUiThread(()->{if(running){status.setText(active?(target==null?"LIVE · без звука":speaker?"LIVE · динамик (тихо)":"LIVE · наушники"):"Ожидание маршрута…");meter.setText(backend+" • "+label);signal.setProgress(Math.min(100,Math.round(level*100f/32768)));}});
                     blocks=0;sum=0;over=0;
                 }
             }
@@ -374,7 +379,7 @@ public final class MainActivity extends Activity {
             if(capture!=0)closeOboe(capture);
             if(second!=0)destroy(second);
             if(h!=0)destroy(h);
-            String msg=end;runOnUiThread(()->{worker=null;liveMode=-1;mixButton.setEnabled(true);picker.setLiveMode(-1);demo.setEnabled(true);favorite.setEnabled(true);studio.setEnabled(true);mode.setEnabled(true);routeButton.setEnabled(true);oboeInput.setEnabled(true);start.setEnabled(true);stop.setEnabled(false);status.setText(msg);});
+            String msg=end;runOnUiThread(()->{worker=null;liveMode=-1;mixButton.setEnabled(true);picker.setLiveMode(-1);demo.setEnabled(true);favorite.setEnabled(true);studio.setEnabled(true);mode.setEnabled(true);routeButton.setEnabled(true);oboeInput.setEnabled(true);start.setEnabled(true);stop.setEnabled(false);signal.setProgress(0);meter.setText("DSP · микрофон выключен");status.setText(msg);});
         }
     }
 }

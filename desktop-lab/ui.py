@@ -81,7 +81,7 @@ class Choice(ttk.Button):
         indices=[]
         previous_grab=parent.grab_current()
         def dismiss():
-            self._dialog=None
+            self._dialog=None;self._dismiss=None
             try:d.grab_release()
             except tk.TclError:pass
             d.destroy()
@@ -108,6 +108,7 @@ class Choice(ttk.Button):
             ok.configure(state="normal" if indices else "disabled")
         query.trace_add("write",refresh);refresh()
         rows.bind("<Double-Button-1>",apply);rows.bind("<Return>",apply);entry.bind("<Return>",apply)
+        self._dismiss=dismiss
         d.bind("<Escape>",lambda _:dismiss());d.protocol("WM_DELETE_WINDOW",dismiss)
         d.update_idletasks()
         x=max(0,parent.winfo_rootx()+(parent.winfo_width()-d.winfo_width())//2)

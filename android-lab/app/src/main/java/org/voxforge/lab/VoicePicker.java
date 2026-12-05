@@ -59,10 +59,15 @@ final class VoicePicker extends LinearLayout {
         Button b=buttons[i];boolean chosen=i==selected;
         VoiceCatalog.Voice v=VoiceCatalog.ALL[i];
         boolean enabled=isEnabled()&&VoiceCatalog.canSwitch(liveMode,i);b.setEnabled(enabled);
-        b.setText((favorite(i)?"★ ":"")+v.name+"\n"+v.description);
+        String heading=(favorite(i)?"★ ":"")+v.name;
+        android.text.SpannableString caption=new android.text.SpannableString(heading+"\n"+v.description);
+        caption.setSpan(new android.text.style.StyleSpan(Typeface.BOLD),0,heading.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        caption.setSpan(new android.text.style.RelativeSizeSpan(.84f),heading.length()+1,caption.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        caption.setSpan(new android.text.style.ForegroundColorSpan(enabled?0xffb7c8d8:0xff81919e),heading.length()+1,caption.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        b.setText(caption);
         GradientDrawable bg=new GradientDrawable();bg.setCornerRadius(dp(14));bg.setColor(chosen?0xff20504f:0xff202d3b);
         bg.setStroke(dp(chosen?2:1),chosen?0xff69e4d7:0xff344657);
-        b.setBackground(bg);b.setTextColor(!enabled?0xff81919e:chosen?0xffa6fff5:Color.WHITE);b.setTypeface(null,chosen?Typeface.BOLD:Typeface.NORMAL);
+        b.setBackground(bg);b.setTextColor(!enabled?0xff81919e:chosen?0xffa6fff5:Color.WHITE);b.setTypeface(null,Typeface.NORMAL);
         b.setContentDescription(v.name+(chosen?", выбран":"")+(favorite(i)?", в избранном":"")+(!enabled?", остановите LIVE для смены движка":""));
     }}
     @Override public void setEnabled(boolean enabled){super.setEnabled(enabled);for(int i=0;i<buttons.length;i++)if(buttons[i]!=null)buttons[i].setEnabled(enabled&&VoiceCatalog.canSwitch(liveMode,i));}

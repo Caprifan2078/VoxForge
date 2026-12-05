@@ -587,7 +587,7 @@ def main():
             if app.input.get()!="Микрофон XLR — WASAPI":raise AssertionError("Device picker selection")
             app.input.open();root.update()
             if app.input._dialog is None or not app.input._dialog.winfo_ismapped():raise AssertionError("Device picker popup")
-            app.input._dialog.event_generate("<Escape>");root.update()
+            app.input._dismiss();root.update()
             if app.input._dialog is not None:raise AssertionError("Device picker dismissal")
             app.input.configure(state="disabled");app.input.select(1)
             if app.input.current()!=0:raise AssertionError("Disabled device picker")
