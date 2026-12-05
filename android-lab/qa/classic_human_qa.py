@@ -33,6 +33,12 @@ def presets():
     for key in ("bass","vader"):
         p=next(p for p in result if p[0]==key and p[1]==8)
         result.append((key+"_gentle",8,p[2]*.75,p[3]*.75,p[4],p[5]))
+    # Isolate the new dry presence filter against the old FX7 at identical
+    # pitch/formant, and assess Spectre against its uncolored pitch path.
+    for key,name,control in (("geralt","Геральт · стиль",7),("spectre","Призрак",0)):
+        p=next(p for p in catalog if p[0]==name)
+        result.append((key,4,*p[2:]))
+        result.append((key+"_control",4,*p[2:-1],control))
     return result
 
 def render(renderer,src,dst,samples,condition):
@@ -110,12 +116,19 @@ def main():
                     "exploratory_ci95":[float(v) for v in np.percentile(estimates,[2.5,97.5])],
                     "clips_better":int((delta<0).sum()),"clips_worse":int((delta>0).sum()),
                     "clips_equal":int((delta==0).sum())})
+    effect_comparisons=[]
+    if reliable:
+        for voice in ("geralt","spectre"):
+            delta=np.array([next(c["word_errors"] for c in r["conditions"] if c["voice"]==voice)-next(c["word_errors"] for c in r["conditions"] if c["voice"]==voice+"_control") for r in reliable])
+            estimates=delta[draws].sum(axis=1)/words[draws].sum(axis=1)
+            effect_comparisons.append({"voice":voice,"control":voice+"_control","delta_wer":float(delta.sum()/words.sum()),"exploratory_ci95":[float(v) for v in np.percentile(estimates,[2.5,97.5])],"clips_better":int((delta<0).sum()),"clips_worse":int((delta>0).sum()),"clips_equal":int((delta==0).sum())})
     report={"dataset":"google/fleurs","license":"CC BY 4.0","split":"ru_ru/test","revision":REVISION,"source":URL,
-            "parquet_sha256":source_hash,"gender_counts":groups,"rows":rows,"aggregate":aggregate,"paired_comparisons":comparisons,
+            "parquet_sha256":source_hash,"gender_counts":groups,"rows":rows,"aggregate":aggregate,"paired_comparisons":comparisons,"effect_comparisons":effect_comparisons,
             "note":"Exploratory 24 public human utterances, maximum 12 per recorded gender label; gentle alternatives use 75% of the original pitch/formant shift; bass gentle is now a production preset. Fast, F0, Balanced and Studio are compared on identical clips and parameter settings; bootstrap intervals are exploratory and not corrected for multiple comparisons; Vosk word-error rate is a proxy for intelligibility, not character resemblance or listening quality. Eligibility is fixed on the paired source before conversion. Preset parameters are read from production Windows catalog. No audio or personal data saved in artifact."}
     out=Path(a.report);out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),encoding="utf-8")
     print("CLASSIC HUMAN AGGREGATE "+json.dumps(aggregate,ensure_ascii=False),flush=True)
     print("CLASSIC HUMAN PAIRED "+json.dumps(comparisons,ensure_ascii=False),flush=True)
+    print("CHARACTER EFFECT PAIRED "+json.dumps(effect_comparisons,ensure_ascii=False),flush=True)
     if len(rows)!=24 or len(reliable)<12:raise SystemExit("Insufficient reliable human-speech baseline")
 if __name__=="__main__":main()

@@ -56,11 +56,11 @@ class FeatureTests(unittest.TestCase):
     def test_preset_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"presets.json"
-            values=[("Голос "+str(i),5,-2,3,.6,1) for i in range(64)]
+            values=[("Голос "+str(i),5,-2,3,.6,i%13) for i in range(64)]
             save_presets(p,values)
             self.assertEqual(load_presets(p),values)
             old=p.read_bytes()
-            for bad in [("bad",12,0,0,0,0),("bad",5,float("nan"),0,0,0),("bad",5,0,7,0,0),("bad",5,0,0,2,0),("bad",4,0,0,0,12)]:
+            for bad in [("bad",12,0,0,0,0),("bad",5,float("nan"),0,0,0),("bad",5,0,7,0,0),("bad",5,0,0,2,0),("bad",4,0,0,0,13),("bad",4,0,0,0,-1)]:
                 with self.assertRaises(ValueError):save_presets(p,[bad])
             with self.assertRaises(ValueError):save_presets(p,[values[0],values[0]])
             self.assertEqual(p.read_bytes(),old)
