@@ -214,10 +214,13 @@ class DesktopDSP(unittest.TestCase):
         self.assertEqual(len(z),len(data));self.assertTrue(any(z))
         self.assertLessEqual(max(abs(v) for v in array.array("h",z)),16384)
         from features import effective_preset,effective_blend
-        tracked=render_clip(LIB,data,effective_preset(classic,True),effective_blend((other,35),True),.5)
+        tracked=render_clip(LIB,data,effective_preset(classic,"tracked"),effective_blend((other,35),"tracked"),.5)
         self.assertEqual(len(tracked),len(data));self.assertTrue(any(tracked))
+        studio=render_clip(LIB,data,effective_preset(classic,"studio"),effective_blend((other,35),"studio"),.5)
+        self.assertEqual(len(studio),len(data));self.assertTrue(any(studio))
+        self.assertLessEqual(max(abs(v) for v in array.array("h",studio)),16384)
         self.assertLessEqual(max(abs(v) for v in array.array("h",tracked)),16384)
-        with self.assertRaises(ValueError):render_clip(LIB,data,effective_preset(classic,True),(other,35))
+        with self.assertRaises(ValueError):render_clip(LIB,data,effective_preset(classic,"tracked"),(other,35))
         with self.assertRaises(ValueError):render_clip(LIB,data,dry,(other,50))
         with self.assertRaises(ValueError):render_clip(LIB,data,classic,gain=float("nan"))
         with tempfile.TemporaryDirectory() as d:

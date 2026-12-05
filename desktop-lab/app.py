@@ -83,7 +83,7 @@ class App:
         root.option_add("*TCombobox*Listbox.foreground","#e5edf8")
         install_theme(root)
         root.geometry("940x650");root.minsize(820,610)
-        self.device_rows=[];self.active_voice=None;self.qa=qa;self.track_f0=False
+        self.device_rows=[];self.active_voice=None;self.qa=qa;self.dsp_profile="fast"
         self.custom=[];self.clip=None;self.blend=None;self.preview_route=None;self.visible_indices=[];self.monitor_id=None
         try:self.custom=[] if qa else load_presets(preset_path())
         except Exception as e:notice(root,"Пресеты","Не удалось прочитать свои пресеты: "+str(e))
@@ -105,7 +105,10 @@ class App:
         ttk.Label(header,text="VoxForge",font=("Segoe UI",24,"bold")).pack(side="left")
         ttk.Button(header,text="AI Studio →",command=self.open_neural).pack(side="right")
         self.wav_test_btn=ttk.Button(header,text="WAV-тест",command=self.wav_test);self.wav_test_btn.pack(side="right",padx=5)
-        self.f0_btn=ttk.Button(header,text="F0 · выкл.",command=self.toggle_f0);self.f0_btn.pack(side="right",padx=5)
+        self.profile_labels={"Быстрый · 50 мс":"fast","F0 · 50 мс":"tracked","Студия · 140 мс":"studio"}
+        self.profile_choice=Choice(header,values=list(self.profile_labels),title="Профиль DSP · задержка алгоритма",width=20)
+        self.profile_choice.current(0);self.profile_choice.pack(side="right",padx=5)
+        self.profile_choice.bind("<<ComboboxSelected>>",lambda _:self.change_profile())
         ttk.Label(header,text="ОФЛАЙН",foreground="#9fb4cb").pack(side="right",padx=5)
         body=ttk.Frame(frame);body.pack(fill="both",expand=True)
         body.columnconfigure(0,weight=0,minsize=230);body.columnconfigure(1,weight=1);body.rowconfigure(0,weight=1)
@@ -189,12 +192,15 @@ class App:
         ttk.Label(frame,text="DSP · 48 кГц · без облака    |    Для Discord требуется виртуальный аудиокабель.",foreground="#9fb4cb").pack(anchor="w",pady=(8,0))
         for slot in range(1,13):root.bind(f"<F{slot}>",lambda event,n=slot:self.quick_voice(n,event))
         if not qa:self.refresh();root.after(250,self.poll)
-    def toggle_f0(self):
-        if self.live is not None or self.wav_job is not None:return
-        self.track_f0=not self.track_f0
-        self.f0_btn.configure(text="F0 · эксп." if self.track_f0 else "F0 · выкл.")
-        self.show_voice()
-        self.status.set("F0: экспериментальное отслеживание основной частоты для быстрых DSP-голосов." if self.track_f0 else "F0: стандартная обработка.")
+    def change_profile(self):
+        if self.live is not None or self.wav_job is not None:
+            self.profile_choice.set(next(k for k,v in self.profile_labels.items() if v==self.dsp_profile));return
+        selected=self.profile_labels.get(self.profile_choice.get())
+        if selected is None:return
+        self.dsp_profile=selected;self.show_voice()
+        self.status.set({"fast":"Быстрый DSP: 50 мс для Classic без шумоподавления.",
+                         "tracked":"F0: экспериментальное отслеживание основной частоты.",
+                         "studio":"Студия: длинное окно анализа, 140 мс; предпочтительно для WAV, качество проверяется."}[selected])
 
     def wav_test(self):
         if self.wav_job is not None:return
@@ -205,16 +211,16 @@ class App:
         from pathlib import Path
         index=self.selected_index()
         p=self.presets[index];pitch,formant,mix,effect,gain=self.voice_settings(index)
-        preset=effective_preset((p[0],p[1],pitch,formant,mix,effect),self.track_f0)
+        preset=effective_preset((p[0],p[1],pitch,formant,mix,effect),self.dsp_profile)
         source=filedialog.askopenfilename(parent=self.root,title="Исходная речь: PCM16 WAV, 8–96 кГц, до 10 с",filetypes=[("PCM WAV","*.wav")])
         if not source:return
         output=filedialog.asksaveasfilename(parent=self.root,title="Сохранить обработанный голос",defaultextension=".wav",initialfile=Path(source).stem+"-vox.wav",filetypes=[("PCM WAV","*.wav")])
         if not output:return
         try:
-            self.wav_job=start_render_task(export_clip,self.lib,source,output,preset,effective_blend(self.blend,self.track_f0),gain)
+            self.wav_job=start_render_task(export_clip,self.lib,source,output,preset,effective_blend(self.blend,self.dsp_profile),gain)
         except Exception as e:
             self.status.set("WAV-тест: "+str(e));return
-        for w in (self.wav_test_btn,self.start_btn,self.preview_btn,self.f0_btn):w.configure(state="disabled")
+        for w in (self.wav_test_btn,self.start_btn,self.preview_btn,self.profile_choice):w.configure(state="disabled")
         self.status.set("Обработка WAV · "+p[0]+" · микрофон выключен.")
         self.root.after(80,lambda:self.poll_wav(p[0],output))
     def poll_wav(self,name,output):
@@ -222,7 +228,7 @@ class App:
         if not self.wav_job.done():
             self.root.after(80,lambda:self.poll_wav(name,output));return
         job,self.wav_job=self.wav_job,None
-        for w in (self.wav_test_btn,self.start_btn,self.preview_btn,self.f0_btn):w.configure(state="normal")
+        for w in (self.wav_test_btn,self.start_btn,self.preview_btn,self.profile_choice):w.configure(state="normal")
         try:
             n=job.result()
             self.status.set(f"WAV сохранён · {n/RATE:.2f} с · {name}. Микрофон выключен.")
@@ -304,14 +310,14 @@ class App:
         p=self.presets[index]
         self.sync_tuning(index)
         self.favorite_btn.configure(text="★" if p[0].casefold() in self.favorites else "☆")
-        self.voice_name.set(("LIVE · " if self.live is not None else "")+p[0]+"\n"+("F0 · эксперимент" if self.track_f0 and p[1] in (4,5,8,9) else ("Собственный DSP-эффект" if index>=len(PRESETS) else "Встроенный голосовой эффект")))
+        self.voice_name.set(("LIVE · " if self.live is not None else "")+p[0]+"\n"+({"tracked":"F0 · эксперимент","studio":"Студия · длинное окно"}[self.dsp_profile] if self.dsp_profile!="fast" and p[1] in (4,5) else ("Собственный DSP-эффект" if index>=len(PRESETS) else "Встроенный голосовой эффект")))
     def change_voice(self):
         if not self.preset.curselection():return
         index=self.selected_index()
         if self.live is not None:
             current=self.active_voice
             if current is None:return
-            if not live_voice_choice(self.presets[current],self.presets[index],self.track_f0):
+            if not live_voice_choice(self.presets[current],self.presets[index],self.dsp_profile):
                 self.category.set("Все");self.search.set("");self.update_catalog(current)
                 self.status.set("Для этого голоса остановите микрофон: требуется другой DSP-режим.")
                 return
@@ -354,7 +360,7 @@ class App:
             def apply(v):
                 n=int(float(v))
                 if self.live is not session or session.second is None:return
-                self.blend=(self.blend[0],n);self.live.blend=effective_blend(self.blend,self.track_f0)
+                self.blend=(self.blend[0],n);self.live.blend=effective_blend(self.blend,self.dsp_profile)
                 self.mix_btn.configure(text="Микшер · "+str(n)+"%")
             tk.Scale(body,from_=0,to=100,orient="horizontal",variable=value,command=apply,length=260).pack(fill="x")
             ttk.Label(body,text="0% — только основной · 100% — второй").pack(anchor="w")
@@ -529,9 +535,9 @@ class App:
                 except sd.PortAudioError:
                     mc=2;sd.check_output_settings(device=m,channels=2,dtype="int16",samplerate=RATE)
                 monitor=(m,mc)
-            self.live=Live(self.lib,i,o,channels,self.settings(),effective_preset(self.presets[self.selected_index()],self.track_f0)[1],effective_blend(self.blend,self.track_f0),monitor,audio=sd)
+            self.live=Live(self.lib,i,o,channels,self.settings(),effective_preset(self.presets[self.selected_index()],self.dsp_profile)[1],effective_blend(self.blend,self.dsp_profile),monitor,audio=sd)
             self.active_voice=self.selected_index()
-            for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset,self.mix_btn,self.preview_btn,self.monitor_btn,self.wav_test_btn,self.f0_btn):w.configure(state="disabled")
+            for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset,self.mix_btn,self.preview_btn,self.monitor_btn,self.wav_test_btn,self.profile_choice):w.configure(state="disabled")
             if self.blend is not None:self.mix_btn.configure(state="normal")
             self.stop_btn.configure(state="normal");self.mute_btn.configure(state="normal",text="Без звука");self.mic_state.set("Микрофон включён");self.status.set("Микрофон активен");self.show_voice()
             if not self.qa and self.preview_route is None:
@@ -556,7 +562,7 @@ class App:
         for w in (self.input,self.output):w.configure(state="readonly")
         self.preset.configure(state="normal");self.discord_btn.configure(state="normal");self.safe_cb.configure(state="normal");self.meter["value"]=0;self.mic_state.set("Микрофон выключен")
         self.start_btn.configure(state="normal");self.refresh_btn.configure(state="normal");self.stop_btn.configure(state="disabled");self.mute_btn.configure(state="disabled",text="Без звука")
-        self.add_preset.configure(state="normal");self.remove_preset.configure(state="normal");self.mix_btn.configure(state="normal");self.category.configure(state="readonly");self.preview_btn.configure(state="normal");self.monitor_btn.configure(state="normal");self.search_entry.configure(state="normal");self.clear_search_btn.configure(state="normal");self.wav_test_btn.configure(state="normal");self.f0_btn.configure(state="normal");self.restore_preview()
+        self.add_preset.configure(state="normal");self.remove_preset.configure(state="normal");self.mix_btn.configure(state="normal");self.category.configure(state="readonly");self.preview_btn.configure(state="normal");self.monitor_btn.configure(state="normal");self.search_entry.configure(state="normal");self.clear_search_btn.configure(state="normal");self.wav_test_btn.configure(state="normal");self.profile_choice.configure(state="normal");self.restore_preview()
         if previous is not None:self.update_catalog(previous)
     def poll(self):
         if self.live:
@@ -597,7 +603,7 @@ def main():
             root=tk.Tk();app=App(root,args.library,qa=True)
             for size in ("820x610","940x650"):
                 root.geometry(size);root.update()
-                for w in (app.preset,app.input,app.output,app.start_btn,app.stop_btn,app.mute_btn,app.meter,app.discord_btn,app.monitor_btn,app.search_entry,app.favorite_btn,app.pitch_scale,app.formant_scale,app.tune_reset,app.wav_test_btn):
+                for w in (app.preset,app.input,app.output,app.start_btn,app.stop_btn,app.mute_btn,app.profile_choice,app.meter,app.discord_btn,app.monitor_btn,app.search_entry,app.favorite_btn,app.pitch_scale,app.formant_scale,app.tune_reset,app.wav_test_btn):
                     if not w.winfo_ismapped():raise AssertionError("Unmapped main control")
                     x=w.winfo_rootx()-root.winfo_rootx();y=w.winfo_rooty()-root.winfo_rooty()
                     if min(x,y)<0 or x+w.winfo_width()>root.winfo_width() or y+w.winfo_height()>root.winfo_height():
@@ -683,10 +689,12 @@ def main():
             app.search.set("nonexistent");app.start()
             if app.live is not None or "Выберите голос" not in app.status.get():raise AssertionError("Empty catalog start")
             app.search.set("");app.quick_voice(4)
-            app.toggle_f0()
-            if not app.track_f0 or effective_preset(app.presets[app.selected_index()],True)[1]!=8:raise AssertionError("F0 toggle")
-            app.toggle_f0()
-            if app.track_f0:raise AssertionError("F0 reset")
+            for index,profile,expected in ((1,"tracked",8),(2,"studio",2),(0,"fast",4)):
+                app.profile_choice.current(index);app.change_profile()
+                if app.dsp_profile!=profile or effective_preset(app.presets[app.selected_index()],profile)[1]!=expected:raise AssertionError("DSP profile selection")
+            app.live=object();app.profile_choice.current(2);app.change_profile()
+            if app.dsp_profile!="fast" or app.profile_choice.current()!=0:raise AssertionError("LIVE profile changed")
+            app.live=None
             app.preview_route=("",25);app.gain.set(100);app.set_gain()
             if app.gain.get()!=25 or app.settings()[-1]!=.25:raise AssertionError("Preview gain cap")
             app.preview_route=None

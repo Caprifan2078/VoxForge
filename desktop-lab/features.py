@@ -273,18 +273,19 @@ def discord_output(rows,input_id,preferred_output=None):
     return pairs[0] if len(pairs)==1 else None
 
 
-def effective_preset(preset,track_f0=False):
-    """Map fast fixed formants to tracked formants without mutating saved presets."""
+DSP_PROFILES={"fast":{}, "tracked":{4:8,5:9}, "studio":{4:2,5:3}}
+def effective_preset(preset,profile="fast"):
+    """Map only ordinary fast presets; explicit custom engines stay intact."""
     p=validate_preset(preset)
-    mode={4:8,5:9}.get(p[1],p[1]) if track_f0 else p[1]
-    return (p[0],mode,*p[2:])
+    if profile not in DSP_PROFILES:raise ValueError("Invalid DSP profile")
+    return (p[0],DSP_PROFILES[profile].get(p[1],p[1]),*p[2:])
 
-def effective_blend(blend,track_f0=False):
-    return None if blend is None else (effective_preset(blend[0],track_f0),blend[1])
+def effective_blend(blend,profile="fast"):
+    return None if blend is None else (effective_preset(blend[0],profile),blend[1])
 
-def live_voice_choice(current,target,track_f0=False):
+def live_voice_choice(current,target,profile="fast"):
     """The active native engine mode is fixed. Other parameters may change at block boundaries."""
-    return effective_preset(current,track_f0)[1]==effective_preset(target,track_f0)[1]
+    return effective_preset(current,profile)[1]==effective_preset(target,profile)[1]
 
 def route_key(row):
     # Stable identity, never an old PortAudio index.

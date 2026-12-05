@@ -17,8 +17,9 @@ final class VoiceCatalog {
         Settings withMix(float n){return new Settings(pitch,formant,n,effect);}
     }
     static Settings settings(Voice v){return new Settings(v.pitch,v.formant,v.mix/100f,v.effect);}
+    static boolean classicEngine(int mode){return mode==2||mode==4||mode==6||mode==8;}
     static boolean canSwitch(int activeMode,int index){
-        return index>=0&&index<ALL.length&&(activeMode<0||ALL[index].mode==activeMode||(activeMode==8&&ALL[index].mode==4));
+        return index>=0&&index<ALL.length&&(activeMode<0||ALL[index].mode==activeMode||(classicEngine(activeMode)&&ALL[index].mode==4));
     }
     static final Voice[] ALL={
         new Voice("original","Оригинал","Без изменения",0,0,0,0,0),

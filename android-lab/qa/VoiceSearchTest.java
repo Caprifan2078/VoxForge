@@ -14,7 +14,7 @@ public final class VoiceSearchTest {
         }
         req(VoiceCatalog.canSwitch(4,2)&&VoiceCatalog.canSwitch(4,44),"live compatible switch");
         req(!VoiceCatalog.canSwitch(4,0)&&!VoiceCatalog.canSwitch(4,1)&&!VoiceCatalog.canSwitch(4,-1),"live mode guard");
-        for(int i=2;i<VoiceCatalog.ALL.length;i++)req(VoiceCatalog.canSwitch(8,i),"tracked classic live switch");
+        for(int engine:new int[]{2,4,6,8})for(int i=2;i<VoiceCatalog.ALL.length;i++)req(VoiceCatalog.canSwitch(engine,i),"classic live switch");
         req(!VoiceCatalog.canSwitch(8,0)&&!VoiceCatalog.canSwitch(8,1)&&!VoiceCatalog.canSwitch(9,2)&&!VoiceCatalog.canSwitch(8,999),"tracked mode guard");
         req(VoiceCatalog.canSwitch(-1,0),"idle original");
         VoiceCatalog.Settings old=VoiceCatalog.settings(VoiceCatalog.ALL[2]);

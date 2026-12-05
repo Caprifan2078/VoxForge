@@ -11,7 +11,7 @@ import numpy as np
 import parselmouth
 from speech_eval import RATE,FRAME,read_wav,write_wav
 
-MODES={4:"fixed",6:"adaptive",8:"tracked"}
+MODES={4:"fixed",6:"adaptive",8:"tracked",2:"studio"}
 
 def contour(samples,floor=55):
     snd=parselmouth.Sound(np.asarray(samples,dtype=np.float64)/32768,sampling_frequency=RATE)
@@ -76,7 +76,7 @@ def main():
                     if len(t)!=len(times) or not np.allclose(t,times,rtol=0,atol=1e-8):raise ValueError("pitch frame alignment")
                     outputs[name]=f0;low_outputs[name]=sample_contour(aligned,35,times);delays[name]=delay
                     write_wav(root/f"source_{index}_{shift:+d}_{name}.wav",aligned)
-                if len(set(delays.values()))!=1:raise ValueError("modes have different declared delay")
+                if len({delays[n] for n in ("fixed","adaptive","tracked")})!=1 or delays["studio"]<=delays["fixed"]:raise ValueError("unexpected algorithm delay")
                 # A source F0 shift outside estimator range is excluded equally.
                 target=base*2**(shift/12)
                 eligible=mask&(target>=55)&(target<=700)

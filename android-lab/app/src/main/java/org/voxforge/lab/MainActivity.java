@@ -170,7 +170,7 @@ public final class MainActivity extends Activity {
             if(!VoiceCatalog.canSwitch(liveMode,index))return;
             stopDemo();voiceIndex=index;VoiceCatalog.Voice v=VoiceCatalog.ALL[index];
             settings=VoiceCatalog.settings(v);
-            if(worker==null)mode.setSelection(mode.getSelectedItemPosition()==8&&v.mode==4?8:v.mode);
+            if(worker==null)mode.setSelection(VoiceCatalog.classicEngine(mode.getSelectedItemPosition())&&v.mode==4?mode.getSelectedItemPosition():v.mode);
             p.setProgress(v.pitch+12);f.setProgress(v.formant+6);mix.setProgress(v.mix);
             selectedVoice.setText("Выбран: "+v.name);updateFavorite();
             getPreferences(MODE_PRIVATE).edit().putInt("voice",index).apply();
@@ -322,7 +322,7 @@ public final class MainActivity extends Activity {
         if(requested>=0&&d==null){selectedRoute=-2;status.setText("Аудиовыход изменился. Выберите снова.");return;}
         boolean speaker=d!=null&&d.getType()==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
         int selected=mode.getSelectedItemPosition();
-        if(mixIndex>=0&&selected!=4&&selected!=8){status.setText("Микшер требует быстрый Classic DSP или F0");return;}
+        if(mixIndex>=0&&!VoiceCatalog.classicEngine(selected)){status.setText("Микшер требует Classic DSP без шумоподавления");return;}
         mixButton.setEnabled(mixIndex>=0);
         boolean useOboe=oboeInput.isChecked()&&!speaker;oboeInput.setEnabled(false);
         stopDemo();liveMode=selected;picker.setLiveMode(selected);demo.setEnabled(false);favorite.setEnabled(false);routeGuard.reset();synchronized(outputGate){monitorMute.reset();}muteButton.setText("Без звука");muteButton.setEnabled(d!=null);running=true;studio.setEnabled(false);start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);routeButton.setEnabled(false);
