@@ -25,6 +25,8 @@ for _ in range(10):
     time.sleep(.5)
 else:raise AssertionError("Silent LIVE did not start: "+status)
 assert byid("live_stop",ns).get("enabled")=="true"
+assert any("Микрофон ·" in n.get("text","") for n in ns)
+assert any("После DSP ·" in n.get("text","") and "без звука" in n.get("text","") for n in ns)
 Path("emulator-qa/live-silent.png").write_bytes(subprocess.check_output(["adb","exec-out","screencap","-p"],timeout=30))
 adb("pull","/sdcard/live-qa.xml","emulator-qa/live-silent.xml")
 click(byid("live_stop",ns))

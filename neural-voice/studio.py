@@ -857,7 +857,7 @@ def main(qa=None):
                     if str(listen.cget("state"))!="normal" or str(stop.cget("state"))!="disabled":raise AssertionError("Post-render controls wrong")
                     if stats.get("speech_mode") is not True:raise AssertionError("Studio speech conditioning was not applied")
                     qa_threads=stats["cpu_threads"]
-                    if qa_threads!=1 or str(cpu_choice.cget("state"))!="readonly":raise AssertionError("CPU setting not applied")
+                    if qa_threads!=1 or cpu_choice.current()!=1 or cpu_choice.instate(("disabled",)):raise AssertionError("CPU setting not applied")
                     check_footer();qa_finish()
                 except Exception as e:qa_finish(e)
                 return
