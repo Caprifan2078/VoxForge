@@ -4,7 +4,7 @@ import unittest
 import wave
 from pathlib import Path
 import numpy as np
-from voice_converter import read_wav,write_wav,spectrogram,run,RATE,VoiceConverter
+from voice_converter import read_wav,write_wav,spectrogram,run,RATE,VoiceConverter,mix_rendered
 class AudioTests(unittest.TestCase):
     def make_wav(self,p,sr=48000,channels=1,n=None,silent=False):
         if n is None:n=sr*2
@@ -65,6 +65,42 @@ class AudioTests(unittest.TestCase):
             self.make_wav(p)
             data=p.read_bytes();p.write_bytes(data[:-100])
             with self.assertRaises(ValueError):read_wav(p)
+    def test_dry_wet(self):
+        x=np.array([.2,-.4,.6,-.8],dtype=np.float32)
+        y=np.array([-.2,.4,-.6,.8],dtype=np.float32)
+        np.testing.assert_array_equal(mix_rendered(x,y,0),x)
+        np.testing.assert_array_equal(mix_rendered(x,y,1),y)
+        np.testing.assert_allclose(mix_rendered(x,y,.75),x*-.5,atol=1e-7)
+        for value in (True,-.01,1.01,float("nan"),float("inf"),"0.5"):
+            with self.assertRaises(ValueError):mix_rendered(x,y,value)
+        with self.assertRaises(ValueError):mix_rendered(x,y[:1],.5)
+        with self.assertRaises(ValueError):mix_rendered(x,np.array([0,0,np.nan,0]),.5)
+        self.assertLessEqual(float(np.max(np.abs(mix_rendered(np.ones(4),np.ones(4),.5)))),.981)
+    def test_mixed_render_transaction(self):
+        class Fixture:
+            threads=1
+            def convert(self,x,ref,*args,**kwargs):
+                return -x.copy(),{"seconds":len(x)/RATE,"inference_seconds":0.}
+        from long_render import run_extended
+        from clone_audition import audition
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);a=root/"a.wav";b=root/"b.wav";out=root/"out.wav"
+            self.make_wav(a,sr=RATE);self.make_wav(b,sr=RATE)
+            model=Fixture();x=read_wav(a)
+            stats=run_extended(a,b,out,root,model=model,wet_mix=.75)
+            self.assertEqual(stats["wet_mix"],.75)
+            np.testing.assert_allclose(read_wav(out),-.5*x,atol=4e-5)
+            preview=root/"preview";preview.mkdir()
+            rows=audition(model,a,b,preview,wet_mix=.75)
+            self.assertEqual([r["strength"] for r in rows],[45,65,100])
+            np.testing.assert_array_equal(read_wav(rows[0]["path"]),read_wav(out))
+            old=out.read_bytes()
+            with self.assertRaises(ValueError):run_extended(a,b,out,root,model=model,wet_mix=1.1)
+            self.assertEqual(out.read_bytes(),old)
+            self.make_wav(a,sr=RATE,n=21*RATE)
+            stats=run_extended(a,b,out,root,model=model,wet_mix=.75)
+            self.assertTrue(stats["long_render"])
+            np.testing.assert_allclose(read_wav(out,max_seconds=120),-.5*read_wav(a,max_seconds=120),atol=4e-5)
     def test_transaction(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"a.wav";q=Path(d)/"b.wav"

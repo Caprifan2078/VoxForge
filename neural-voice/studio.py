@@ -299,6 +299,8 @@ def main(qa=None):
     field("output","Сохранить результат · WAV","save")
     strength=tk.DoubleVar(value=45)
     clarity_mode=tk.BooleanVar(value=False)
+    wet_mix=tk.DoubleVar(value=100)
+    wet_label=tk.StringVar(value="Смесь записи: 100% нейросеть")
     strength_label=tk.StringVar(value="Сила изменения тембра: 45%")
     live_strength_value=tk.DoubleVar(value=45)
     live_strength_label=tk.StringVar(value="Тембр: 45%")
@@ -318,6 +320,18 @@ def main(qa=None):
     volume_btn=ttk.Checkbutton(advanced,text="Согласовать громкость результата с исходником",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
     clarity_btn=ttk.Checkbutton(recording,text="Эксперимент · подготовка уровня речи перед нейросетью",variable=clarity_mode);clarity_btn.pack(anchor="w");widgets.append(clarity_btn)
     ttk.Label(recording,text="Только для записей. Сравните с обычным режимом; улучшение не гарантировано.",foreground="#9fb4cb",wraplength=500).pack(anchor="w")
+    ttk.Label(advanced,textvariable=wet_label).pack(anchor="w",pady=(6,0))
+    def set_wet(value):
+        n=max(0,min(100,round(float(value))));wet_mix.set(n)
+        wet_label.set(f"Смесь записи: {n}% нейросеть · {100-n}% исходник")
+    wet_scale=ttk.Scale(advanced,from_=0,to=100,variable=wet_mix,command=set_wet)
+    wet_scale.pack(fill="x");widgets.append(wet_scale)
+    wet_row=ttk.Frame(advanced);wet_row.pack(fill="x",pady=3)
+    def clarity_preset():
+        set_strength(45);clarity_mode.set(True);set_wet(75)
+    for label,action in (("Разборчивость (тест)",clarity_preset),("Только нейросеть",lambda:set_wet(100))):
+        b=ttk.Button(wet_row,text=label,command=action);b.pack(side="left",expand=True,fill="x",padx=2);widgets.append(b)
+    ttk.Label(advanced,text="Только WAV-обработка. Подмешивание исходника может ослабить сходство или дать фазовые призвуки.",wraplength=480).pack(anchor="w")
     trim_ref=tk.BooleanVar(value=False)
     trim_cb=ttk.Checkbutton(advanced,text="Убрать тишину по краям эталона (эксперимент)",variable=trim_ref);trim_cb.pack(anchor="w");widgets.append(trim_cb)
     pooled_ref=tk.BooleanVar(value=False)
@@ -437,7 +451,7 @@ def main(qa=None):
         if busy:return
         if not consent.get() or not all(v.get() for v in vals.values()):status.set("Укажите все файлы и подтвердите разрешение");return
         args={k:v.get() for k,v in vals.items()}
-        amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();pooled=pooled_ref.get();speech_mode=clarity_mode.get()
+        amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();pooled=pooled_ref.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100
         if Path(args["output"]).exists() and not messagebox.askyesno("Сохранить","Заменить существующий выходной файл?"):return
         busy=True;cancelled.clear();stop_audio()
         for w in widgets:w.configure(state="disabled")
@@ -447,7 +461,7 @@ def main(qa=None):
             try:
                 path=Path(args["models"]).resolve()
                 model=get_model(path,threads,pooled,speech_mode)
-                stats=run_extended(args["source"],args["reference"],args["output"],path,model=model,cancel=cancelled.is_set,strength=amount,match_volume=level_match,trim_reference=trim,progress=lambda n,total:publish_progress({"phase":"render","done":n,"total":total}))
+                stats=run_extended(args["source"],args["reference"],args["output"],path,model=model,cancel=cancelled.is_set,strength=amount,match_volume=level_match,trim_reference=trim,progress=lambda n,total:publish_progress({"phase":"render","done":n,"total":total}),wet_mix=wet)
                 results.put((True,(stats,args["output"])))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
@@ -457,7 +471,7 @@ def main(qa=None):
         if not consent.get() or not all(vals[k].get() for k in ("models","source","reference")):
             status.set("Для сравнения выберите исходную речь, образец и подтвердите разрешение.");return
         args={k:vals[k].get() for k in ("models","source","reference")}
-        threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get()
+        threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100
         busy=True;cancelled.clear();comparison_step=1;stop_audio()
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled");stop.configure(state="normal")
@@ -470,7 +484,7 @@ def main(qa=None):
             try:
                 temp=tempfile.TemporaryDirectory(prefix="vox-audition-")
                 model=get_model(args["models"],threads,pooled,speech_mode)
-                rows=audition(model,args["source"],args["reference"],temp.name,cancelled.is_set,progress,trim,level)
+                rows=audition(model,args["source"],args["reference"],temp.name,cancelled.is_set,progress,trim,level,wet_mix=wet)
                 results.put((True,("audition",temp,rows,args)))
             except Exception as e:
                 if temp is not None:temp.cleanup()
@@ -481,7 +495,7 @@ def main(qa=None):
         dialog.geometry("490x350")
         panel=ttk.Frame(dialog,padding=16);panel.pack(fill="both",expand=True)
         ttk.Label(panel,text="Выберите голос на слух",font=("Segoe UI",16,"bold")).pack(anchor="w")
-        ttk.Label(panel,text="Одна и та же фраза, три силы преобразования. Сходство не оценивается автоматически.",wraplength=440).pack(anchor="w",pady=6)
+        ttk.Label(panel,text=f"Одна фраза, три силы преобразования. Смесь: {rows[0]['wet_mix']*100:.0f}% нейросеть. Сходство не оценивается автоматически.",wraplength=440).pack(anchor="w",pady=6)
         controls=ttk.Frame(panel);controls.pack(fill="x")
         ttk.Button(controls,text="▶ Исходник",command=lambda:play_file(args["source"])).pack(side="left")
         ttk.Button(controls,text="▶ Эталон",command=lambda:play_file(args["reference"])).pack(side="left",padx=4)
@@ -703,6 +717,10 @@ def main(qa=None):
             if not route_btn.winfo_ismapped() or route_btn.winfo_rooty()+route_btn.winfo_height()>footer.winfo_rooty():raise AssertionError("Audio routing not visible above footer at minimum size")
             if not consent.get() or vals["reference"].get()!=str(voices[0][2]):raise AssertionError("Default catalog voice not ready")
             if strength.get()!=45:raise AssertionError("Default strength must start at 45%")
+            if wet_mix.get()!=100:raise AssertionError("Default wet mix changed")
+            clarity_preset()
+            if wet_mix.get()!=75 or strength.get()!=45 or not clarity_mode.get():raise AssertionError("Clarity preset failed")
+            set_wet(100);clarity_mode.set(False)
             change_live_strength("55")
             if strength.get()!=55:raise AssertionError("Idle LIVE strength not applied")
             # Simulate the active-control callback without opening a microphone.
