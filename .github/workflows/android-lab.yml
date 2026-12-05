@@ -28,7 +28,7 @@ jobs:
             android-lab/app/src/main/assets/models/
             android-lab/app/src/main/assets/licenses/
           if-no-files-found: error
-      - run: cmake -S android-lab/native -B build-lab -DCMAKE_BUILD_TYPE=Release
+      - run: cmake -S android-lab/native -B build-lab -DCMAKE_BUILD_TYPE=Release -DVOXLAB_AUTOMATION_QA=ON -DVOXLAB_WINDOW_QA=ON
       - run: cmake --build build-lab --parallel 2
       - run: ctest --test-dir build-lab --output-on-failure -V
       - name: Java route and gain regression
@@ -50,6 +50,18 @@ jobs:
           espeak-ng -v ru -s 150 -w /tmp/speech.wav 'Проверяем качество изменения голоса. Тихая речь и звонкие согласные должны оставаться разборчивыми. Это синтетический тест, а не живой микрофон.'
           ffmpeg -hide_banner -loglevel error -y -i /tmp/speech.wav -ar 48000 -ac 1 -c:a pcm_s16le /tmp/voxlab-48.wav
           python3 android-lab/qa/speech_eval.py build-lab/voxlab_render /tmp/voxlab-48.wav speech-eval
+          python3 android-lab/qa/automation_eval.py build-lab/voxlab_automation_abrupt build-lab/voxlab_automation_smooth /tmp/voxlab-48.wav speech-eval/automation --ramp20 build-lab/voxlab_automation_ramp2 --ramp100 build-lab/voxlab_automation_ramp10
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Independent speech pitch comparison
+        run: |
+          python -m pip install --disable-pip-version-check numpy==2.2.6 praat-parselmouth==0.4.6
+          espeak-ng -v ru+f3 -s 150 -w /tmp/speech-f.wav 'Проверяем качество изменения голоса. Тихая речь и звонкие согласные должны оставаться разборчивыми. Это синтетический тест, а не живой микрофон.'
+          ffmpeg -hide_banner -loglevel error -y -i /tmp/speech-f.wav -ar 48000 -ac 1 -c:a pcm_s16le /tmp/voxlab-f48.wav
+          python android-lab/qa/speech_pitch_eval.py build-lab/voxlab_render speech-eval/pitch /tmp/voxlab-48.wav /tmp/voxlab-f48.wav
+          python android-lab/qa/window_eval.py build-lab/voxlab_render build-lab/voxlab_render_window2880 build-lab/voxlab_render_window3840 /tmp/voxlab-48.wav /tmp/voxlab-f48.wav speech-eval/window
+          python android-lab/qa/voice_distinctness.py build-lab/voxlab_render /tmp/voxlab-48.wav /tmp/voxlab-f48.wav speech-eval/distinctness
       - name: Actual Silero ONNX inference on JVM
         run: |
           ort=android-lab/vendor/onnxruntime-1.27.0.jar
@@ -143,7 +155,7 @@ jobs:
           python3 android-lab/qa/check_elf_alignment.py "$apk"
           unzip -l "$apk" | grep "assets/models/silero_vad.onnx"
           for abi in arm64-v8a armeabi-v7a x86_64; do unzip -p "$apk" "lib/$abi/libonnxruntime.so" > /dev/null; unzip -p "$apk" "lib/$abi/libonnxruntime4j_jni.so" > /dev/null; done
-          python3 -c "import zipfile; z=zipfile.ZipFile('android-lab/app/build/outputs/apk/debug/app-debug.apk'); a=[i for i in z.infolist() if i.filename.startswith('assets/voices/') and i.filename.endswith('.wav')]; assert len(a)==16 and all(i.compress_type==0 for i in a), a; print('16 uncompressed demo WAVs verified')"
+          python3 android-lab/qa/verify_apk_demos.py "$apk"
           for abi in arm64-v8a armeabi-v7a x86_64; do unzip -p "$apk" "lib/$abi/libvoxlab.so" > /dev/null; done
           sha256sum "$apk" | tee android-lab/app/build/outputs/apk/debug/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
@@ -197,19 +209,30 @@ jobs:
             grep -q VOXLAB_ANDROID_JNI_PASS emulator-qa/jni.txt
             adb shell am start -W -n org.voxforge.lab/.MainActivity
             adb shell pidof org.voxforge.lab
-            python3 android-lab/qa/wait_ui.py /sdcard/voxlab.xml 'VOXFORGE / LAB'
+            python3 android-lab/qa/wait_ui.py /sdcard/voxlab.xml 'id:main_title'
             mkdir -p emulator-qa
             adb pull /sdcard/voxlab.xml emulator-qa/ui.xml
             adb exec-out screencap -p > emulator-qa/screen.png
-            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/ui.xml'); assert any('VOXFORGE / LAB' in n.get('text','') for n in x.iter('node')); assert any('LIVE' in n.get('text','') and n.get('clickable')=='true' for n in x.iter('node'))"
-            python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/ui.xml'); n=next(n for n in x.iter('node') if 'LIVE' in n.get('text','') and n.get('clickable')=='true'); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-click
+            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/ui.xml'); assert any(n.get('resource-id')=='org.voxforge.lab:id/main_title' for n in x.iter('node')); assert any(n.get('resource-id')=='org.voxforge.lab:id/live_start' and n.get('clickable')=='true' for n in x.iter('node'))"
+            python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/ui.xml'); n=next(n for n in x.iter('node') if n.get('resource-id')=='org.voxforge.lab:id/live_start' and n.get('clickable')=='true'); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-click
             python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/ui.xml'); assert any(n.get('resource-id')=='org.voxforge.lab:id/preview_voice' and n.get('clickable')=='true' for n in x.iter('node')); assert any(n.get('resource-id')=='org.voxforge.lab:id/voice_search' for n in x.iter('node'))"
             python3 android-lab/qa/gallery_ui.py
+            adb shell uiautomator dump /sdcard/voxlab-after-gallery.xml
+            adb pull /sdcard/voxlab-after-gallery.xml emulator-qa/gallery-restored.xml
+            python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/gallery-restored.xml'); n=next(n for n in x.iter('node') if n.get('resource-id')=='org.voxforge.lab:id/live_start'); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-click
             adb shell input tap $(cat /tmp/voxlab-click)
             adb shell uiautomator dump /sdcard/voxlab-after.xml
             adb pull /sdcard/voxlab-after.xml emulator-qa/no-headphones.xml
-            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/no-headphones.xml'); assert any('Нужны' in n.get('text','') and 'наушники' in n.get('text','').lower() for n in x.iter('node'))"
-            python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/no-headphones.xml'); n=next(n for n in x.iter('node') if 'СТУДИЯ' in n.get('text','').upper() and n.get('clickable')=='true'); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-studio
+            python3 -c "import xml.etree.ElementTree as ET; x=ET.parse('emulator-qa/no-headphones.xml'); assert any('Без звука · LIVE' in n.get('text','') for n in x.iter('node')); assert any('Отмена' in n.get('text','') for n in x.iter('node'))"
+            adb exec-out screencap -p > emulator-qa/live-route.png
+            adb shell input keyevent 4
+            adb shell pm grant org.voxforge.lab android.permission.RECORD_AUDIO
+            adb shell am start -W -n org.voxforge.lab/.MainActivity
+            python3 android-lab/qa/live_no_headphones.py
+            python3 android-lab/qa/live_speaker.py
+            adb shell uiautomator dump /sdcard/voxlab-after.xml
+            adb pull /sdcard/voxlab-after.xml emulator-qa/route-cancel.xml
+            python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/route-cancel.xml'); n=next(n for n in x.iter('node') if n.get('resource-id')=='org.voxforge.lab:id/main_studio' and n.get('clickable')=='true'); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-studio
             adb shell input tap $(cat /tmp/voxlab-studio)
             adb shell uiautomator dump /sdcard/voxlab-studio.xml
             adb pull /sdcard/voxlab-studio.xml emulator-qa/studio.xml
@@ -218,6 +241,7 @@ jobs:
             python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/studio.xml'); n=next(n for n in x.iter('node') if 'Попробовать на примере' in n.get('text','')); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-sample
             adb shell input tap $(cat /tmp/voxlab-sample)
             python3 android-lab/qa/neural_studio_ui.py
+            python3 android-lab/qa/compact_ui.py
             adb shell am force-stop org.voxforge.lab
             adb shell am start -W -n org.voxforge.lab/.MainActivity
             adb shell pidof org.voxforge.lab

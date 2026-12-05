@@ -1,5 +1,6 @@
 """Local custom presets and bounded soundboard. No audio devices or third-party imports."""
 import array
+from collections import deque
 import json
 import math
 import os
@@ -16,7 +17,7 @@ def validate_preset(p):
     if not isinstance(p,(list,tuple)) or len(p)!=6:raise ValueError("Invalid preset")
     name,mode,pitch,formant,mix,effect=p
     if not isinstance(name,str) or not name.strip() or len(name)>48 or any(ord(c)<32 for c in name):raise ValueError("Invalid name")
-    if type(mode)!=int or not 0<=mode<=9 or type(effect)!=int or not 0<=effect<=7:raise ValueError("Invalid engine/effect")
+    if type(mode)!=int or not 0<=mode<=11 or type(effect)!=int or not 0<=effect<=12:raise ValueError("Invalid engine/effect")
     for x,lo,hi in ((pitch,-12,12),(formant,-6,6),(mix,0,1)):
         if type(x) not in (int,float) or not math.isfinite(x) or not lo<=x<=hi:raise ValueError("Invalid DSP parameter")
     return (name.strip(),mode,float(pitch),float(formant),float(mix),effect)
@@ -24,6 +25,33 @@ def validate_preset(p):
 def preset_path():
     root=Path(os.environ.get("LOCALAPPDATA",Path.home()/".config"))/"VoxForge"
     return root/"presets.json"
+
+def favorites_path():
+    return preset_path().with_name("favorites.json")
+
+def validate_favorites(values):
+    if not isinstance(values,(list,set,tuple)) or len(values)>128:
+        raise ValueError("Invalid favorites")
+    if any(not isinstance(n,str) or not n.strip() or len(n)>48 or any(ord(c)<32 for c in n) for n in values):
+        raise ValueError("Invalid favorite name")
+    return {n.strip().casefold() for n in values}
+
+def load_favorites(path):
+    path=Path(path)
+    if not path.exists():return set()
+    if path.stat().st_size>32768:raise ValueError("Favorites file too large")
+    data=json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data,list):raise ValueError("Invalid favorites list")
+    return validate_favorites(data)
+
+def save_favorites(path,values):
+    values=validate_favorites(values);path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(prefix=".favorite-",dir=path.parent)
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8") as f:json.dump(sorted(values),f,ensure_ascii=False)
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
 
 def load_presets(path):
     path=Path(path)
@@ -48,17 +76,51 @@ def save_presets(path,presets):
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
 
+CLIP_RATES=(8000,11025,12000,16000,22050,24000,32000,44100,48000,88200,96000)
+
+def resample_clip(samples,rate):
+    """Bounded rational polyphase windowed-sinc resampling, offline only.
+    PCM16 in native byte order; phase weights normalized for constant signals.
+    48 kHz is a bit-exact bypass. Edge extension avoids a zero-padding click."""
+    if type(rate) is not int or rate not in CLIP_RATES or not 0<len(samples)<=rate*10:
+        raise ValueError("Invalid clip rate or duration")
+    if rate==RATE:return samples
+    divisor=math.gcd(rate,RATE);up=RATE//divisor;down=rate//divisor
+    cutoff=.94*min(1.,RATE/rate)
+    radius=math.ceil(16/min(1.,RATE/rate))
+    phases=[]
+    for phase in range(up):
+        frac=phase/up;weights=[]
+        for k in range(-radius+1,radius+1):
+            t=k-frac
+            w=.42+.5*math.cos(math.pi*t/radius)+.08*math.cos(2*math.pi*t/radius) if abs(t)<=radius else 0.
+            z=cutoff*t
+            sinc=math.sin(math.pi*z)/(math.pi*z) if z else 1.
+            weights.append(cutoff*sinc*w)
+        total=sum(weights);phases.append(tuple(w/total for w in weights))
+    count=max(1,(len(samples)*up+down//2)//down)
+    padded=array.array("h",[samples[0]])*(radius-1)+samples+array.array("h",[samples[-1]])*radius
+    out=array.array("h")
+    pos=0
+    for _ in range(count):
+        base,phase=divmod(pos,up)
+        if base>=len(samples):base=len(samples)-1;phase=0
+        value=round(sum(x*w for x,w in zip(padded[base:base+2*radius],phases[phase])))
+        out.append(max(-32768,min(32767,value)))
+        pos+=down
+    return out
+
 def load_clip(path):
     with wave.open(str(path),"rb") as w:
         ch,n,rate=w.getnchannels(),w.getnframes(),w.getframerate()
-        if w.getsampwidth()!=2 or ch not in (1,2) or rate!=RATE or not 0<n<=MAX_CLIP:
-            raise ValueError("WAV PCM16, 48 kHz, mono/stereo, up to 10 seconds")
+        if w.getsampwidth()!=2 or ch not in (1,2) or rate not in CLIP_RATES or not 0<n<=rate*10:
+            raise ValueError("WAV PCM16, common rates 8–96 kHz, mono/stereo, up to 10 seconds")
         data=w.readframes(n)
         if len(data)!=n*ch*2:raise ValueError("Truncated WAV")
     samples=array.array("h");samples.frombytes(data)
     if __import__("sys").byteorder!="little":samples.byteswap()
     if ch==2:samples=array.array("h",((samples[i]+samples[i+1])//2 for i in range(0,len(samples),2)))
-    return samples.tobytes()
+    return resample_clip(samples,rate).tobytes()
 
 class Soundboard:
     """UI publishes immutable bytes; only callback thread advances playback."""
@@ -90,6 +152,92 @@ class Soundboard:
                 j=i*channels+c
                 out[j]=max(-32768,min(32767,out[j]+value))
         self.position+=count
+
+def blend_pcm16(primary, secondary, percent):
+    """Mix two equal-length PCM16 buffers with bounded convex weights."""
+    if type(percent) is not int or not 0<=percent<=100:
+        raise ValueError("Invalid blend percentage")
+    a=memoryview(primary).cast("B").cast("h")
+    b=memoryview(secondary).cast("B").cast("h")
+    if len(a)!=len(b):raise ValueError("Mismatched audio buffers")
+    for i in range(len(a)):
+        a[i]=round((a[i]*(100-percent)+b[i]*percent)/100)
+
+def ramp_blend_pcm16(primary, secondary, channels, start, end):
+    """Frame-wise convex mix, identical weights on stereo channels."""
+    if channels not in (1,2) or any(type(p) is not int or not 0<=p<=100 for p in (start,end)):
+        raise ValueError("Invalid ramp")
+    a=memoryview(primary).cast("B").cast("h")
+    b=memoryview(secondary).cast("B").cast("h")
+    if len(a)!=len(b) or len(a)%channels or not len(a):raise ValueError("Mismatched audio buffers")
+    if start==end:
+        blend_pcm16(primary,secondary,end);return
+    frames=len(a)//channels
+    for frame in range(frames):
+        weight=start+(end-start)*(frame+1)/frames
+        for c in range(channels):
+            i=frame*channels+c
+            a[i]=round((a[i]*(100-weight)+b[i]*weight)/100)
+
+class MonitorBuffer:
+    """Bounded single-producer/single-consumer PCM queue. CPython deque operations
+    are atomic; only the monitor consumer changes the priming state. Never wait
+    for the other audio callback. Independent device clocks may cause drops."""
+    def __init__(self,source_channels,channels,capacity=6,prime=2):
+        if source_channels not in (1,2) or channels not in (1,2) or not 1<=prime<=capacity<=20:
+            raise ValueError("Invalid monitor configuration")
+        self.source_channels=source_channels;self.channels=channels
+        self.queue=deque(maxlen=capacity);self.prime=prime
+        self.ready=False;self.underruns=0;self.overruns=0
+        self.silence=bytes(FRAME*channels*2)
+    def push(self,source):
+        a=memoryview(source).cast("B").cast("h")
+        if len(a)!=FRAME*self.source_channels:raise ValueError("Invalid monitor input")
+        out=array.array("h")
+        for i in range(0,len(a),self.source_channels):
+            # Main DSP is dual mono. Average if a stereo soundboard changes this later.
+            sample=a[i] if self.source_channels==1 else (a[i]+a[i+1])//2
+            value=round(sample*.5)
+            out.append(value)
+            if self.channels==2:out.append(value)
+        if len(self.queue)==self.queue.maxlen:self.overruns+=1
+        self.queue.append(out.tobytes())
+    def pull(self):
+        if not self.ready:
+            if len(self.queue)<self.prime:return self.silence
+            self.ready=True
+        try:return self.queue.popleft()
+        except IndexError:
+            self.underruns+=1;self.ready=False;return self.silence
+
+def voice_matches(name,query):
+    import re
+    def normalize(s):
+        return re.sub(r"[^\w]+"," ",s.casefold().replace("ё","е")).strip()
+    aliases={
+        "дарт вейдер":"darth vader star wars",
+        "йода":"yoda star wars","бэтмен":"batman",
+        "голлум":"gollum lord of the rings","оптимус прайм":"optimus prime transformers",
+        "шрек":"shrek","губка боб":"spongebob sponge bob","миньон":"minion",
+        "микки маус":"mickey mouse","наруто":"naruto","гоку":"goku",
+        "годзе":"gojo","кратос":"kratos","геральт":"geralt witcher",
+        "палач рока":"doom slayer","санс":"sans undertale","робот":"robot",
+        "глубокий бас":"deep bass","гелий":"helium","эхо":"echo","малая комната":"reverb room"
+    }
+    value=normalize(name)
+    for key,alias in aliases.items():
+        if value==key or value.startswith(key+" "):value+=" "+alias;break
+    return all(term in value for term in normalize(query).split())
+
+def monitor_choices(rows,input_id,output_id,*,manual=False):
+    """Recognized headphones by default. Manual candidates require explicit
+    user confirmation; names alone cannot prove a physical headphone route."""
+    import re
+    source=next((x for x in rows if x[0]==input_id and x[4]>0),None)
+    if source is None:return []
+    return [r[0] for r in rows if r[0] not in (input_id,output_id) and r[2]==source[2] and r[5]>0
+        and not re.search(r"cable|loopback|virtual|виртуаль|stereo mix|стерео.?микшер|voicemeeter",r[1],re.I)
+        and (manual or any(k in r[1].casefold() for k in ("headphone","headset","наушник","гарнитур")))]
 
 def device_catalog(devices,hosts,defaults=(-1,-1)):
     """Readable audio labels. Never select or open a device implicitly."""
@@ -125,9 +273,47 @@ def discord_output(rows,input_id,preferred_output=None):
     return pairs[0] if len(pairs)==1 else None
 
 
-def live_voice_choice(current,target):
+DSP_PROFILES={"fast":{}, "tracked":{4:8,5:9}, "studio":{4:2,5:3}, "balanced":{4:10,5:11}}
+DSP_MODE_INFO=(("Оригинал",0),("Очистка",10),("Студия",140),("Студия + очистка",150),
+               ("Быстрый",50),("Быстрый + очистка",60),("Адаптивный",50),("Адаптивный + очистка",60),
+               ("F0",50),("F0 + очистка",60),("Баланс",90),("Баланс + очистка",100))
+def dsp_mode_label(mode):
+    if type(mode)!=int or not 0<=mode<len(DSP_MODE_INFO):raise ValueError("Invalid DSP mode")
+    name,delay=DSP_MODE_INFO[mode]
+    return f"{name} · DSP {delay} мс"
+
+def tested_profile_hint(preset):
+    """Only exact presets with comparatively strong exploratory WER evidence."""
+    p=validate_preset(preset)
+    if p==("Глубокий бас",4,-5,-3,0,0):return "tracked","По тесту речи: F0"
+    if p==("Дарт Вейдер · стиль",4,-7,-3,0,10):return "fast","По тесту речи: быстрый"
+    return None
+
+def effective_preset(preset,profile="fast"):
+    """Map only ordinary fast presets; explicit custom engines stay intact."""
+    p=validate_preset(preset)
+    if profile not in DSP_PROFILES:raise ValueError("Invalid DSP profile")
+    return (p[0],DSP_PROFILES[profile].get(p[1],p[1]),*p[2:])
+
+def effective_blend(blend,profile="fast"):
+    return None if blend is None else (effective_preset(blend[0],profile),blend[1])
+
+def compatible_blend(primary,blend,profile="fast"):
+    if blend is None:return None
+    secondary,ratio=blend
+    mode=effective_preset(primary,profile)[1]
+    if mode not in (2,4,8,10) or effective_preset(secondary,profile)[1]!=mode:return None
+    if type(ratio)!=int or not 0<=ratio<=100:raise ValueError("Invalid blend ratio")
+    return blend
+
+def mixer_candidates(presets,primary,profile="fast"):
+    mode=effective_preset(primary,profile)[1]
+    if mode not in (2,4,8,10):return []
+    return [p for p in presets if effective_preset(p,profile)[1]==mode]
+
+def live_voice_choice(current,target,profile="fast"):
     """The active native engine mode is fixed. Other parameters may change at block boundaries."""
-    return validate_preset(current)[1]==validate_preset(target)[1]
+    return effective_preset(current,profile)[1]==effective_preset(target,profile)[1]
 
 def route_key(row):
     # Stable identity, never an old PortAudio index.

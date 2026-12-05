@@ -21,17 +21,26 @@ public final class StudioActivity extends Activity {
     private Button record,stop,render,neural,playDry,playWet,export,erase,importWav,tryDemo;
     private TextView resultInfo;
     private String renderedVoice="";
-    private Spinner mode, voice;
+    private UiStyle.Choice mode, voice;
     private int effect;
     private SeekBar pitch,formant,mix,neuralDepth;
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private TextView label(String t,int size){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);v.setTextColor(Color.WHITE);return v;}
     private Button button(LinearLayout root,String t,Runnable run){Button b=new Button(this);b.setText(t);UiStyle.action(b,t.startsWith("Обработать")||t.startsWith("● Записать"),t.startsWith("■"));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(3),0,dp(3));root.addView(b,lp);b.setOnClickListener(v->run.run());return b;}
-    private SeekBar slider(LinearLayout root,String name,int min,int max,int value){
+    private LinearLayout section(LinearLayout root,String title,String subtitle){
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(UiStyle.bg(panel,0xff172431,0xff304252));panel.setPadding(dp(12),dp(10),dp(12),dp(10));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(8),0,dp(4));root.addView(panel,lp);
+        TextView heading=label(title,17);heading.setTypeface(null,android.graphics.Typeface.BOLD);panel.addView(heading);
+        if(subtitle!=null){TextView info=label(subtitle,12);info.setTextColor(0xffb7c8d8);info.setPadding(0,dp(4),0,dp(6));panel.addView(info);}
+        return panel;
+    }
+    private SeekBar slider(LinearLayout root,String name,int min,int max,int value){return slider(root,name,min,max,value,1);}
+    private SeekBar slider(LinearLayout root,String name,int min,int max,int value,int steps){
         TextView t=label(name+": "+value,16);root.addView(t);
-        SeekBar s=new SeekBar(this);s.setMax(max-min);s.setProgress(value-min);s.setContentDescription(name);root.addView(s);
+        SeekBar s=new SeekBar(this);s.setMax((max-min)*steps);s.setProgress((value-min)*steps);s.setContentDescription(name);UiStyle.slider(s);root.addView(s);
         s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onProgressChanged(SeekBar bar,int v,boolean user){t.setText(name+": "+(v+min));}
+            public void onProgressChanged(SeekBar bar,int v,boolean user){t.setText(name+": "+(steps==1?Integer.toString(v+min):Float.toString(v/(float)steps+min)));}
             public void onStartTrackingTouch(SeekBar b){} public void onStopTrackingTouch(SeekBar b){}
         });return s;
     }
@@ -42,39 +51,40 @@ public final class StudioActivity extends Activity {
             raw=new File(directory,"capture.pcm");original=new File(directory,"original.wav");processed=new File(directory,"processed.wav");
         }catch(IOException e){Toast.makeText(this,"Нет доступа к кэшу",Toast.LENGTH_LONG).show();finish();return;}
         ScrollView scroll=new ScrollView(this);LinearLayout root=new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(20),dp(20),dp(20),dp(20));root.setBackgroundColor(0xff101923);
-        root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(20)+i.getSystemWindowInsetLeft(),dp(20)+i.getSystemWindowInsetTop(),dp(20)+i.getSystemWindowInsetRight(),dp(20)+i.getSystemWindowInsetBottom());return i;});
+        root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(12),dp(12),dp(12),dp(12));root.setBackgroundColor(0xff101923);
+        root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(12)+i.getSystemWindowInsetLeft(),dp(12)+i.getSystemWindowInsetTop(),dp(12)+i.getSystemWindowInsetRight(),dp(12)+i.getSystemWindowInsetBottom());return i;});
         scroll.addView(root);setContentView(scroll);
-        root.addView(label("VOXFORGE / STUDIO",28));
-        root.addView(label("1. Запиши или открой аудио.  2. Выбери голос.  3. Нажми «Обработать» и послушай результат.",14));
-        status=label("Нет записи",16);root.addView(status);
-        record=button(root,"● Записать голос",this::askRecord);
-        importWav=button(root,"Открыть аудио • до 30 с",this::requestImport);
-        tryDemo=button(root,"Попробовать на примере",()->importSource(()->getAssets().open("voices/original.wav"),true));
-        stop=button(root,"■ Стоп",()->{recording=false;cancel=true;stopPlayback();});
-        root.addView(label("Выбери готовый голос",18));
-        voice=new Spinner(this);voice.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,VoiceCatalog.labels()));root.addView(voice);
+        TextView title=label("VOXFORGE / STUDIO",25);title.setTextColor(0xff69e4d7);title.setTypeface(null,android.graphics.Typeface.BOLD);root.addView(title);
+        TextView subtitle=label("Запись и обработка · локально",13);subtitle.setTextColor(0xffb7c8d8);root.addView(subtitle);
+        LinearLayout input=section(root,"01  Источник","Запишите голос или откройте готовое аудио.");
+        status=label("Нет записи",15);input.addView(status);
+        record=button(input,"● Записать голос",this::askRecord);
+        importWav=button(input,"Открыть аудио • до 30 с",this::requestImport);
+        tryDemo=button(input,"Попробовать на примере",()->importSource(()->getAssets().open("voices/original.wav"),true));
+        stop=button(input,"■ Стоп",()->{recording=false;cancel=true;stopPlayback();});
+        LinearLayout processing=section(root,"02  Голос","Выберите эффект, затем обработайте запись.");
+        voice=new UiStyle.Choice(this,"Голос",VoiceCatalog.labels());processing.addView(voice);
         LinearLayout advanced=new LinearLayout(this);advanced.setOrientation(LinearLayout.VERTICAL);advanced.setVisibility(android.view.View.GONE);
-        Button settings=button(root,"Ручные настройки",()->advanced.setVisibility(advanced.getVisibility()==android.view.View.VISIBLE?android.view.View.GONE:android.view.View.VISIBLE));
-        mode=new Spinner(this);mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Оригинал","RNNoise","Signalsmith — студия","Гибрид — студия","Signalsmith — LIVE","Гибрид — LIVE","Адаптивные форманты","Адаптивные форманты + очистка","Отслеживание F0","Отслеживание F0 + очистка"}));mode.setSelection(3);advanced.addView(mode);
-        pitch=slider(advanced,"Высота", -12,12,0);formant=slider(advanced,"Тембр",-6,6,0);mix=slider(advanced,"Очистка, %",0,100,100);
-        voice.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
-            public void onItemSelected(AdapterView<?> parent,android.view.View view,int n,long id){
-                VoiceCatalog.Voice v=VoiceCatalog.ALL[n];effect=v.effect;mode.setSelection(v.mode);pitch.setProgress(v.pitch+12);formant.setProgress(v.formant+6);mix.setProgress(v.mix);
-            }
-            public void onNothingSelected(AdapterView<?> parent){}
+        Button settings=button(processing,"Ручные настройки ⌄",()->advanced.setVisibility(advanced.getVisibility()==android.view.View.VISIBLE?android.view.View.GONE:android.view.View.VISIBLE));
+        processing.addView(advanced);
+        mode=new UiStyle.Choice(this,"Движок",VoiceCatalog.engineLabels());mode.setSelection(3);advanced.addView(mode);
+        pitch=slider(advanced,"Высота", -12,12,0,4);formant=slider(advanced,"Тембр",-6,6,0,4);mix=slider(advanced,"Очистка, %",0,100,100);
+        voice.onChange(n->{
+            VoiceCatalog.Voice v=VoiceCatalog.ALL[n];effect=v.effect;mode.setSelection(v.mode==4&&VoiceCatalog.classicEngine(mode.getSelectedItemPosition())?mode.getSelectedItemPosition():v.mode);pitch.setProgress(VoiceCatalog.pitchProgress(v.pitch));formant.setProgress(VoiceCatalog.formantProgress(v.formant));mix.setProgress(v.mix);
         });
         voice.setSelection(VoiceCatalog.valid(getIntent().getIntExtra("voice",0)));
-        render=button(root,"Обработать запись",this::render);
-        resultInfo=label("Результат ещё не создан",14);resultInfo.setId(R.id.studio_result);root.addView(resultInfo);
-        playDry=button(root,"▶ Оригинал",()->play(original));
-        playWet=button(root,"▶ Результат",()->play(processed));playWet.setId(R.id.studio_play_wet);
-        export=button(root,"Сохранить WAV",this::requestExport);
-        erase=button(root,"Удалить запись",()->{if(worker==null){stopPlayback();clear();status.setText("Запись удалена");refresh();}});
-        neural=button(root,"ИИ: приглушить шум в паузах",this::neuralRender);neural.setId(R.id.studio_neural);
-        root.addView(label("Эксперимент: Silero VAD, локальная модель. Не меняет личность голоса; оригинал сохраняется.",13));
-        neuralDepth=slider(root,"Приглушение пауз, дБ",0,30,18);neuralDepth.setId(R.id.studio_neural_depth);
-        root.addView(advanced);
+        render=button(processing,"Обработать запись",this::render);
+        LinearLayout result=section(root,"03  Результат","Сравните оригинал и обработанный голос перед экспортом.");
+        resultInfo=label("Результат ещё не создан",14);resultInfo.setId(R.id.studio_result);result.addView(resultInfo);
+        LinearLayout playback=new LinearLayout(this);result.addView(playback);
+        playDry=button(playback,"▶ Оригинал",()->play(original));playDry.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        playWet=button(playback,"▶ Результат",()->play(processed));playWet.setId(R.id.studio_play_wet);
+        LinearLayout.LayoutParams wetLp=new LinearLayout.LayoutParams(0,-2,1);wetLp.setMargins(dp(6),0,0,0);playWet.setLayoutParams(wetLp);
+        export=button(result,"Сохранить WAV",this::requestExport);
+        erase=button(result,"Удалить запись",()->{if(worker==null){stopPlayback();clear();status.setText("Запись удалена");refresh();}});
+        LinearLayout ai=section(root,"04  Очистка пауз","Silero VAD · локальная модель, не клонирует голос.");
+        neural=button(ai,"ИИ: приглушить шум в паузах",this::neuralRender);neural.setId(R.id.studio_neural);
+        neuralDepth=slider(ai,"Приглушение пауз, дБ",0,30,18);neuralDepth.setId(R.id.studio_neural_depth);
         root.addView(label("Локальная обработка. Временная запись удаляется при закрытии студии; экспорт — только по твоей команде.",14));
         refresh();
     }
@@ -147,9 +157,9 @@ public final class StudioActivity extends Activity {
     }
     private void render(){
         if(worker!=null||samples<=0||player!=null||!visible)return;
-        final int m=mode.getSelectedItemPosition(),p=pitch.getProgress()-12,f=formant.getProgress()-6;
+        final int m=mode.getSelectedItemPosition();final float p=VoiceCatalog.pitchValue(pitch.getProgress()),f=VoiceCatalog.formantValue(formant.getProgress());
         final float strength=mix.getProgress()/100f;final int fx=effect;
-        final String chosen=VoiceCatalog.ALL[voice.getSelectedItemPosition()].name+" (тон "+p+", тембр "+f+")";
+        final String chosen=VoiceCatalog.ALL[voice.getSelectedItemPosition()].name+" · "+VoiceCatalog.engineLabel(m)+" (тон "+p+", тембр "+f+")";
         final int count=samples;cancel=false;status.setText("Обработка…");
         worker=new Thread(()->{
             long h=0;File tmp=new File(directory,"render.tmp");String message;

@@ -1,0 +1,193 @@
+"""Audio transport shared by the GUI and device-free integration tests."""
+import threading
+import time
+from native import Engine, FRAME, RATE
+from features import Soundboard, ramp_blend_pcm16, MonitorBuffer, load_clip, validate_preset, MAX_CLIP
+from contextlib import ExitStack
+from concurrent.futures import Future
+from pathlib import Path
+import array
+import os
+import sys
+import tempfile
+import wave
+
+class Live:
+    def __init__(self,lib,input_id,output_id,channels,settings,mode,blend=None,monitor=None,*,audio):
+        self.audio=audio
+        self.stop_event=threading.Event()
+        self.error=None
+        self.blocks=0
+        self.xruns=0
+        self.max_ms=0.
+        self.input_peak=0.
+        self.engine=Engine(lib,mode)
+        self.second=None;self.blend=blend;self.last_blend=blend[1] if blend else 0
+        self.board=Soundboard()
+        self.channels=channels
+        self.settings=settings
+        self.stream=None
+        self.monitor_stream=None;self.monitor_error=None;self.monitor_xruns=0
+        self._output_state=(False,None)
+        self.silence=bytes(FRAME*channels*2)
+        try:
+            if blend is not None:
+                if mode not in (2,4,8,10) or blend[0][1]!=mode:raise ValueError("Микшер требует одинаковый DSP без шумоподавления")
+                self.second=Engine(lib,mode)
+                if self.second.delay_ms!=self.engine.delay_ms:raise ValueError("Разная задержка голосов")
+                self.secondary_buffer=bytearray(FRAME*channels*2)
+            if monitor is not None:
+                device,monitor_channels=monitor
+                self._output_state=(False,MonitorBuffer(channels,monitor_channels))
+                self.monitor_stream=self.audio.RawOutputStream(device=device,channels=monitor_channels,dtype="int16",
+                    samplerate=RATE,blocksize=FRAME,latency="low",callback=self.monitor_callback)
+                self.monitor_stream.start()
+            self.stream=self.audio.RawStream(device=(input_id,output_id),channels=(1,channels),
+                dtype="int16",samplerate=RATE,blocksize=FRAME,latency="low",callback=self.callback)
+            self.stream.start()
+        except BaseException:
+            self.close()
+            raise
+    @property
+    def monitor_buffer(self):return self._output_state[1]
+    @property
+    def muted(self):return self._output_state[0]
+    def set_muted(self,muted):
+        """One UI writer; immutable snapshot for each audio callback.
+        Swap queue on transition, so queued pre-mute blocks cannot replay.
+        Hardware buffers already submitted are outside this guarantee."""
+        muted=bool(muted)
+        old=self._output_state
+        if muted==old[0]:return
+        b=old[1]
+        replacement=MonitorBuffer(b.source_channels,b.channels,b.queue.maxlen,b.prime) if b is not None else None
+        if replacement is not None:
+            replacement.underruns=b.underruns;replacement.overruns=b.overruns
+        self._output_state=(muted,replacement)
+        if muted:self.board.stop()
+    def callback(self,indata,outdata,frames,timing,status):
+        if frames!=FRAME:
+            outdata[:]=bytes(len(outdata))
+            self.error="Unexpected audio block size"
+            self.stop_event.set()
+            raise self.audio.CallbackAbort
+        outdata[:]=self.silence
+        if self.stop_event.is_set(): raise self.audio.CallbackAbort
+        try:
+            started=time.perf_counter()
+            output_state=self._output_state
+            samples=memoryview(indata).cast('h')
+            self.input_peak=max(abs(min(samples)),abs(max(samples)))/32768
+            settings=self.settings
+            self.engine.process(indata,outdata,self.channels,*settings)
+            if self.second is not None:
+                p,percent=self.blend
+                self.second.process(indata,self.secondary_buffer,self.channels,*p[2:],settings[-1])
+                ramp_blend_pcm16(outdata,self.secondary_buffer,self.channels,self.last_blend,percent)
+                self.last_blend=percent
+            self.board.mix(outdata,self.channels,master_gain=settings[-1])
+            if output_state[0] or self._output_state is not output_state:
+                outdata[:]=self.silence
+            elif output_state[1] is not None and not self.monitor_error:
+                try:output_state[1].push(outdata)
+                except Exception as e:self.monitor_error=str(e)
+            if self._output_state is not output_state:outdata[:]=self.silence
+            self.max_ms=max(self.max_ms,(time.perf_counter()-started)*1000)
+            self.blocks+=1
+            if status: self.xruns+=1
+        except Exception as e:
+            outdata[:]=self.silence
+            self.error=str(e)
+            self.stop_event.set()
+            raise self.audio.CallbackAbort
+    def monitor_callback(self,outdata,frames,timing,status):
+        if frames!=FRAME:
+            outdata[:]=bytes(len(outdata));self.monitor_error="Unexpected monitor block size";raise self.audio.CallbackAbort
+        state=self._output_state;buffer=state[1]
+        outdata[:]=buffer.silence
+        if self.stop_event.is_set() or self.monitor_error:raise self.audio.CallbackAbort
+        try:
+            if status:self.monitor_xruns+=1
+            if not state[0]:outdata[:]=buffer.pull()
+            if self._output_state is not state:outdata[:]=buffer.silence
+        except Exception as e:
+            outdata[:]=buffer.silence;self.monitor_error=str(e);raise self.audio.CallbackAbort
+    def close(self):
+        self.stop_event.set()
+        try:
+            if self.stream is not None:
+                try: self.stream.abort()
+                finally: self.stream.close()
+        finally:
+            self.stream=None
+            try:
+                if self.monitor_stream is not None:
+                    try:self.monitor_stream.abort()
+                    finally:self.monitor_stream.close()
+            finally:
+                self.monitor_stream=None
+                try:self.engine.close()
+                finally:
+                    if self.second is not None:self.second.close();self.second=None
+
+def start_render_task(operation,*args):
+    """Run one bounded file operation away from Tk; never access UI here."""
+    future=Future()
+    def work():
+        if not future.set_running_or_notify_cancel():return
+        try:future.set_result(operation(*args))
+        except BaseException as exc:future.set_exception(exc)
+    threading.Thread(target=work,name="vox-offline-render",daemon=False).start()
+    return future
+
+def render_clip(lib,source,preset,blend=None,gain=.25):
+    """Render bounded PCM without opening devices; compensate declared DSP delay."""
+    import math
+    p=validate_preset(preset)
+    if type(gain) not in (int,float) or not math.isfinite(gain) or not 0<=gain<=1:
+        raise ValueError("Invalid gain")
+    if not isinstance(source,bytes) or not 0<len(source)<=MAX_CLIP*2 or len(source)%2:
+        raise ValueError("Invalid source PCM")
+    with ExitStack() as stack:
+        primary=stack.enter_context(Engine(lib,p[1]))
+        secondary=None
+        if blend is not None:
+            extra,ratio=blend;extra=validate_preset(extra)
+            if p[1] not in (2,4,8,10) or extra[1]!=p[1] or type(ratio)!=int or not 0<=ratio<=100:
+                raise ValueError("Invalid Classic mixer")
+            secondary=stack.enter_context(Engine(lib,p[1]))
+            if secondary.delay_ms!=primary.delay_ms:raise ValueError("Incompatible delay")
+        delay=round(primary.delay_ms*48)
+        if not 0<=delay<=RATE:raise ValueError("Unexpected DSP delay")
+        # Warm the gain ramp with silence before the actual source.
+        silence=bytes(FRAME*2);out=bytearray(FRAME*2);other=bytearray(FRAME*2)
+        primary.process(silence,out,1,*p[2:],gain)
+        if secondary is not None:secondary.process(silence,other,1,*extra[2:],gain)
+        n=len(source)//2
+        total=((n+delay+FRAME-1)//FRAME)*FRAME
+        padded=source+bytes(2*(total-n));rendered=bytearray()
+        for start in range(0,len(padded),FRAME*2):
+            block=padded[start:start+FRAME*2]
+            primary.process(block,out,1,*p[2:],gain)
+            if secondary is not None:
+                secondary.process(block,other,1,*extra[2:],gain)
+                ramp_blend_pcm16(out,other,1,ratio,ratio)
+            rendered.extend(out)
+        return bytes(rendered[delay*2:(delay+n)*2])
+
+def export_clip(lib,source,output,preset,blend=None,gain=.25):
+    """Atomically export exact-duration 48 kHz mono WAV; never overwrite source."""
+    src=Path(source).resolve();dest=Path(output).resolve()
+    if src==dest or dest.suffix.lower()!=".wav" or not dest.parent.is_dir():
+        raise ValueError("Choose a separate WAV output")
+    data=render_clip(lib,load_clip(src),preset,blend,gain)
+    if sys.byteorder!="little":
+        pcm=array.array("h");pcm.frombytes(data);pcm.byteswap();data=pcm.tobytes()
+    fd,tmp=tempfile.mkstemp(prefix=".vox-preview-",suffix=".wav",dir=dest.parent);os.close(fd)
+    try:
+        with wave.open(tmp,"wb") as w:
+            w.setparams((1,2,RATE,0,"NONE",""));w.writeframes(data)
+        os.replace(tmp,dest)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+    return len(data)//2

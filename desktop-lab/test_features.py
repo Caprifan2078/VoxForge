@@ -7,17 +7,75 @@ import wave
 from features import *
 
 class FeatureTests(unittest.TestCase):
+    def test_measured_hints(self):
+        bass=("Глубокий бас",4,-5,-3,0,0)
+        vader=("Дарт Вейдер · стиль",4,-7,-3,0,10)
+        self.assertEqual(tested_profile_hint(bass)[0],"tracked")
+        self.assertEqual(tested_profile_hint(vader)[0],"fast")
+        self.assertIsNone(tested_profile_hint(("Глубокий бас",4,-4,-3,0,0)))
+        self.assertIsNone(tested_profile_hint(("Дарт Вейдер · стиль",4,-7,-3,0,0)))
+        self.assertIsNone(tested_profile_hint(("Робот",4,-2,-1,0,1)))
+    def test_dsp_labels(self):
+        self.assertEqual(len(DSP_MODE_INFO),12)
+        self.assertEqual(dsp_mode_label(8),"F0 · DSP 50 мс")
+        self.assertEqual(dsp_mode_label(11),"Баланс + очистка · DSP 100 мс")
+        for invalid in (-1,12,True,"4"):
+            with self.assertRaises(ValueError):dsp_mode_label(invalid)
+    def test_effective_f0_mode(self):
+        a=("Bass",4,-5,-3,0,0);b=("Robot",4,4,2,0,1)
+        self.assertEqual(effective_preset(a,"fast"),a)
+        self.assertEqual(effective_preset(a,"tracked"),("Bass",8,-5,-3,0,0))
+        for mode in range(12):
+            p=("QA",mode,0,0,0,0)
+            self.assertEqual(effective_preset(p,"tracked")[1],{4:8,5:9}.get(mode,mode))
+        self.assertEqual(effective_blend((b,35),"tracked"),(("Robot",8,4,2,0,1),35))
+        self.assertIsNone(effective_blend(None,"tracked"))
+        self.assertTrue(live_voice_choice(a,("Tracked",8,0,0,0,0),"tracked"))
+        self.assertFalse(live_voice_choice(a,("Tracked",8,0,0,0,0)))
+        self.assertFalse(live_voice_choice(a,("Hybrid",5,0,0,0,0),"tracked"))
+        for mode in range(12):
+            p=("QA",mode,0,0,0,0)
+            self.assertEqual(effective_preset(p,"studio")[1],{4:2,5:3}.get(mode,mode))
+        self.assertEqual(effective_blend((b,35),"studio")[0][1],2)
+        for mode in range(12):
+            self.assertEqual(effective_preset(("QA",mode,0,0,0,0),"balanced")[1],{4:10,5:11}.get(mode,mode))
+        self.assertEqual(mixer_candidates([a,b],a,"balanced"),[a,b])
+        blend=(b,35)
+        for profile in DSP_PROFILES:self.assertEqual(compatible_blend(a,blend,profile),blend)
+        self.assertIsNone(compatible_blend(("Dry",0,0,0,0,0),blend))
+        self.assertIsNone(compatible_blend(a,(("Gentle",8,-3.75,-2.25,0,0),35),"balanced"))
+        self.assertIsNone(compatible_blend(a,None))
+        with self.assertRaises(ValueError):compatible_blend(a,(b,101))
+        self.assertTrue(live_voice_choice(a,("Studio",2,0,0,0,0),"studio"))
+        with self.assertRaises(ValueError):effective_preset(a,"invalid")
+        gentle=("Gentle",8,-3.75,-2.25,0,0)
+        self.assertEqual(mixer_candidates([a,b,gentle],gentle,"fast"),[gentle])
+        self.assertEqual(mixer_candidates([a,b,gentle],gentle,"tracked"),[a,b,gentle])
+        self.assertEqual(mixer_candidates([a,b,gentle],a,"studio"),[a,b])
+        self.assertEqual(mixer_candidates([a,b,gentle],("Dry",0,0,0,0,0)),[])
     def test_preset_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"presets.json"
-            values=[("Голос "+str(i),5,-2,3,.6,1) for i in range(64)]
+            values=[("Голос "+str(i),5,-2,3,.6,i%13) for i in range(64)]
             save_presets(p,values)
             self.assertEqual(load_presets(p),values)
             old=p.read_bytes()
-            for bad in [("bad",10,0,0,0,0),("bad",5,float("nan"),0,0,0),("bad",5,0,7,0,0),("bad",5,0,0,2,0)]:
+            for bad in [("bad",12,0,0,0,0),("bad",5,float("nan"),0,0,0),("bad",5,0,7,0,0),("bad",5,0,0,2,0),("bad",4,0,0,0,13),("bad",4,0,0,0,-1)]:
                 with self.assertRaises(ValueError):save_presets(p,[bad])
             with self.assertRaises(ValueError):save_presets(p,[values[0],values[0]])
             self.assertEqual(p.read_bytes(),old)
+    def test_favorites_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"favorites.json"
+            self.assertEqual(load_favorites(p),set())
+            save_favorites(p,["Бас","VADER","бас"])
+            self.assertEqual(load_favorites(p),{"бас","vader"})
+            old=p.read_bytes()
+            for invalid in ([1],[""],["a\n"],["x"*49],["x"]*129):
+                with self.assertRaises(ValueError):save_favorites(p,invalid)
+                self.assertEqual(p.read_bytes(),old)
+            p.write_text("{}")
+            with self.assertRaises(ValueError):load_favorites(p)
     def test_clip(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"clip.wav"
@@ -27,7 +85,31 @@ class FeatureTests(unittest.TestCase):
             self.assertEqual(array.array("h",load_clip(p)).tolist(),[500]*500)
             with wave.open(str(p),"wb") as w:
                 w.setparams((1,2,44100,0,"NONE",""));w.writeframes(bytes(960))
+            self.assertEqual(len(load_clip(p)),2*round(480*48000/44100))
+            with wave.open(str(p),"wb") as w:
+                w.setparams((1,2,12345,0,"NONE",""));w.writeframes(bytes(960))
             with self.assertRaises(ValueError):load_clip(p)
+    def test_resample_clip(self):
+        for rate in CLIP_RATES:
+            for n in (1,37,rate//20):
+                s=array.array("h",[1234])*n
+                out=resample_clip(s,rate)
+                self.assertEqual(len(out),max(1,(n*48000+rate//2)//rate))
+                self.assertEqual(set(out),{1234})
+        original=array.array("h",[-32768,32767,0,123])
+        self.assertIs(resample_clip(original,48000),original)
+        def tone(rate,hz):
+            return array.array("h",(round(10000*math.sin(2*math.pi*hz*i/rate)) for i in range(rate//4)))
+        def rms(x):
+            x=x[200:-200];return math.sqrt(sum(v*v for v in x)/len(x))
+        for rate in (8000,16000,44100,96000):
+            y=resample_clip(tone(rate,1000),rate)
+            self.assertEqual(len(y),12000)
+            self.assertAlmostEqual(rms(y),7071,delta=100)
+        # 32 kHz would alias into audible 16 kHz after naive 96→48 kHz conversion.
+        alias=resample_clip(tone(96000,32000),96000)
+        self.assertLess(rms(alias),100)
+        with self.assertRaises(ValueError):resample_clip(array.array("h",[1]),12345)
     def test_mix(self):
         b=Soundboard();clip=array.array("h",[20000]*1000).tobytes()
         for ch in (1,2):
@@ -57,6 +139,55 @@ class FeatureTests(unittest.TestCase):
             b.play(clip,.5)
             with self.assertRaises(ValueError):
                 b.mix(out,channels,master_gain=float("nan"))
+    def test_blend_pcm(self):
+        a=array.array("h",[32767,-32768,1000,-1000]);b=array.array("h",[-32768,32767,3000,-3000])
+        blend_pcm16(a,b,25);self.assertEqual(a.tolist(),[16383,-16384,1500,-1500])
+        blend_pcm16(a,b,100);self.assertEqual(a.tolist(),b.tolist())
+        blend_pcm16(a,b,0);self.assertEqual(a.tolist(),b.tolist())
+        with self.assertRaises(ValueError):blend_pcm16(a,b,101)
+        with self.assertRaises(ValueError):blend_pcm16(a,b[:1],50)
+    def test_ramp_blend(self):
+        for ch in (1,2):
+            a=array.array("h",[10000]*(FRAME*ch));b=array.array("h",[-10000]*(FRAME*ch))
+            ramp_blend_pcm16(a,b,ch,0,100)
+            self.assertLessEqual(abs(a[0]-10000),42)
+            self.assertEqual(a[-1],-10000)
+            self.assertTrue(all(x>=y for x,y in zip(a,a[1:])))
+            if ch==2:self.assertEqual(a[::2],a[1::2])
+            with self.assertRaises(ValueError):ramp_blend_pcm16(a,b,ch,0,101)
+        a=array.array("h",[0]*4);b=array.array("h",[100]*4)
+        ramp_blend_pcm16(a,b,1,25,25);self.assertEqual(a.tolist(),[25]*4)
+    def test_monitor_buffer(self):
+        for src in (1,2):
+            for dst in (1,2):
+                q=MonitorBuffer(src,dst,capacity=6,prime=2)
+                block=lambda n:array.array("h",[n]*(FRAME*src)).tobytes()
+                self.assertEqual(q.pull(),q.silence)
+                q.push(block(2000));self.assertEqual(q.pull(),q.silence)
+                q.push(block(4000))
+                self.assertEqual(array.array("h",q.pull()).tolist(),[1000]*(FRAME*dst))
+                self.assertEqual(array.array("h",q.pull()).tolist(),[2000]*(FRAME*dst))
+                self.assertEqual(q.pull(),q.silence);self.assertEqual(q.underruns,1)
+                for k in range(1000):q.push(block(k*2))
+                self.assertEqual(len(q.queue),6);self.assertEqual(q.overruns,994)
+                self.assertEqual(array.array("h",q.pull())[0],994)
+                with self.assertRaises(ValueError):q.push(bytes(2))
+    def test_monitor_choices(self):
+        rows=[(0,"XLR mic",1,"WASAPI",1,0),(1,"CABLE Input",1,"WASAPI",0,2),
+              (2,"Headphones",1,"WASAPI",0,2),(3,"Speakers",1,"WASAPI",0,2),
+              (4,"Virtual Headset",1,"WASAPI",0,2),(5,"Headset",2,"MME",0,2)]
+        self.assertEqual(monitor_choices(rows,0,1),[2])
+        self.assertEqual(monitor_choices(rows,0,2),[])
+        rows += [(6,"Speakers (USB XLR Interface)",1,"WASAPI",0,2),(7,"VoiceMeeter Input",1,"WASAPI",0,2),(8,"Stereo Mix",1,"WASAPI",0,2)]
+        self.assertEqual(monitor_choices(rows,0,1,manual=True),[2,3,6])
+        self.assertEqual(monitor_choices(rows,0,6,manual=True),[2,3])
+        self.assertEqual(monitor_choices(rows,99,1,manual=True),[])
+    def test_voice_search(self):
+        self.assertTrue(voice_matches("Дарт Вейдер · стиль","darth vader"))
+        self.assertTrue(voice_matches("Годзё · стиль","годзе"))
+        self.assertTrue(voice_matches("Геральт · стиль","witcher геральт"))
+        self.assertFalse(voice_matches("Робот","vader"))
+        self.assertTrue(voice_matches("Свой голос",""))
     def test_device_catalog(self):
         raw=[{"name":"USB Mic","hostapi":0,"max_input_channels":1,"max_output_channels":0},
              {"name":"CABLE Input","hostapi":0,"max_input_channels":0,"max_output_channels":2},
@@ -79,7 +210,9 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(catalog[0][1],0)
         self.assertEqual(catalog[1][1],1)
         for p in catalog[2:]:
-            self.assertEqual((p[1],p[4]),(4,0),p[0])
+            self.assertEqual(p[4],0,p[0])
+            self.assertEqual(p[1],8 if p[0]=="Мягкий бас · F0" else 4,p[0])
+        self.assertIn(("Мягкий бас · F0",8,-3.75,-2.25,0,0),catalog)
     def test_multiple_cables_explicit_selection(self):
         rows=[(0,"XLR Interface",0,"WASAPI",2,0),(1,"CABLE Input",0,"WASAPI",0,2),(2,"CABLE Output",0,"WASAPI",2,0),(3,"CABLE-A Input",0,"WASAPI",0,2),(4,"CABLE-A Output",0,"WASAPI",2,0)]
         self.assertIsNone(discord_output(rows,0))

@@ -1,5 +1,6 @@
 #include "processor.h"
 #include "pitch_tracker.h"
+#include "parameter_ramp.h"
 #include "capture_ring.h"
 #include <thread>
 #include <atomic>
@@ -20,6 +21,28 @@ double power(const std::vector<double>& x,double hz){
     return re*re+im*im;
 }
 int main(){
+    {
+        ParameterRamp pitch,formant;
+        require(pitch.update(-12,12)==-12,"initial pitch immediate");
+        require(formant.update(6,6)==6,"initial formant immediate");
+        for(int i=1;i<=5;i++){
+            require(std::abs(pitch.update(12,12)-(-12+24.f*i/5))<.0001f,"pitch transition");
+            require(std::abs(formant.update(-6,6)-(6-12.f*i/5))<.0001f,"formant transition");
+        }
+        for(int i=0;i<1000;i++)require(pitch.update(12,12)==12,"steady parameter exact");
+        const float before=pitch.update(-12,12);
+        require(std::abs(pitch.update(0,12)-before*.8f)<.0001f,"retarget from current");
+        uint32_t seed=17;
+        for(int i=0;i<100000;i++){
+            seed=seed*1664525u+1013904223u;
+            const float target=i%19==0?std::numeric_limits<float>::quiet_NaN():float(int(seed>>16)%101-50);
+            const float v=pitch.update(target,12);
+            require(std::isfinite(v)&&v>=-12.00001f&&v<=12.00001f,"pitch ramp bounded");
+        }
+        for(int i=0;i<5;i++)pitch.update(std::numeric_limits<float>::infinity(),12);
+        require(pitch.update(0,12)==0,"invalid target recovery");
+        std::cout<<"Parameter ramp: 100000 retargets, exact endpoints, 50 ms settling passed\n";
+    }
     CaptureRing<8> small;
     int16_t seq[]={1,2,3,4,5,6,7,8,9}, dest[9]{};
     require(small.push(seq,8)&&!small.push(seq,1),"overflow rejection");
@@ -123,7 +146,7 @@ int main(){
     }
     std::cout<<"Pitch tracker: 324 sweep cases, 20 dominant-harmonic cases and invalid-input recovery passed\n";
     // Each special effect must actually alter PCM, remain bounded and retain energy.
-    for(int effect=1;effect<=7;effect++){
+    for(int effect=1;effect<=12;effect++){
         Processor plain(Mode::PitchFast),fx(Mode::PitchFast);
         std::array<int16_t,frame> normal{},styled{};
         double delta=0, energy=0;
@@ -139,7 +162,113 @@ int main(){
         }
         require(energy>1&&delta>100000,"effect does not affect signal");
     }
-    std::cout<<"7 special effects: 1400 frames, bounded distinct audio passed\n";
+    std::cout<<"12 special effects: 2400 frames, bounded distinct audio passed\n";
+    // Switching filters must not reuse stale memory or introduce a hard cut.
+    {
+        Processor mixed(Mode::PitchFast,1337),old(Mode::PitchFast,1337),next(Mode::PitchFast,1337);
+        std::array<int16_t,frame> a{},b{},c{};
+        for(int k=0;k<90;k++){
+            for(int i=0;i<frame;i++)in[i]=static_cast<int16_t>(9000*sin(2*pi*193*(k*frame+i)/rate));
+            mixed.process(in.data(),a.data(),0,0,0,k<50?2:7);
+            old.process(in.data(),b.data(),0,0,0,2);
+            next.process(in.data(),c.data(),0,0,0,k<50?2:7);
+            require(a==c,"deterministic transition");
+            if(k==50)require(std::abs(int(a[0])-int(b[0]))<=100,"hard cut at effect switch");
+        }
+    }
+    // Spectre retains a direct path and adds a decaying, spectrally colored reflection.
+    {
+        Processor p(Mode::PitchFast,1337),dry(Mode::PitchFast,1337);
+        std::array<int16_t,frame> a{},b{};
+        double direct=0,styled=0,late=0,delta=0;
+        for(int k=0;k<300;k++){
+            for(int i=0;i<frame;i++)in[i]=k<60?static_cast<int16_t>(7000*sin(2*pi*193*(k*frame+i)/rate)+1600*sin(2*pi*2100*(k*frame+i)/rate)):0;
+            p.process(in.data(),a.data(),-3,-4,0,6);dry.process(in.data(),b.data(),-3,-4,0,0);
+            for(int i=0;i<frame;i++){
+                require(std::abs(int(a[i]))<=32114,"spectre clipping");
+                if(k>=20&&k<60){direct+=double(b[i])*b[i];styled+=double(a[i])*a[i];delta+=double(a[i]-b[i])*(a[i]-b[i]);}
+                if(k>=280)late+=double(a[i])*a[i];
+            }
+        }
+        require(direct>1&&styled>direct*.15&&delta>direct*.01,"spectre direct path and coloration");
+        require(late<styled*.00001,"spectre tail did not decay");
+        require(p.delaySamples()==dry.delaySamples(),"spectre latency changed");
+    }
+    // The dry presence layer must change coloration without adding a buffer.
+    {
+        Processor p(Mode::PitchFast,1337),old(Mode::PitchFast,1337);
+        std::array<int16_t,frame> a{},b{};
+        double energy=0,delta=0,late=0;
+        for(int k=0;k<200;k++){
+            for(int i=0;i<frame;i++)in[i]=k<80?static_cast<int16_t>(7000*sin(2*pi*193*(k*frame+i)/rate)+1600*sin(2*pi*2100*(k*frame+i)/rate)):0;
+            p.process(in.data(),a.data(),-4,-4,0,12);old.process(in.data(),b.data(),-4,-4,0,7);
+            for(int i=0;i<frame;i++){
+                require(std::abs(int(a[i]))<=32114,"presence clipping");
+                if(k>=20&&k<80){energy+=double(a[i])*a[i];delta+=double(a[i]-b[i])*(a[i]-b[i]);}
+                if(k>=180)late+=double(a[i])*a[i];
+            }
+        }
+        require(energy>1&&delta>energy*.001,"presence layer distinctness");
+        require(late<energy*.00001,"presence tail");
+        require(p.delaySamples()==old.delaySamples(),"presence latency changed");
+    }
+    // Echo and room must produce a bounded tail, then decay rather than stick.
+    for(int effect:{8,9}){
+        Processor p(Mode::PitchFast,1337);double tail=0,late=0;
+        for(int k=0;k<300;k++){
+            for(int i=0;i<frame;i++)in[i]=k<30?static_cast<int16_t>(9000*sin(2*pi*220*(k*frame+i)/rate)):0;
+            p.process(in.data(),out.data(),0,0,0,effect);
+            for(auto x:out){if(k>=40&&k<70)tail+=double(x)*x;if(k>=280)late+=double(x)*x;require(std::abs(int(x))<=32114,"delay effect bound");}
+        }
+        require(tail>1&&late<tail*.001,"delay tail decay");
+    }
+    // New character layers must preserve direct speech harmonics better than
+    // the original generic ring effect. Identical seed, pitch and source.
+    {
+        Processor plain(Mode::PitchFast,1337),ring(Mode::PitchFast,1337),helmetFx(Mode::PitchFast,1337),metalFx(Mode::PitchFast,1337);
+        std::array<int16_t,frame> a{},b{},c{},d{};
+        std::vector<double> base,old,newA,newB;
+        for(int k=0;k<200;k++){
+            for(int i=0;i<frame;i++)in[i]=static_cast<int16_t>(7000*sin(2*pi*220*(k*frame+i)/rate)+1600*sin(2*pi*1760*(k*frame+i)/rate));
+            plain.process(in.data(),a.data(),0,0,0,0);
+            ring.process(in.data(),b.data(),0,0,0,1);
+            helmetFx.process(in.data(),c.data(),0,0,0,10);
+            metalFx.process(in.data(),d.data(),0,0,0,11);
+            if(k>=100)for(int i=0;i<frame;i++){base.push_back(a[i]);old.push_back(b[i]);newA.push_back(c[i]);newB.push_back(d[i]);}
+        }
+        for(double hz:{220.,1760.}){
+            double ref=power(base,hz),generic=power(old,hz);
+            require(ref>1,"character harmonic fixture");
+            require(power(newA,hz)>ref*.35&&power(newB,hz)>ref*.35,"direct speech harmonic loss");
+            require(power(newA,hz)>generic&&power(newB,hz)>generic,"generic ring loses less harmonic energy");
+        }
+        require(newA!=newB,"character layers indistinguishable");
+    }
+    // Random rapid switching under loud and silent input; no stale delay tails
+    // or out-of-range PCM may survive a prolonged zero input.
+    {
+        Processor p(Mode::PitchFast,1337);uint32_t rng=73;
+        for(int k=0;k<1600;k++){
+            for(int i=0;i<frame;i++){rng=rng*1664525u+1013904223u;in[i]=k<1200?static_cast<int16_t>(rng>>16):0;}
+            int effect=k<1200?int((rng>>16)%13):12;
+            p.process(in.data(),out.data(),0,0,0,effect);
+            for(auto v:out){require(std::abs(int(v))<=32114,"rapid switch clipped");if(k>=1550)require(std::abs(int(v))<=1,"stale character tail");}
+        }
+    }
+    // Simultaneous pitch/formant automation under rapid effect switching.
+    {
+        Processor p(Mode::PitchFast,1337);const int latency=p.delaySamples();
+        uint32_t rng=37;
+        for(int k=0;k<2000;k++){
+            rng=rng*1664525u+1013904223u;
+            const float pitch=float(int((rng>>16)%25)-12),formant=float(int((rng>>8)%13)-6);
+            for(int i=0;i<frame;i++)in[i]=static_cast<int16_t>(9000*sin(2*pi*193*(k*frame+i)/rate));
+            p.process(in.data(),out.data(),pitch,formant,0,int(rng%13));
+            for(auto x:out)require(std::abs(int(x))<=32114,"automation output bound");
+            require(p.delaySamples()==latency,"automation added buffer");
+        }
+        std::cout<<"DSP automation: 2000 blocks, bounded PCM and unchanged declared latency passed\n";
+    }
     // Formant controls must change a harmonic-rich signal, not its target pitch.
     Processor f1(Mode::Pitch), f2(Mode::Pitch);
     std::array<int16_t,frame> a{},b{};
@@ -157,7 +286,9 @@ int main(){
     require(energy>1&&delta>energy*.001,"formant parameter must affect audio");
     int normalDelay=Processor(Mode::Pitch).delaySamples();
     require(Processor(Mode::PitchFast).delaySamples()<normalDelay,"fast mode must reduce delay");
-    for(auto mode:{Mode::Clean,Mode::Pitch,Mode::Both,Mode::PitchFast,Mode::BothFast,Mode::PitchAdaptive,Mode::BothAdaptive,Mode::PitchTracked,Mode::BothTracked}){
+    require(Processor(Mode::PitchBalanced).delaySamples()==4320,"balanced latency");
+    require(Processor(Mode::BothBalanced).delaySamples()==4800,"balanced hybrid latency");
+    for(auto mode:{Mode::Clean,Mode::Pitch,Mode::Both,Mode::PitchFast,Mode::BothFast,Mode::PitchAdaptive,Mode::BothAdaptive,Mode::PitchTracked,Mode::BothTracked,Mode::PitchBalanced,Mode::BothBalanced}){
         Processor p(mode); require(p.delaySamples()>=0,"invalid latency");
         std::vector<double> samples,ms; samples.reserve(rate);
         uint32_t rng=12345;
@@ -166,7 +297,7 @@ int main(){
             const float shift=b<200?7.f:static_cast<float>((b/40)%25-12);
             for(int i=0;i<frame;i++){
                 rng=rng*1664525u+1013904223u;
-                double n=(mode==Mode::Pitch||mode==Mode::PitchFast||mode==Mode::PitchAdaptive||mode==Mode::PitchTracked)?0:((rng>>16)/65535.0-.5)*1400;
+                double n=(mode==Mode::Pitch||mode==Mode::PitchFast||mode==Mode::PitchAdaptive||mode==Mode::PitchTracked||mode==Mode::PitchBalanced)?0:((rng>>16)/65535.0-.5)*1400;
                 in[i]=static_cast<int16_t>(7000*sin(2*pi*220*(b*frame+i)/rate)+n);
             }
             auto t=std::chrono::steady_clock::now();
@@ -176,7 +307,7 @@ int main(){
             for(auto x:out){require(std::abs(int(x))<=32114,"clipping bound");total+=double(x)*x;if(b>=100&&b<200)samples.push_back(x);}
         }
         require(total>1,"silent processor");
-        if(mode==Mode::Pitch||mode==Mode::PitchFast||mode==Mode::PitchAdaptive||mode==Mode::PitchTracked){
+        if(mode==Mode::Pitch||mode==Mode::PitchFast||mode==Mode::PitchAdaptive||mode==Mode::PitchTracked||mode==Mode::PitchBalanced){
             double target=220*std::pow(2.,7./12.);
             require(power(samples,target)>power(samples,220)*10,"pitch target not dominant");
         }
@@ -184,5 +315,5 @@ int main(){
         std::sort(ms.begin(),ms.end());
         std::cout<<"mode "<<int(mode)<<" algorithm samples "<<p.delaySamples()<<" p95 ms "<<ms[ms.size()*95/100]<<" max ms "<<ms.back()<<"\n";
     }
-    std::cout<<"27000 processed frames; dry, pitch, noise, mixed and invalid-pitch checks passed\n";
+    std::cout<<"33000 processed frames; dry, pitch, noise, mixed and invalid-pitch checks passed\n";
 }

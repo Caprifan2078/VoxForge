@@ -21,7 +21,7 @@ struct State {
 }
 VOX_API int vox_version() noexcept { return 1; }
 VOX_API void* vox_create(int mode) noexcept {
-    try { if(mode<0||mode>9)return nullptr;return new State(mode); }
+    try { if(mode<0||mode>11)return nullptr;return new State(mode); }
     catch(...) {return nullptr;}
 }
 VOX_API void vox_destroy(void* h) noexcept { delete static_cast<State*>(h); }
@@ -33,7 +33,7 @@ VOX_API int vox_delay(void* h) noexcept {
 // Caller must allocate exactly frames * channels output samples.
 VOX_API int vox_process(void* h,const int16_t* in,int16_t* out,int frames,int channels,
     float pitch,float formants,float mix,int effect,float gain) noexcept {
-    if(!h||!in||!out||frames!=voxlab::frame||(channels!=1&&channels!=2)||effect<0||effect>7)return 0;
+    if(!h||!in||!out||frames!=voxlab::frame||(channels!=1&&channels!=2)||effect<0||effect>12)return 0;
     auto& s=*static_cast<State*>(h);
     try {
         s.dsp.process(in,s.wet.data(),pitch,formants,mix,effect);

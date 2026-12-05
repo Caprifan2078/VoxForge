@@ -1,0 +1,16 @@
+<resources>
+    <style name="VoxTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#69E4D7</item>
+        <item name="android:colorControlActivated">#69E4D7</item>
+        <item name="android:colorControlNormal">#A4B7CA</item>
+        <item name="android:windowBackground">#101923</item>
+        <item name="android:colorBackground">#141E2B</item>
+        <item name="android:colorBackgroundFloating">#1A2635</item>
+        <item name="android:textColorPrimary">#EDF5FB</item>
+        <item name="android:textColorSecondary">#B7C8D8</item>
+        <item name="android:statusBarColor">#101923</item>
+        <item name="android:navigationBarColor">#101923</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

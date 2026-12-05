@@ -1,22 +1,47 @@
 """Compare real model outputs locally; no automated identity scoring or upload."""
 import numpy as np
-from voice_converter import read_wav,write_wav
+from voice_converter import read_wav,write_wav,mix_rendered,validate_wet_mix
 from reference_quality import trim_reference_edges
 
-def audition(model,source,reference,directory,cancel=lambda:False,progress=lambda n:None,trim=False,match_volume=True):
+def audition(model,source,reference,directory,cancel=lambda:False,progress=lambda n:None,trim=False,match_volume=True,wet_mix=1.):
+    wet_mix=validate_wet_mix(wet_mix)
     from pathlib import Path
     directory=Path(directory)
     if not directory.is_dir() or any(directory.iterdir()):raise ValueError("Нужна новая пустая папка для сравнения")
     x=read_wav(source);ref=read_wav(reference)
     if trim:ref,_=trim_reference_edges(ref)
     rows=[]
-    for amount in (.65,.8,1.):
+    for amount in (.45,.65,1.):
         if cancel():raise InterruptedError("Сравнение отменено")
         progress(len(rows)+1)
-        z,stats=model.convert(x,ref,seed=42,strength=amount,match_volume=match_volume)
+        z,stats=model.convert(x,ref,seed=0,strength=amount,match_volume=match_volume)
         if cancel():raise InterruptedError("Сравнение отменено")
         if z.shape!=x.shape or not np.isfinite(z).all():raise ValueError("Некорректный результат")
+        if wet_mix!=1:z=mix_rendered(x,z,wet_mix)
         path=directory/f"voice-{round(amount*100)}.wav"
         write_wav(path,z)
-        rows.append({"strength":round(amount*100),"path":path,"seconds":stats["seconds"],"compute":stats["inference_seconds"]})
+        rows.append({"strength":round(amount*100),"path":path,"seconds":stats["seconds"],"compute":stats["inference_seconds"],"wet_mix":wet_mix})
+    return rows
+
+def audition_mix(model,source,reference,directory,strength=.45,cancel=lambda:False,progress=lambda n:None,trim=False,match_volume=True):
+    """One conversion, three controlled wet mixes. No repeated inference."""
+    strength=validate_wet_mix(strength)
+    from pathlib import Path
+    directory=Path(directory)
+    if not directory.is_dir() or any(directory.iterdir()):raise ValueError("Нужна новая пустая папка для сравнения")
+    if cancel():raise InterruptedError("Сравнение отменено")
+    x=read_wav(source);ref=read_wav(reference)
+    if trim:ref,_=trim_reference_edges(ref)
+    if cancel():raise InterruptedError("Сравнение отменено")
+    progress(1)
+    z,stats=model.convert(x,ref,seed=0,strength=strength,match_volume=match_volume)
+    if z.shape!=x.shape or not np.isfinite(z).all():raise ValueError("Некорректный результат")
+    rows=[]
+    for wet in (.5,.75,1.):
+        if cancel():raise InterruptedError("Сравнение отменено")
+        progress(len(rows)+1)
+        path=directory/f"mix-{round(wet*100)}.wav"
+        write_wav(path,mix_rendered(x,z,wet))
+        rows.append({"strength":round(strength*100),"path":path,"seconds":stats["seconds"],
+                     "compute":stats["inference_seconds"] if not rows else 0.,"wet_mix":wet})
     return rows

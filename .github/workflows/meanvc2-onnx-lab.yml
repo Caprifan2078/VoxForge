@@ -1,0 +1,125 @@
+name: Experimental MeanVC2 ONNX real inference
+on:
+  push:
+    branches: ['lab/**']
+    paths:
+      - 'neural-voice/meanvc2_onnx_smoke.py'
+      - 'neural-voice/meanvc2_human_qa.py'
+      - 'neural-voice/meanvc2_batch.py'
+      - 'neural-voice/meanvc2_soak.py'
+      - '.github/workflows/meanvc2-onnx-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-inference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: kiarina/meanvc2_onnx
+          ref: 2285344b29d23a1a76d8032a12fe38f5dbe21de4
+          path: meanvc2-upstream
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check numpy==2.2.6 onnxruntime==1.27.0
+      - uses: actions/cache@v4
+        with:
+          path: meanvc2-models
+          key: vox-meanvc2-2db97430-int8-fp32-v2
+      - name: Fetch pinned graphs and verify sizes and hashes
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import sys,subprocess,json,hashlib
+          from pathlib import Path
+          sys.path.insert(0,"neural-voice")
+          from meanvc2_onnx_smoke import FILES,FP32_FILES,REVISION,verify
+          root=Path("meanvc2-models")
+          base="https://huggingface.co/kiarina/MeanVC2-ONNX/resolve/"+REVISION+"/"
+          upstream=json.loads(Path("meanvc2-upstream/huggingface/manifest.json").read_text())["files"]
+          expected={**FILES,**FP32_FILES}
+          for name,(size,digest) in expected.items():
+              entry=upstream[name]
+              if (size,digest)!=(entry["bytes"],entry["sha256"]):raise ValueError("Pinned manifest mismatch: "+name)
+          def valid(path,size,digest):
+              if not path.is_file() or path.stat().st_size!=size:return False
+              with path.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()==digest
+          for name,(size,digest) in expected.items():
+              path=root/name
+              if valid(path,size,digest):continue
+              path.parent.mkdir(parents=True,exist_ok=True)
+              part=path.with_name(path.name+".part")
+              try:
+                  subprocess.run(["curl","--fail","--location","--retry","2","--max-time","240","--max-filesize",str(size),"-o",str(part),base+name],check=True)
+                  if not valid(part,size,digest):raise ValueError("Downloaded graph failed verification: "+name)
+                  part.replace(path)
+              finally:part.unlink(missing_ok=True)
+          verify(root,fp32=True)
+          PY
+      - run: sudo apt-get update -q && sudo apt-get install -y espeak-ng ffmpeg
+      - name: Generate synthetic Russian speech fixtures
+        run: |
+          set -euo pipefail
+          espeak-ng -v ru+m2 -s 150 -w /tmp/source.wav 'Проверяем качество изменения голоса. Сегодня мы сравним два разных тембра и проверим сохранение речи.'
+          espeak-ng -v ru+m1 -p 25 -s 145 -w /tmp/ref1.wav 'Это искусственный низкий голос. Слова произносятся спокойно и отчётливо.'
+          espeak-ng -v ru+f3 -p 65 -s 150 -w /tmp/ref2.wav 'Это искусственный светлый голос. Мы произносим слова спокойно и отчётливо.'
+          for f in source ref1 ref2; do ffmpeg -v error -y -i /tmp/$f.wav -ar 16000 -ac 1 -c:a pcm_s16le /tmp/$f-16.wav; done
+      - name: Run real speaker encoder and streaming model on CPU
+        run: |
+          python neural-voice/meanvc2_onnx_smoke.py --models meanvc2-models --host meanvc2-upstream/tool --source /tmp/source-16.wav --references /tmp/ref1-16.wav /tmp/ref2-16.wav --output meanvc2-results
+          cp meanvc2-upstream/huggingface/NOTICE meanvc2-results/MODEL-NOTICE.txt
+      - name: Verify reusable reference, long stream and session isolation
+        run: |
+          set -euo pipefail
+          python neural-voice/meanvc2_soak.py --models meanvc2-models --host meanvc2-upstream/tool --source /tmp/source-16.wav --references /tmp/ref1-16.wav /tmp/ref2-16.wav --output meanvc2-results/soak.json
+          mkdir -p meanvc2-results/batch
+          python neural-voice/meanvc2_batch.py --models meanvc2-models --host meanvc2-upstream/tool --reference /tmp/ref1-16.wav --sources /tmp/source-16.wav /tmp/ref2-16.wav --output meanvc2-results/batch --consent > meanvc2-results/batch-report.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("meanvc2-results/batch-report.json").read_text())
+          assert r["reference_encodes"]==r["target_preparations"]==1 and len(r["files"])==2
+          assert all((Path("meanvc2-results/batch")/x["output"]).is_file() and x["input_seconds"]==x["output_seconds"] for x in r["files"])
+          print("MEANVC2 BATCH PASS")
+          PY
+      - name: Install paired speech evaluation dependencies
+        run: python -m pip install --disable-pip-version-check -r neural-voice/requirements.txt praat-parselmouth==0.4.6 vosk==0.3.45 pyarrow==19.0.1
+      - uses: actions/cache@v4
+        with:
+          path: model-cache
+          key: vox-openvoice-int8-2e8b8b34-17c254cb-v1
+      - run: python neural-voice/install_models.py model-cache
+      - uses: actions/cache@v4
+        with:
+          path: vosk-model-small-ru-0.22
+          key: vox-qa-vosk-small-ru-0.22-v1
+      - name: Prepare official Russian ASR
+        run: |
+          set -euo pipefail
+          if [ ! -f vosk-model-small-ru-0.22/am/final.mdl ]; then
+            curl --fail --location --retry 3 --max-time 180 -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
+            python - <<'PY'
+          import zipfile
+          from pathlib import Path
+          with zipfile.ZipFile("vosk.zip") as z:
+              for f in z.infolist():
+                  p=Path(f.filename)
+                  if p.is_absolute() or ".." in p.parts or not p.parts or p.parts[0]!="vosk-model-small-ru-0.22":raise ValueError("Unexpected archive member")
+              if sum(f.file_size for f in z.infolist())>200_000_000:raise ValueError("Oversized model")
+              z.extractall(".")
+          PY
+          fi
+          test -s vosk-model-small-ru-0.22/am/final.mdl
+      - name: Paired actual model inference on human Russian speech
+        run: python neural-voice/meanvc2_human_qa.py --models meanvc2-models --host meanvc2-upstream/tool --openvoice model-cache --asr vosk-model-small-ru-0.22 --references /tmp/ref1-16.wav /tmp/ref2-16.wav --output meanvc2-results/human-qa.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MeanVC2-Real-ONNX-Synthetic-Russian
+          path: meanvc2-results/
+          if-no-files-found: warn

@@ -155,6 +155,25 @@ class VoiceConverter:
         stats["inference_seconds"]=time.perf_counter()-start
         return wav,stats
 
+def validate_wet_mix(value):
+    if type(value) not in (int,float) or not np.isfinite(value) or not 0<=value<=1:
+        raise ValueError("Wet mix must be 0..1")
+    return float(value)
+
+def mix_rendered(source,converted,wet_mix=1.):
+    """Experimental dry/wet blend for recordings only, no identity claim.
+    Both signals share the same sample rate and length; phase is not aligned."""
+    mix=validate_wet_mix(wet_mix)
+    x=np.asarray(source,dtype=np.float32);y=np.asarray(converted,dtype=np.float32)
+    if x.ndim!=1 or x.shape!=y.shape or not len(x) or not np.isfinite(x).all() or not np.isfinite(y).all():
+        raise ValueError("Invalid dry/wet signals")
+    if mix==1:return y.copy()
+    if mix==0:return x.copy()
+    z=x*np.float32(1-mix)+y*np.float32(mix)
+    peak=float(np.max(np.abs(z)))
+    if peak>.98:z*=np.float32(.98/peak)
+    return z
+
 def write_wav(path,x,max_seconds=MAX_SECONDS):
     if max_seconds not in (MAX_SECONDS,120):raise ValueError('Invalid WAV duration limit')
     x=np.asarray(x,dtype=np.float32)
@@ -171,7 +190,8 @@ def write_wav(path,x,max_seconds=MAX_SECONDS):
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
 
-def run(source,reference,output,model_dir,seed=0,model=None,cancel=None,strength=1.0,match_volume=False,trim_reference=False):
+def run(source,reference,output,model_dir,seed=0,model=None,cancel=None,strength=1.0,match_volume=False,trim_reference=False,wet_mix=1.):
+    wet_mix=validate_wet_mix(wet_mix)
     out=Path(output).resolve()
     if out in (Path(source).resolve(),Path(reference).resolve()):raise ValueError("Output must not overwrite original or reference")
     if cancel is not None and cancel():raise InterruptedError("Cancelled")
@@ -182,6 +202,9 @@ def run(source,reference,output,model_dir,seed=0,model=None,cancel=None,strength
     if model is None:model=VoiceConverter(model_dir)
     if cancel is not None and cancel():raise InterruptedError("Cancelled")
     result,stats=model.convert(x,ref,seed,strength,match_volume)
+    if cancel is not None and cancel():raise InterruptedError("Cancelled")
+    if wet_mix!=1:result=mix_rendered(x,result,wet_mix)
+    stats['wet_mix']=wet_mix
     if cancel is not None and cancel():raise InterruptedError("Cancelled")
     write_wav(out,result)
     if trim_stats is not None:stats['reference_trim']=trim_stats
@@ -195,5 +218,6 @@ if __name__=="__main__":
     parser.add_argument("--strength",type=float,default=1.0)
     parser.add_argument("--match-volume",action="store_true")
     parser.add_argument("--trim-reference",action="store_true")
+    parser.add_argument("--wet-mix",type=float,default=1.,help="Experimental offline dry/wet proportion")
     args=parser.parse_args()
-    print(json.dumps(run(args.source,args.reference,args.output,args.models,args.seed,strength=args.strength,match_volume=args.match_volume,trim_reference=args.trim_reference),indent=2))
+    print(json.dumps(run(args.source,args.reference,args.output,args.models,args.seed,strength=args.strength,match_volume=args.match_volume,trim_reference=args.trim_reference,wet_mix=args.wet_mix),indent=2))
