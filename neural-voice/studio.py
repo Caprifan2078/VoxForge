@@ -11,6 +11,7 @@ import sys
 import subprocess
 import tempfile
 from clone_audition import audition,audition_mix,dispose_audition
+from preview_audio import play_preview,stop_preview
 from long_render import run_extended
 from voice_converter import run, VoiceConverter, read_wav
 from install_models import install
@@ -363,7 +364,7 @@ def main(qa=None):
     voice_choice.bind("<<ComboboxSelected>>",lambda _:use_voice())
     if voices:use_voice()
     results=queue.Queue();busy=False
-    cached_key=None;cached_model=None;last_output=None
+    cached_key=None;cached_model=None;last_output=None;playback_backend=None
     auto_threads=AutoThreads()
     def get_model(path,threads,pooled=False,speech_mode=False):
         nonlocal cached_key,cached_model
@@ -542,7 +543,7 @@ def main(qa=None):
                 ttk.Button(bar,text="Применить",command=lambda r=row:apply(r)).pack(side="right")
                 ttk.Button(bar,text="▶ Слушать",command=lambda p=row["path"]:play_file(p)).pack(side="right",padx=4)
             bottom=ttk.Frame(panel);bottom.pack(fill="x",pady=6)
-            ttk.Button(bottom,text="Стоп звука",command=stop_audio).pack(side="left")
+            ttk.Button(bottom,text="Стоп звука",command=stop_audio_action).pack(side="left")
             ttk.Button(bottom,text="Закрыть сравнение",command=dismiss).pack(side="right")
             dialog.protocol("WM_DELETE_WINDOW",dismiss);dialog.bind("<Escape>",lambda _:dismiss())
         except Exception:
@@ -678,21 +679,24 @@ def main(qa=None):
         live_level.set(0);cancelled.set();live_strength_scale.configure(state="disabled");live_scale.configure(state="disabled");status.set("Отмена запрошена; завершается текущий блок записи или вызов ONNX")
     stop=ttk.Button(footer,text="■ Остановить / отменить",command=request_cancel,state="disabled");stop.grid(row=0,column=1,sticky="e",padx=(8,0))
     def play_file(path):
+        nonlocal playback_backend
         if not path:return
         try:
-            if sys.platform=="win32":
-                import winsound
-                winsound.PlaySound(str(Path(path).resolve()),winsound.SND_FILENAME|winsound.SND_ASYNC|winsound.SND_NODEFAULT)
-            else:status.set("Откройте WAV в системном плеере")
+            stop_audio()
+            playback_backend=play_preview(path)
+            status.set("Воспроизведение…")
         except Exception as e:status.set("Не удалось воспроизвести: "+str(e))
     for title,key in (("Исходник","source"),("Образец","reference")):
         b=ttk.Button(actions,text=title,command=lambda k=key:play_file(vals[k].get()));b.pack(side="left");widgets.append(b)
     listen=ttk.Button(actions,text="Результат",command=lambda:play_file(last_output),state="disabled");listen.pack(side="left")
+    def stop_audio_action():
+        try:stop_audio()
+        except Exception as e:status.set("Не удалось остановить звук: "+str(e))
     def stop_audio():
-        if sys.platform=="win32":
-            import winsound
-            winsound.PlaySound(None,0)
-    ttk.Button(actions,text="Стоп звука",command=stop_audio).pack(side="left")
+        nonlocal playback_backend
+        backend=playback_backend;playback_backend=None
+        if backend is not None:stop_preview(backend)
+    ttk.Button(actions,text="Стоп звука",command=stop_audio_action).pack(side="left")
     status_label=ttk.Label(footer,textvariable=status,wraplength=480);status_label.grid(row=0,column=0,sticky="ew")
     footer.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-220)))
     qa_code=1;qa_layout=[];qa_threads=None
