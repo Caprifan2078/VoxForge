@@ -1,5 +1,6 @@
 #include "processor.h"
 #include "pitch_tracker.h"
+#include "parameter_ramp.h"
 #include <random>
 #include "rnnoise.h"
 #include "signalsmith-stretch.h"
@@ -17,6 +18,7 @@ struct Processor::Impl {
     PitchTracker tracker{rate};float trackedHz=160;int unvoiced=0;bool gotPitch=false;
     std::array<float, frame> in{}, clean{}, shifted{}, previous{};
     float lastPitch = 1000, lastFormants = 1000, lastMix = -1;
+    ParameterRamp pitchRamp,formantRamp;
     struct FxState {float hp=0,prev=0,lp=0,held=0,envelope=0;unsigned phase=0,ticks=0;};
     std::array<FxState,12> fx{};
     std::array<float,317> helmet{};
@@ -141,12 +143,12 @@ void Processor::process(const int16_t* input, int16_t* output, float semitones, 
             }
             p->stretch.setFormantBase(p->trackedHz/rate);
         }
-        float target=std::isfinite(semitones)?std::clamp(semitones,-12.f,12.f):0.f;
+        const float target=p->pitchRamp.update(semitones,12.f);
         if (p->lastPitch!=target) {
             p->stretch.setTransposeSemitones(target);
             p->lastPitch=target;
         }
-        const float f=std::isfinite(formants)?std::clamp(formants,-6.f,6.f):0.f;
+        const float f=p->formantRamp.update(formants,6.f);
         if(p->lastFormants!=f){
             p->stretch.setFormantSemitones(f,true);
             p->lastFormants=f;

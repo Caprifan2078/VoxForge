@@ -1,5 +1,6 @@
 #include "processor.h"
 #include "pitch_tracker.h"
+#include "parameter_ramp.h"
 #include "capture_ring.h"
 #include <thread>
 #include <atomic>
@@ -20,6 +21,28 @@ double power(const std::vector<double>& x,double hz){
     return re*re+im*im;
 }
 int main(){
+    {
+        ParameterRamp pitch,formant;
+        require(pitch.update(-12,12)==-12,"initial pitch immediate");
+        require(formant.update(6,6)==6,"initial formant immediate");
+        for(int i=1;i<=5;i++){
+            require(std::abs(pitch.update(12,12)-(-12+24.f*i/5))<.0001f,"pitch transition");
+            require(std::abs(formant.update(-6,6)-(6-12.f*i/5))<.0001f,"formant transition");
+        }
+        for(int i=0;i<1000;i++)require(pitch.update(12,12)==12,"steady parameter exact");
+        const float before=pitch.update(-12,12);
+        require(std::abs(pitch.update(0,12)-before*.8f)<.0001f,"retarget from current");
+        uint32_t seed=17;
+        for(int i=0;i<100000;i++){
+            seed=seed*1664525u+1013904223u;
+            const float target=i%19==0?std::numeric_limits<float>::quiet_NaN():float(int(seed>>16)%101-50);
+            const float v=pitch.update(target,12);
+            require(std::isfinite(v)&&v>=-12.00001f&&v<=12.00001f,"pitch ramp bounded");
+        }
+        for(int i=0;i<5;i++)pitch.update(std::numeric_limits<float>::infinity(),12);
+        require(pitch.update(0,12)==0,"invalid target recovery");
+        std::cout<<"Parameter ramp: 100000 retargets, exact endpoints, 50 ms settling passed\n";
+    }
     CaptureRing<8> small;
     int16_t seq[]={1,2,3,4,5,6,7,8,9}, dest[9]{};
     require(small.push(seq,8)&&!small.push(seq,1),"overflow rejection");
@@ -195,6 +218,20 @@ int main(){
             p.process(in.data(),out.data(),0,0,0,effect);
             for(auto v:out){require(std::abs(int(v))<=32114,"rapid switch clipped");if(k>=1550)require(std::abs(int(v))<=1,"stale character tail");}
         }
+    }
+    // Simultaneous pitch/formant automation under rapid effect switching.
+    {
+        Processor p(Mode::PitchFast,1337);const int latency=p.delaySamples();
+        uint32_t rng=37;
+        for(int k=0;k<2000;k++){
+            rng=rng*1664525u+1013904223u;
+            const float pitch=float(int((rng>>16)%25)-12),formant=float(int((rng>>8)%13)-6);
+            for(int i=0;i<frame;i++)in[i]=static_cast<int16_t>(9000*sin(2*pi*193*(k*frame+i)/rate));
+            p.process(in.data(),out.data(),pitch,formant,0,int(rng%12));
+            for(auto x:out)require(std::abs(int(x))<=32114,"automation output bound");
+            require(p.delaySamples()==latency,"automation added buffer");
+        }
+        std::cout<<"DSP automation: 2000 blocks, bounded PCM and unchanged declared latency passed\n";
     }
     // Formant controls must change a harmonic-rich signal, not its target pitch.
     Processor f1(Mode::Pitch), f2(Mode::Pitch);
