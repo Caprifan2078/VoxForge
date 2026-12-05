@@ -1,5 +1,6 @@
 """Experimental buffered neural voice streaming. No audio I/O in the model worker."""
 import math
+from collections import deque
 from dataclasses import dataclass
 import queue
 import time
@@ -225,6 +226,19 @@ class OutputLevel:
     def set(self,gain):
         if type(gain) not in (int,float) or not math.isfinite(gain) or not 0<=gain<=.5:raise ValueError("Unsafe output gain")
         self.gain=float(gain)
+
+def _model_stage_metrics(stats):
+    """Expose finite, non-negative model-stage timings without retaining audio."""
+    if not isinstance(stats,dict):return {}
+    result={}
+    for output,key in (("stft_ms","spectrogram_seconds"),("encoder_ms","embedding_seconds"),
+                       ("decoder_ms","decoder_seconds"),("model_ms","inference_seconds")):
+        value=stats.get(key)
+        if isinstance(value,(int,float,np.integer,np.floating)) and not isinstance(value,(bool,np.bool_)):
+            value=float(value)
+            if math.isfinite(value) and value>=0:result[output]=round(value*1000,1)
+    return result
+
 
 class LiveStrength:
     """A positive target shared by UI/worker, smoothed per voiced inference.
@@ -476,10 +490,16 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     if not isinstance(level,OutputLevel):raise ValueError("Invalid output control")
     buffers=AudioBuffers(channels,config,level)
     def convert_live(x,i):
+        nonlocal stage_latest
         amount=strength if strength_control is None else strength_control.advance()
-        return model.convert(x,reference,seed=i,strength=amount,match_volume=match_volume)[0]
+        converted,model_stats=model.convert(x,reference,seed=i,strength=amount,match_volume=match_volume)
+        stage_latest=_model_stage_metrics(model_stats)
+        return converted
     stitch=Stitcher(convert_live,config)
     watchdog=SpeechWatchdog(config)
+    stage_latest={}
+    compute_history=deque(maxlen=50)
+    misses_margin=0;misses_hop=0
     def callback(indata,outdata,frames,timing,status):
         if not _exchange_live_block(buffers,indata,outdata,frames,status,cancel):
             raise sd.CallbackAbort
@@ -507,14 +527,26 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
                 buffers.publish(out,1.)
                 # Include output resampling, PCM conversion and queue publication.
                 compute=time.perf_counter()-begin
+                compute_ms=compute*1000
                 max_compute=max(max_compute,compute)
+                compute_history.append(compute_ms)
+                misses_margin+=compute_ms>config.hop_ms*.8
+                misses_hop+=compute_ms>config.hop_ms
                 if cancel():break
                 if progress:
+                    model_ms=stage_latest.get("model_ms",0.)
+                    stages={**stage_latest,"transport_ms":round(max(0.,compute_ms-model_ms),1)}
                     progress({"phase":"playing" if buffers.started else "buffering","hops":stitch.count,
-                              "compute_ms":compute*1000,"budget_ms":config.hop_ms,
+                              "compute_ms":compute_ms,"budget_ms":config.hop_ms,
+                              "p95_compute_ms":round(float(np.percentile(compute_history,95)),1),
+                              "misses_margin":misses_margin,"misses_hop":misses_hop,
+                              "timing_samples":len(compute_history),"stages_ms":stages,
                               "queued_input_ms":buffers.input.qsize()*20,"software_delay_ms":buffers.software_delay_ms,
                               "played_seconds":buffers.played_blocks*.02})
         finally:
             # Never drain buffered transformed speech after Stop/error.
             stream.abort()
-    return {"hops":stitch.count,"max_compute_seconds":max_compute,"hop_ms":config.hop_ms}
+    return {"hops":stitch.count,"max_compute_seconds":max_compute,"hop_ms":config.hop_ms,
+            "p95_compute_ms":round(float(np.percentile(compute_history,95)),1) if compute_history else None,
+            "misses_margin":misses_margin,"misses_hop":misses_hop,"timing_samples":len(compute_history),
+            "last_stage_ms":dict(stage_latest)}
