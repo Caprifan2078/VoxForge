@@ -111,7 +111,7 @@ class PreviewTests(unittest.TestCase):
         native.SND_FILENAME = 1
         native.SND_ASYNC = 2
         native.SND_NODEFAULT = 4
-        native.PlaySound.side_effect = RuntimeError("unsupported WAV")
+        native.PlaySound.side_effect = [RuntimeError("unsupported WAV"), None]
         audio = Mock()
         self.assertEqual(play_preview(self.path, "win32", native, audio,
                                       lambda _: np.full(RATE, 0.1, dtype=np.float32)),
@@ -119,6 +119,19 @@ class PreviewTests(unittest.TestCase):
         native.PlaySound.assert_any_call(None, 0)
         self.assertEqual(native.PlaySound.call_count, 2)
         audio.play.assert_called_once()
+
+    def test_native_stop_failure_prevents_overlapping_fallback(self):
+        native = Mock()
+        native.SND_FILENAME = 1
+        native.SND_ASYNC = 2
+        native.SND_NODEFAULT = 4
+        native.PlaySound.side_effect = [RuntimeError("play failed"), OSError("stop failed")]
+        audio = Mock()
+        with self.assertRaisesRegex(RuntimeError, "could not stop native playback"):
+            play_preview(self.path, "win32", native, audio,
+                         lambda _: np.full(RATE, 0.1, dtype=np.float32))
+        self.assertEqual(native.PlaySound.call_count, 2)
+        audio.play.assert_not_called()
 
     def test_invalid_audio_never_reaches_output(self):
         audio = Mock()
