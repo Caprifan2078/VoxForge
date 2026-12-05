@@ -254,6 +254,38 @@ class StreamingTests(unittest.TestCase):
                 with self.assertRaises(ValueError):fresh.observe(voiced,silent[:-1])
                 with self.assertRaises(ValueError):fresh.observe(voiced,np.full(c.hop,np.nan))
 
+    def test_watchdog_short_active_speech(self):
+        from streaming import SpeechWatchdog
+        for c in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            for offset in (0,220,c.hop//2,c.hop-220):
+                with self.subTest(profile=c,offset=offset):
+                    source=np.zeros(c.window,dtype=np.float32)
+                    source[c.context+offset:c.context+offset+220]=.009
+                    silent=np.zeros(c.hop,dtype=np.float32)
+                    good=silent.copy()
+                    good[offset:offset+220]=.0002
+                    watchdog=SpeechWatchdog(c)
+                    for _ in range(3):watchdog.observe(source,good)
+                    self.assertEqual(watchdog.lost_hops,0)
+                    watchdog.observe(source,silent)
+                    watchdog.observe(source,silent)
+                    with self.assertRaisesRegex(RuntimeError,"теряет активную речь"):
+                        watchdog.observe(source,silent)
+            # Loud discarded context and lookahead do not trigger the watchdog.
+            pause=np.zeros(c.window,dtype=np.float32)
+            pause[:c.context]=.5
+            pause[c.context+c.hop:]=.5
+            watchdog=SpeechWatchdog(c)
+            for _ in range(3):watchdog.observe(pause,np.zeros(c.hop,dtype=np.float32))
+            self.assertEqual(watchdog.lost_hops,0)
+            for bad in (np.nan,np.inf):
+                for source_bad in (False,True):
+                    source=np.full(c.window,.15,dtype=np.float32)
+                    output=np.zeros(c.hop,dtype=np.float32)
+                    if source_bad:source[c.context]=bad
+                    else:output[0]=bad
+                    with self.assertRaises(ValueError):watchdog.observe(source,output)
+
     def test_live_watchdog_uses_actual_stitched_output(self):
         from streaming import SpeechWatchdog
         c=FAST
