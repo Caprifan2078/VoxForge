@@ -229,14 +229,15 @@ def voice_matches(name,query):
         if value==key or value.startswith(key+" "):value+=" "+alias;break
     return all(term in value for term in normalize(query).split())
 
-def monitor_choices(rows,input_id,output_id):
-    """Offer explicit physical headphone-like endpoints only, never a cable or speaker."""
+def monitor_choices(rows,input_id,output_id,*,manual=False):
+    """Recognized headphones by default. Manual candidates require explicit
+    user confirmation; names alone cannot prove a physical headphone route."""
     import re
     source=next((x for x in rows if x[0]==input_id and x[4]>0),None)
     if source is None:return []
     return [r[0] for r in rows if r[0] not in (input_id,output_id) and r[2]==source[2] and r[5]>0
-        and not re.search(r"cable|loopback|virtual|виртуаль",r[1],re.I)
-        and any(k in r[1].casefold() for k in ("headphone","headset","наушник","гарнитур"))]
+        and not re.search(r"cable|loopback|virtual|виртуаль|stereo mix|стерео.?микшер|voicemeeter",r[1],re.I)
+        and (manual or any(k in r[1].casefold() for k in ("headphone","headset","наушник","гарнитур")))]
 
 def device_catalog(devices,hosts,defaults=(-1,-1)):
     """Readable audio labels. Never select or open a device implicitly."""

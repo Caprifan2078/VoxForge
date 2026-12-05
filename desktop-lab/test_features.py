@@ -132,6 +132,10 @@ class FeatureTests(unittest.TestCase):
               (4,"Virtual Headset",1,"WASAPI",0,2),(5,"Headset",2,"MME",0,2)]
         self.assertEqual(monitor_choices(rows,0,1),[2])
         self.assertEqual(monitor_choices(rows,0,2),[])
+        rows += [(6,"Speakers (USB XLR Interface)",1,"WASAPI",0,2),(7,"VoiceMeeter Input",1,"WASAPI",0,2),(8,"Stereo Mix",1,"WASAPI",0,2)]
+        self.assertEqual(monitor_choices(rows,0,1,manual=True),[2,3,6])
+        self.assertEqual(monitor_choices(rows,0,6,manual=True),[2,3])
+        self.assertEqual(monitor_choices(rows,99,1,manual=True),[])
     def test_voice_search(self):
         self.assertTrue(voice_matches("Дарт Вейдер · стиль","darth vader"))
         self.assertTrue(voice_matches("Годзё · стиль","годзе"))

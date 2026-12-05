@@ -278,7 +278,7 @@ class App:
         _,mode,pitch,formant,mix,effect=self.presets[index]
         if self.tune_index==index and mode not in (0,1):
             pitch=self.tune_pitch.get();formant=self.tune_formant.get()
-        return pitch,formant,mix,effect,self.gain.get()/100
+        return pitch,formant,mix,effect,min(self.gain.get(),25 if self.preview_route is not None else 100)/100
     def toggle_favorite(self):
         index=self.active_voice if self.live is not None else (self.selected_index() if self.preset.curselection() else None)
         if index is None:return
@@ -374,14 +374,13 @@ class App:
         if self.live:return
         try:
             i=self.inputs[self.input.get()];o=self.outputs[self.output.get()]
-            valid=monitor_choices(self.device_rows,i,o)
+            valid=monitor_choices(self.device_rows,i,o,manual=True)
             choices={label:n for label,n in self.outputs.items() if n in valid}
             dialog=tk.Toplevel(self.root);dialog.title("Мониторинг вместе с Discord");dialog.transient(self.root);dialog.grab_set()
             panel=ttk.Frame(dialog,padding=18);panel.pack(fill="both",expand=True)
-            ttk.Label(panel,text="Второй выход: только надетые наушники.\nГромкость мониторинга — 50% от основного сигнала.",justify="left").pack(anchor="w")
+            ttk.Label(panel,text="Выберите выход, к которому физически подключены наушники.\nXLR-интерфейс может называться Speakers.\nГромкость мониторинга — 50% от основного сигнала.",justify="left").pack(anchor="w")
             selector=Choice(panel,values=list(choices),state="readonly",title="Наушники для мониторинга",width=42);selector.pack(fill="x",pady=8)
-            if choices:selector.current(0)
-            else:ttk.Label(panel,text="Отдельные наушники не найдены. Проверьте устройства.").pack(anchor="w")
+            if not choices:ttk.Label(panel,text="Совместимые выходы не найдены. Проверьте устройства.").pack(anchor="w")
             confirm=tk.BooleanVar(value=False)
             ttk.Checkbutton(panel,text="Наушники надеты, динамики выключены",variable=confirm).pack(anchor="w")
             def apply():
@@ -397,15 +396,17 @@ class App:
         try:
             if self.input.get() not in self.inputs:raise ValueError("Сначала выберите микрофон")
             source=self.device_rows[self.inputs[self.input.get()]]
-            choices=[label for label,i in self.outputs.items() if self.device_rows[i][2]==source[2] and
-                any(k in self.device_rows[i][1].casefold() for k in ("headphone","headset","наушник","гарнитур")) and
-                i!=source[0]]
-            if not choices:raise ValueError("Наушники не распознаны. Выберите их вручную в поле Выход и подтвердите безопасность.")
+            valid=monitor_choices(self.device_rows,source[0],-1,manual=True)
+            choices=[label for label,i in self.outputs.items() if i in valid]
+            if not choices:raise ValueError("Совместимые физические выходы не найдены.")
             dialog=tk.Toplevel(self.root);dialog.title("Прослушать себя");dialog.transient(self.root);dialog.grab_set()
             panel=ttk.Frame(dialog,padding=18);panel.pack(fill="both",expand=True)
-            ttk.Label(panel,text="Наденьте наушники. Discord на время теста не получает звук.").pack(anchor="w")
-            selector=Choice(panel,values=choices,state="readonly",title="Наушники для прослушивания",width=42);selector.current(0);selector.pack(fill="x",pady=8)
+            ttk.Label(panel,text="Выберите физический выход наушников.\nИнтерфейс XLR может называться Speakers.\nDiscord на время теста не получает звук.",justify="left").pack(anchor="w")
+            selector=Choice(panel,values=choices,state="readonly",title="Наушники для прослушивания",width=42);selector.pack(fill="x",pady=8)
+            confirm=tk.BooleanVar(value=False)
+            ttk.Checkbutton(panel,text="Наушники надеты, динамики выключены",variable=confirm).pack(anchor="w")
             def listen():
+                if not confirm.get() or selector.get() not in choices:return
                 self.preview_route=(self.output.get(),self.gain.get())
                 self.output.set(selector.get());self.safe.set(True);self.gain.set(min(25,self.gain.get()));self.set_gain()
                 dialog.destroy();self.start()
@@ -489,7 +490,8 @@ class App:
     def settings(self):
         return self.voice_settings(self.selected_index())
     def set_gain(self,_=None):
-        self.gain_label.set(f"Общая громкость · {self.gain.get():.0f}%")
+        if self.preview_route is not None and self.gain.get()>25:self.gain.set(25)
+        self.gain_label.set(f"Общая громкость · {self.gain.get():.0f}%"+(" (макс. 25% в тесте)" if self.preview_route is not None else ""))
         if self.live and self.active_voice is not None:
             self.live.settings=self.voice_settings(self.active_voice)
     def start(self):
@@ -512,7 +514,7 @@ class App:
             monitor=None
             if self.monitor_id is not None and self.preview_route is None:
                 m=self.monitor_id
-                if m not in monitor_choices(current,i,o) or current[m]!=self.device_rows[m]:
+                if m not in monitor_choices(current,i,o,manual=True) or current[m]!=self.device_rows[m]:
                     self.reset_monitor();raise ValueError("Наушники изменились. Настройте мониторинг заново.")
                 mc=1
                 try:sd.check_output_settings(device=m,channels=1,dtype="int16",samplerate=RATE)
@@ -673,6 +675,9 @@ def main():
             app.search.set("nonexistent");app.start()
             if app.live is not None or "Выберите голос" not in app.status.get():raise AssertionError("Empty catalog start")
             app.search.set("");app.quick_voice(4)
+            app.preview_route=("",25);app.gain.set(100);app.set_gain()
+            if app.gain.get()!=25 or app.settings()[-1]!=.25:raise AssertionError("Preview gain cap")
+            app.preview_route=None
             app.gain.set(0);app.set_gain()
             if "0%" not in app.gain_label.get():raise AssertionError("Master gain UI failed")
             root.destroy()
