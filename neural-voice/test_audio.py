@@ -4,7 +4,7 @@ import unittest
 import wave
 from pathlib import Path
 import numpy as np
-from voice_converter import read_wav,write_wav,spectrogram,run,RATE,VoiceConverter,mix_rendered,mix_rendered_spectral
+from voice_converter import read_wav,write_wav,spectrogram,run,RATE,VoiceConverter,mix_rendered,mix_rendered_spectral,mix_rendered_by_method,validate_mix_method
 class AudioTests(unittest.TestCase):
     def make_wav(self,p,sr=48000,channels=1,n=None,silent=False):
         if n is None:n=sr*2
@@ -98,6 +98,9 @@ class AudioTests(unittest.TestCase):
             with self.assertRaises(ValueError):mix_rendered_spectral(x,y,value)
         with self.assertRaises(ValueError):mix_rendered_spectral(x,y[:1],.5)
         with self.assertRaises(ValueError):mix_rendered_spectral(x,np.array([0]* (RATE-1)+[np.nan],dtype=np.float32),.5)
+        np.testing.assert_array_equal(mix_rendered_by_method(x,y,.5,"source_phase_spectral"),z)
+        with self.assertRaises(ValueError):validate_mix_method("automatic")
+        with self.assertRaises(ValueError):mix_rendered_by_method(x,y,.5,"automatic")
 
     def test_mixed_render_transaction(self):
         class Fixture:
@@ -124,6 +127,9 @@ class AudioTests(unittest.TestCase):
             stats=run_extended(a,b,out,root,model=model,wet_mix=.75)
             self.assertTrue(stats["long_render"])
             np.testing.assert_allclose(read_wav(out,max_seconds=120),-.5*read_wav(a,max_seconds=120),atol=4e-5)
+            stats=run_extended(a,b,out,root,model=model,wet_mix=.5,mix_method="source_phase_spectral")
+            self.assertEqual(stats["mix_method"],"source_phase_spectral")
+            np.testing.assert_allclose(read_wav(out,max_seconds=120),read_wav(a,max_seconds=120),atol=5e-5)
     def test_long_render_preserves_brief_activity(self):
         from long_render import render_long,HOP,OVERLAP
         class Model:
