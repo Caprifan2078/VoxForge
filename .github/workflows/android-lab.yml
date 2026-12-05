@@ -28,7 +28,7 @@ jobs:
             android-lab/app/src/main/assets/models/
             android-lab/app/src/main/assets/licenses/
           if-no-files-found: error
-      - run: cmake -S android-lab/native -B build-lab -DCMAKE_BUILD_TYPE=Release
+      - run: cmake -S android-lab/native -B build-lab -DCMAKE_BUILD_TYPE=Release -DVOXLAB_AUTOMATION_QA=ON
       - run: cmake --build build-lab --parallel 2
       - run: ctest --test-dir build-lab --output-on-failure -V
       - name: Java route and gain regression
@@ -50,6 +50,7 @@ jobs:
           espeak-ng -v ru -s 150 -w /tmp/speech.wav 'Проверяем качество изменения голоса. Тихая речь и звонкие согласные должны оставаться разборчивыми. Это синтетический тест, а не живой микрофон.'
           ffmpeg -hide_banner -loglevel error -y -i /tmp/speech.wav -ar 48000 -ac 1 -c:a pcm_s16le /tmp/voxlab-48.wav
           python3 android-lab/qa/speech_eval.py build-lab/voxlab_render /tmp/voxlab-48.wav speech-eval
+          python3 android-lab/qa/automation_eval.py build-lab/voxlab_automation_abrupt build-lab/voxlab_automation_smooth /tmp/voxlab-48.wav speech-eval/automation
       - name: Actual Silero ONNX inference on JVM
         run: |
           ort=android-lab/vendor/onnxruntime-1.27.0.jar
