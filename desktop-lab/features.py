@@ -283,6 +283,11 @@ def effective_preset(preset,profile="fast"):
 def effective_blend(blend,profile="fast"):
     return None if blend is None else (effective_preset(blend[0],profile),blend[1])
 
+def mixer_candidates(presets,primary,profile="fast"):
+    mode=effective_preset(primary,profile)[1]
+    if mode not in (2,4,8):return []
+    return [p for p in presets if effective_preset(p,profile)[1]==mode]
+
 def live_voice_choice(current,target,profile="fast"):
     """The active native engine mode is fixed. Other parameters may change at block boundaries."""
     return effective_preset(current,profile)[1]==effective_preset(target,profile)[1]

@@ -8,7 +8,7 @@ import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
 from live import Live, export_clip, start_render_task
 from ui import Choice, install_theme, device_parts, notice, edit_preset, preset_values
-from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend
+from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
@@ -45,6 +45,7 @@ PRESETS=(
     ("Трибун · стиль",4,-2,0,0,2),
     ("Дебатёр · стиль",4,1,-2,0,7),
     ("Эхо",4,0,0,0,8),("Малая комната",4,0,0,0,9),
+    ("Мягкий бас · F0",8,-3.75,-2.25,0,0),
 )
 
 def sibling_executable(executable, target):
@@ -329,7 +330,7 @@ class App:
         if self.live is not None and self.active_voice is not None:self.update_catalog(self.active_voice)
         else:self.update_catalog(self.selected_index() if self.preset.curselection() else 0)
     def update_catalog(self,index):
-        basic={0,1,2,3,4,5,6,8,20,21,22,23,47,48}
+        basic={0,1,2,3,4,5,6,8,20,21,22,23,47,48,49}
         category=self.category.get()
         groups={"Кино":range(28,33),"Мультфильмы":range(33,37),"Аниме":range(37,40),"Игры":range(40,45),"Пародии":range(45,47)}
         self.visible_indices=[i for i in range(len(self.presets)) if (category=="Все" or
@@ -366,11 +367,17 @@ class App:
             ttk.Label(body,text="0% — только основной · 100% — второй").pack(anchor="w")
             ttk.Button(body,text="Готово",command=dialog.destroy).pack(fill="x",pady=4)
             return
-        choices=[p for p in self.presets if p[1]==4]
-        if not choices:return
+        if not self.preset.curselection():
+            self.status.set("Выберите основной голос для микшера.");return
+        choices=mixer_candidates(self.presets,self.presets[self.selected_index()],self.dsp_profile)
+        if not choices:
+            if self.blend is not None and notice(self.root,"Микшер","Этот движок не поддерживает микшер. Выключить второй голос?",confirm=True):
+                self.blend=None;self.mix_btn.configure(text="Микшер · выкл.")
+            else:self.status.set("Для микшера нужен совместимый DSP без шумоподавления.")
+            return
         dialog=tk.Toplevel(self.root);dialog.title("Микшер Classic");dialog.transient(self.root);dialog.grab_set()
         body=ttk.Frame(dialog,padding=18);body.pack(fill="both",expand=True)
-        ttk.Label(body,text="Второй голос • независимый DSP-слой").pack(anchor="w")
+        ttk.Label(body,text="Второй голос • тот же DSP и задержка").pack(anchor="w")
         picker=Choice(body,state="readonly",title="Второй голос",values=[p[0] for p in choices],width=32)
         picker.current(choices.index(self.blend[0]) if self.blend and self.blend[0] in choices else 0);picker.pack(fill="x",pady=8)
         value=tk.IntVar(value=self.blend[1] if self.blend else 35)

@@ -25,6 +25,11 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(effective_blend((b,35),"studio")[0][1],2)
         self.assertTrue(live_voice_choice(a,("Studio",2,0,0,0,0),"studio"))
         with self.assertRaises(ValueError):effective_preset(a,"invalid")
+        gentle=("Gentle",8,-3.75,-2.25,0,0)
+        self.assertEqual(mixer_candidates([a,b,gentle],gentle,"fast"),[gentle])
+        self.assertEqual(mixer_candidates([a,b,gentle],gentle,"tracked"),[a,b,gentle])
+        self.assertEqual(mixer_candidates([a,b,gentle],a,"studio"),[a,b])
+        self.assertEqual(mixer_candidates([a,b,gentle],("Dry",0,0,0,0,0)),[])
     def test_preset_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"presets.json"
