@@ -42,7 +42,7 @@ class PreviewTests(unittest.TestCase):
             w.setnchannels(channels)
             w.setsampwidth(2)
             w.setframerate(RATE)
-            w.writeframes(np.zeros((frames, channels), dtype="<i2").tobytes())
+            w.writeframes(np.full((frames, channels), 4096, dtype="<i2").tobytes())
         if truncate:
             path.write_bytes(path.read_bytes()[:-truncate])
 
