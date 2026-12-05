@@ -184,6 +184,26 @@ class DesktopDSP(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"Device busy"):
             Live(LIB,1,2,1,(0,0,0,0,.5),0,monitor=(3,1),audio=audio)
         self.assertTrue(all(s.closed for s in audio.opened))
+    def test_monitor_format_negotiation(self):
+        from live import monitor_format
+        class Audio:
+            class PortAudioError(Exception):pass
+            def __init__(self,allowed):self.allowed=allowed;self.calls=[]
+            def check_output_settings(self,**kw):
+                self.calls.append(kw)
+                if kw["channels"] not in self.allowed:raise self.PortAudioError("Unsupported channel count")
+        for allowed,expected,calls in (({1},(7,1),[1]),({2},(7,2),[1,2]),(set(),None,[1,2])):
+            audio=Audio(allowed)
+            route,warning=monitor_format(audio,7)
+            self.assertEqual(route,expected)
+            self.assertEqual([x["channels"] for x in audio.calls],calls)
+            self.assertTrue(all(x["device"]==7 and x["samplerate"]==48000 and x["dtype"]=="int16" for x in audio.calls))
+            self.assertEqual(bool(warning),expected is None)
+        class Broken(Audio):
+            def check_output_settings(self,**kw):raise ValueError("Unexpected programming error")
+        with self.assertRaisesRegex(ValueError,"Unexpected programming error"):
+            monitor_format(Broken(set()),7)
+
     def test_optional_monitor_start_failure_and_stop_race(self):
         from live import Live
         class Audio:
