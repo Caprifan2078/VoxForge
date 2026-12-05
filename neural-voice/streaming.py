@@ -165,6 +165,11 @@ class AudioBuffers:
         self.silence=bytes(BLOCK*channels*2)
         self.error=None
         self.captured_blocks=0;self.played_blocks=0
+        # A short sample-wise ramp avoids a gain step on the processed audio.
+        # Callback owns the last applied gain; mute still takes effect immediately.
+        self.applied_gain=0.
+        self.ramp_frames=DEVICE_RATE//200  # 5 ms, inside one 20 ms block
+        self.ramp=np.linspace(0.,1.,self.ramp_frames,dtype=np.float32)
     def exchange(self,indata,outdata,frames):
         if frames!=BLOCK or len(indata)!=BLOCK*2 or len(outdata)!=len(self.silence):
             self.error="Unexpected audio block size"
@@ -188,9 +193,24 @@ class AudioBuffers:
         if self.output_level is None:outdata[:]=block
         else:
             gain=self.output_level.gain
-            if gain>0:
-                pcm=np.frombuffer(block,dtype="<i2")
-                outdata[:]=np.rint(pcm.astype(np.float32)*gain).astype("<i2").tobytes()
+            if gain==0:
+                self.applied_gain=0.
+            else:
+                pcm=np.frombuffer(block,dtype="<i2").reshape(BLOCK,self.channels).astype(np.float32)
+                if gain!=self.applied_gain:
+                    n=self.ramp_frames
+                    weights=self.applied_gain+(gain-self.applied_gain)*self.ramp
+                    pcm[:n]*=weights[:,None]
+                    pcm[n:]*=gain
+                else:
+                    pcm*=gain
+                outdata[:]=np.rint(pcm).astype("<i2").tobytes()
+                self.applied_gain=gain
+                # A concurrent mute request must not be overwritten by the
+                # gain ramp. Audio already handed to the driver is irrevocable.
+                if self.output_level.gain==0:
+                    outdata[:]=self.silence
+                    self.applied_gain=0.
         return True
     def publish(self,mono,gain=.25):
         if not math.isfinite(gain) or not 0<=gain<=(1. if self.output_level is not None else .5):raise ValueError("Unsafe output gain")
