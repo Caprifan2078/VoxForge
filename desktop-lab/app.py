@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
-from live import Live, export_clip
+from live import Live, export_clip, start_render_task
 from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites
 
 PRESETS=(
@@ -61,6 +61,7 @@ def sibling_executable(executable, target):
 class App:
     def __init__(self,root,lib,qa=False):
         self.root=root;self.lib=lib;self.live=None
+        self.wav_job=None;self.close_after_wav=False
         root.title("VoxForge • LIVE")
         root.configure(background="#10151e")
         style=ttk.Style(root);style.theme_use("clam")
@@ -185,6 +186,7 @@ class App:
         for slot in range(1,13):root.bind(f"<F{slot}>",lambda event,n=slot:self.quick_voice(n,event))
         if not qa:self.refresh();root.after(250,self.poll)
     def wav_test(self):
+        if self.wav_job is not None:return
         if self.live is not None:
             self.status.set("Остановите микрофон перед WAV-тестом.");return
         if not self.preset.curselection():
@@ -198,13 +200,31 @@ class App:
         output=filedialog.asksaveasfilename(parent=self.root,title="Сохранить обработанный голос",defaultextension=".wav",initialfile=Path(source).stem+"-vox.wav",filetypes=[("PCM WAV","*.wav")])
         if not output:return
         try:
-            self.root.configure(cursor="watch");self.root.update_idletasks()
-            n=export_clip(self.lib,source,output,preset,self.blend,gain)
-            self.status.set(f"WAV сохранён · {n/RATE:.2f} с · {p[0]}. Микрофон выключен.")
-            messagebox.showinfo("WAV-тест","Обработка завершена. Откройте сохранённый WAV в плеере. Микрофон не использовался.",parent=self.root)
-        except Exception as e:self.status.set("WAV-тест: "+str(e))
-        finally:self.root.configure(cursor="")
+            self.wav_job=start_render_task(export_clip,self.lib,source,output,preset,self.blend,gain)
+        except Exception as e:
+            self.status.set("WAV-тест: "+str(e));return
+        for w in (self.wav_test_btn,self.start_btn,self.preview_btn):w.configure(state="disabled")
+        self.status.set("Обработка WAV · "+p[0]+" · микрофон выключен.")
+        self.root.after(80,lambda:self.poll_wav(p[0],output))
+    def poll_wav(self,name,output):
+        if self.wav_job is None:return
+        if not self.wav_job.done():
+            self.root.after(80,lambda:self.poll_wav(name,output));return
+        job,self.wav_job=self.wav_job,None
+        for w in (self.wav_test_btn,self.start_btn,self.preview_btn):w.configure(state="normal")
+        try:
+            n=job.result()
+            self.status.set(f"WAV сохранён · {n/RATE:.2f} с · {name}. Микрофон выключен.")
+            if not self.close_after_wav:
+                messagebox.showinfo("WAV-тест","Сохранено: "+output,parent=self.root)
+        except Exception as e:
+            self.status.set("WAV-тест: "+str(e))
+            if self.close_after_wav:
+                messagebox.showerror("WAV-тест",str(e),parent=self.root)
+        if self.close_after_wav:self.quit()
     def open_neural(self):
+        if self.wav_job is not None:
+            self.status.set("Смена режима недоступна во время записи WAV.");return
         if self.live is not None:
             self.status.set("Сначала остановите микрофон, затем смените режим.");return
         if not getattr(sys,"frozen",False):
@@ -369,7 +389,7 @@ class App:
             ttk.Button(panel,text="Выключить мониторинг",command=clear).pack(fill="x")
         except Exception:self.status.set("Выберите микрофон и основной выход.")
     def preview_self(self):
-        if self.live:return
+        if self.live or self.wav_job is not None:return
         try:
             if self.input.get() not in self.inputs:raise ValueError("Сначала выберите микрофон")
             source=self.device_rows[self.inputs[self.input.get()]]
@@ -468,7 +488,7 @@ class App:
         if self.live and self.active_voice is not None:
             self.live.settings=self.voice_settings(self.active_voice)
     def start(self):
-        if self.live:return
+        if self.live or self.wav_job is not None:return
         try:
             if not self.safe.get():raise ValueError("Подтвердите безопасный выход")
             i=self.inputs[self.input.get()];o=self.outputs[self.output.get()]
@@ -531,6 +551,8 @@ class App:
                 self.status.set(status)
         self.root.after(250,self.poll)
     def quit(self):
+        if self.wav_job is not None:
+            self.close_after_wav=True;self.status.set("Завершение сохранения WAV перед закрытием.");return
         self.stop();self.root.destroy()
 
 def main():

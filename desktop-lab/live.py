@@ -4,6 +4,7 @@ import time
 from native import Engine, FRAME, RATE
 from features import Soundboard, ramp_blend_pcm16, MonitorBuffer, load_clip, validate_preset, MAX_CLIP
 from contextlib import ExitStack
+from concurrent.futures import Future
 from pathlib import Path
 import array
 import os
@@ -104,6 +105,16 @@ class Live:
                 try:self.engine.close()
                 finally:
                     if self.second is not None:self.second.close();self.second=None
+
+def start_render_task(operation,*args):
+    """Run one bounded file operation away from Tk; never access UI here."""
+    future=Future()
+    def work():
+        if not future.set_running_or_notify_cancel():return
+        try:future.set_result(operation(*args))
+        except BaseException as exc:future.set_exception(exc)
+    threading.Thread(target=work,name="vox-offline-render",daemon=False).start()
+    return future
 
 def render_clip(lib,source,preset,blend=None,gain=.25):
     """Render bounded PCM without opening devices; compensate declared DSP delay."""

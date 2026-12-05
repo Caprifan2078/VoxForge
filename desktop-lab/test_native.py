@@ -151,6 +151,24 @@ class DesktopDSP(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"Device busy"):
             Live(LIB,1,2,1,(0,0,0,0,.5),0,monitor=(3,1),audio=audio)
         self.assertTrue(all(s.closed for s in audio.opened))
+    def test_background_render_task(self):
+        import threading
+        from live import start_render_task
+        gate=threading.Event()
+        entered=threading.Event()
+        def render(v):
+            entered.set()
+            if not gate.wait(5):raise RuntimeError("Test timeout")
+            return v+1
+        future=start_render_task(render,41)
+        try:
+            self.assertTrue(entered.wait(2))
+            self.assertFalse(future.done())
+        finally:gate.set()
+        self.assertEqual(future.result(timeout=5),42)
+        def fail():raise ValueError("Invalid WAV")
+        with self.assertRaisesRegex(ValueError,"Invalid WAV"):
+            start_render_task(fail).result(timeout=5)
     def test_offline_preview(self):
         import tempfile,wave
         from pathlib import Path
