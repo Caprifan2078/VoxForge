@@ -333,6 +333,31 @@ def auto_profile(probe,cancel=lambda:False):
                        "; ".join(failures)+"). Микрофон не открыт. Используйте быстрый DSP LIVE.")
 
 
+def preflight_model_profile(model,reference,profile,strength,adjustable,match_volume,cancel=lambda:False,clock=time.perf_counter):
+    """Check selected strength and, for an adjustable control, full strength.
+
+    Only explicitly silent model output is eligible for automatic profile
+    fallback. Invalid model data and arbitrary errors propagate unchanged.
+    The two strengths are screening points, not proof for every slider value.
+    """
+    from voice_converter import SilentConvertedVoice
+    if not math.isfinite(strength) or not 0<strength<=1:raise ValueError("Invalid LIVE strength")
+    strengths=(strength,1.) if adjustable and strength!=1. else (strength,)
+    results=[]
+    for amount in strengths:
+        def convert(x,i):
+            try:return model.convert(x,reference,seed=i,strength=amount,match_volume=match_volume)[0]
+            except SilentConvertedVoice as exc:
+                raise SilentActiveOutput(f"Neural LIVE preflight produced effectively silent active audio ({amount*100:.0f}%)") from exc
+        result=probe_profile(convert,reference,profile,cancel,clock,
+                             rounds=12 if profile in (SHORT,CONTEXT_RAPID) else 3)
+        results.append(result)
+        if not result["eligible"]:break
+    return {"max_seconds":max(r["max_seconds"] for r in results),
+            "limit_seconds":results[0]["limit_seconds"],
+            "eligible":len(results)==len(strengths) and all(r["eligible"] for r in results),
+            "measured_calls":sum(r["measured_calls"] for r in results)}
+
 def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None,output_level=None,strength_control=None):
     """Actual mic -> selected output. Delayed prototype; requires physical testing."""
     import sounddevice as sd
@@ -351,11 +376,13 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     model.reference_embedding(reference)
     if cancel():return {"hops":0,"max_compute_seconds":0.}
     def measure(profile):
-        return probe_profile(lambda x,i:model.convert(x,reference,seed=i,strength=1. if strength_control is not None else strength,match_volume=match_volume)[0],reference,profile,cancel,rounds=12 if profile in (SHORT,CONTEXT_RAPID) else 3)
+        return preflight_model_profile(model,reference,profile,strength,strength_control is not None,match_volume,cancel)
     if config is None:
         config=auto_profile(measure,cancel)
     else:
-        probe=measure(config)
+        try:probe=measure(config)
+        except SilentActiveOutput as exc:
+            raise RuntimeError("Выбранный профиль LIVE теряет речь. Микрофон не открыт. Выберите авто или более стабильный режим.") from exc
         if not probe["eligible"]:
             raise RuntimeError(f"CPU не успевает: {probe['max_seconds']*1000:.0f} мс; бюджет {probe['limit_seconds']*1000:.0f} мс. Выберите авто или более стабильный режим. Микрофон не открыт.")
     if cancel():return {"hops":0,"max_compute_seconds":0.}
