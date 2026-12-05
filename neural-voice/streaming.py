@@ -183,9 +183,11 @@ class CaptureAssembler:
 class OutputResampler:
     """Continuous 22.05 -> 48 kHz resampling across independently published hops.
 
-    A 147-sample (6.67 ms) guard is carried between calls. The first call
-    emits a matching leading pad; subsequent calls use real left/right context
-    and match one continuous resample without per-hop zero-padding clicks.
+    A 147-sample (6.67 ms) guard is carried between calls. The first hop
+    starts with 320 silent output samples; later hops emit the preceding held
+    tail before current audio. Concatenated output therefore matches one
+    continuous resample shifted by 6.67 ms. Stop intentionally discards the
+    final held tail instead of draining audio after cancellation.
     """
     def __init__(self):
         self.left=None
