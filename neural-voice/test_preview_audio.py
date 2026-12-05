@@ -122,7 +122,7 @@ class PreviewTests(unittest.TestCase):
                     play_preview(self.path, "linux", sounddevice_module=audio,
                                  read_audio=lambda _, x=samples: x)
                 audio.play.assert_not_called()
-                audio.stop.assert_called_once()
+                audio.stop.assert_not_called()
 
     def test_missing_path_rejected_and_symlink_is_supported(self):
         audio = Mock()
