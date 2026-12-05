@@ -589,11 +589,11 @@ class App:
         live=self.live;previous=self.active_voice
         # Release audio before any UI restoration can fail. The active selection
         # remains available while restoring its tuning and visibility.
-        if live:
-            try:live.close()
-            except Exception as e:self.status.set("Ошибка остановки: "+str(e))
-            else:self.status.set("Остановлено")
         try:
+            if live:
+                try:live.close()
+                except Exception as e:self.status.set("Ошибка остановки: "+str(e))
+                else:self.status.set("Остановлено")
             if live is not None and previous is not None and previous not in self.visible_indices:
                 self.category.set("Все");self.search.set("");self.update_catalog(previous)
         finally:
@@ -604,26 +604,36 @@ class App:
         self.add_preset.configure(state="normal");self.remove_preset.configure(state="normal");self.mix_btn.configure(state="normal");self.category.configure(state="readonly");self.preview_btn.configure(state="normal");self.monitor_btn.configure(state="normal");self.search_entry.configure(state="normal");self.clear_search_btn.configure(state="normal");self.wav_test_btn.configure(state="normal");self.profile_choice.configure(state="normal");self.restore_preview()
         if previous is not None:self.update_catalog(previous)
     def poll(self):
-        if self.live:
-            l=self.live
-            error,monitor_error=l.health()
-            if error:
-                self.stop();self.status.set(error)
-            else:
-                self.meter["value"]=min(100,l.input_peak*100)
-                status=f"DSP {l.engine.delay_ms:.0f} мс • обработка до {l.max_ms:.2f} мс • сбои {l.xruns}"
-                if l.monitor_buffer is not None:
-                    if monitor_error:
-                        status+=" • "+monitor_error
-                    else:
-                        b=l.monitor_buffer;status+=f" • монитор: сбои {l.monitor_xruns+b.underruns+b.overruns}"
-                if l.muted:status+=" • выходы без звука"
-                self.status.set(status)
-        self.root.after(250,self.poll)
+        try:
+            if self.live:
+                l=self.live
+                error,monitor_error=l.health()
+                if error:
+                    self.stop();self.status.set(error)
+                else:
+                    self.meter["value"]=min(100,l.input_peak*100)
+                    status=f"DSP {l.engine.delay_ms:.0f} мс • обработка до {l.max_ms:.2f} мс • сбои {l.xruns}"
+                    if l.monitor_buffer is not None:
+                        if monitor_error:
+                            status+=" • "+monitor_error
+                        else:
+                            b=l.monitor_buffer;status+=f" • монитор: сбои {l.monitor_xruns+b.underruns+b.overruns}"
+                    if l.muted:status+=" • выходы без звука"
+                    self.status.set(status)
+        except Exception:
+            # A broken UI must not leave the microphone running or silently
+            # disable the next health poll. Preserve the original exception.
+            if self.live is not None:
+                try:self.stop()
+                except Exception:pass
+            raise
+        finally:
+            self.root.after(250,self.poll)
     def quit(self):
         if self.wav_job is not None:
             self.close_after_wav=True;self.status.set("Завершение сохранения WAV перед закрытием.");return
-        self.stop();self.root.destroy()
+        try:self.stop()
+        finally:self.root.destroy()
 
 def main():
     parser=argparse.ArgumentParser()
