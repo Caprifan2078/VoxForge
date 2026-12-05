@@ -58,7 +58,7 @@ class DesktopDSP(unittest.TestCase):
         tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))
         node=next(n for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(v,ast.Name) and v.id=="PRESETS" for v in n.targets))
         presets=ast.literal_eval(node.value)
-        self.assertGreaterEqual(len(presets),47)
+        self.assertGreaterEqual(len(presets),49)
         self.assertEqual(len({p[0] for p in presets}),len(presets))
         self.assertEqual(len({tuple(p[1:]) for p in presets}),len(presets))
         outputs=[]

@@ -22,3 +22,6 @@ The new engine_comparison.py accepts a JSON array with id, source, reference, te
 python neural-voice/engine_comparison.py --manifest cases.json --asr vosk-model-small-ru-0.22 --report comparison.json
 ```
 Use current QA dependencies (NumPy, SciPy, Praat, Vosk). No external audio upload. Human listening and independent verifier are separate future gates. No new candidate is claimed integrated or benchmarked.
+
+## Competitor follow-up
+Voicemod VoiceLab provides independent real-time effects and self-monitoring (https://support.voicemod.net/hc/en-us/articles/360014369639-VoiceLab-How-does-it-work). w-okada exposes chunk, crossfade and RVC protect controls (https://github.com/w-okada/voice-changer/blob/master/tutorials/tutorial_rvc_en_latest.md). Seed-VC publishes real-time model tradeoffs (https://github.com/Plachtaa/seed-vc). OpenVoiceChanger documents silence saving and selectable F0 methods (https://github.com/sioaeko/OpenVoiceChanger). These features are documented by vendors, not independently benchmarked here. This change implements bounded native echo and short room reflections, per-effect state isolation and a 10 ms effect-transition ramp. No new neural model or claim of improved speaker similarity. Native and Android regression coverage expanded; subjective audition remains required.

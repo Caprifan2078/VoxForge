@@ -123,7 +123,7 @@ int main(){
     }
     std::cout<<"Pitch tracker: 324 sweep cases, 20 dominant-harmonic cases and invalid-input recovery passed\n";
     // Each special effect must actually alter PCM, remain bounded and retain energy.
-    for(int effect=1;effect<=7;effect++){
+    for(int effect=1;effect<=9;effect++){
         Processor plain(Mode::PitchFast),fx(Mode::PitchFast);
         std::array<int16_t,frame> normal{},styled{};
         double delta=0, energy=0;
@@ -139,7 +139,30 @@ int main(){
         }
         require(energy>1&&delta>100000,"effect does not affect signal");
     }
-    std::cout<<"7 special effects: 1400 frames, bounded distinct audio passed\n";
+    std::cout<<"9 special effects: 1800 frames, bounded distinct audio passed\n";
+    // Switching filters must not reuse stale memory or introduce a hard cut.
+    {
+        Processor mixed(Mode::PitchFast,1337),old(Mode::PitchFast,1337),next(Mode::PitchFast,1337);
+        std::array<int16_t,frame> a{},b{},c{};
+        for(int k=0;k<90;k++){
+            for(int i=0;i<frame;i++)in[i]=static_cast<int16_t>(9000*sin(2*pi*193*(k*frame+i)/rate));
+            mixed.process(in.data(),a.data(),0,0,0,k<50?2:7);
+            old.process(in.data(),b.data(),0,0,0,2);
+            next.process(in.data(),c.data(),0,0,0,k<50?2:7);
+            require(a==c,"deterministic transition");
+            if(k==50)require(std::abs(int(a[0])-int(b[0]))<=100,"hard cut at effect switch");
+        }
+    }
+    // Echo and room must produce a bounded tail, then decay rather than stick.
+    for(int effect:{8,9}){
+        Processor p(Mode::PitchFast,1337);double tail=0,late=0;
+        for(int k=0;k<300;k++){
+            for(int i=0;i<frame;i++)in[i]=k<30?static_cast<int16_t>(9000*sin(2*pi*220*(k*frame+i)/rate)):0;
+            p.process(in.data(),out.data(),0,0,0,effect);
+            for(auto x:out){if(k>=40&&k<70)tail+=double(x)*x;if(k>=280)late+=double(x)*x;require(std::abs(int(x))<=32114,"delay effect bound");}
+        }
+        require(tail>1&&late<tail*.001,"delay tail decay");
+    }
     // Formant controls must change a harmonic-rich signal, not its target pitch.
     Processor f1(Mode::Pitch), f2(Mode::Pitch);
     std::array<int16_t,frame> a{},b{};

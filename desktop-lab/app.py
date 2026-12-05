@@ -44,6 +44,7 @@ PRESETS=(
     ("Санс · стиль",4,-6,2,0,3),
     ("Трибун · стиль",4,-2,0,0,2),
     ("Дебатёр · стиль",4,1,-2,0,7),
+    ("Эхо",4,0,0,0,8),("Малая комната",4,0,0,0,9),
 )
 
 def sibling_executable(executable, target):
@@ -266,7 +267,7 @@ class App:
         if self.live:return
         self.update_catalog(self.selected_index() if self.preset.curselection() else 0)
     def update_catalog(self,index):
-        basic={0,1,2,3,4,5,6,8,20,21,22,23}
+        basic={0,1,2,3,4,5,6,8,20,21,22,23,47,48}
         category=self.category.get()
         groups={"Кино":range(28,33),"Мультфильмы":range(33,37),"Аниме":range(37,40),"Игры":range(40,45),"Пародии":range(45,47)}
         self.visible_indices=[i for i in range(len(self.presets)) if category=="Все" or

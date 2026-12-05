@@ -49,10 +49,12 @@ final class VoiceCatalog {
         new Voice("glados","GLaDOS · стиль","Игры · электронный высокий голос • не копия",4,4,2,0,1),
         new Voice("sans","Санс · стиль","Игры · низкий мультяшный тембр • не копия",4,-6,2,0,3),
         new Voice("speech","Трибун · стиль","Пародия · выступление с трибуны • не копия",4,-2,0,0,2),
-        new Voice("debate","Дебатёр · стиль","Пародия · плотный речевой тембр • не копия",4,1,-2,0,7)
+        new Voice("debate","Дебатёр · стиль","Пародия · плотный речевой тембр • не копия",4,1,-2,0,7),
+        new Voice("echo","Эхо","Отражение 180 мс",4,0,0,0,8),
+        new Voice("room","Малая комната","Короткие пространственные отражения",4,0,0,0,9)
     };
     static boolean classic(int i){
-        switch(valid(i)){case 0:case 1:case 2:case 6:case 7:case 9:case 10:case 11:case 16:case 17:case 18:case 19:return true;default:return false;}
+        switch(valid(i)){case 0:case 1:case 2:case 6:case 7:case 9:case 10:case 11:case 16:case 17:case 18:case 19:case 43:case 44:return true;default:return false;}
     }
     static boolean inCategory(int i,int category){
         if(i<0||i>=ALL.length)return false;
@@ -118,6 +120,8 @@ final class VoiceCatalog {
             case "sans":return "sans undertale";
             case "speech":return "оратор политическая сатира speech parody";
             case "debate":return "дебаты политическая сатира debate parody";
+            case "echo":return "echo delay отражение эхо";
+            case "room":return "room reverb реверберация комната";
             default:return "";
         }
     }
