@@ -84,6 +84,36 @@ class Stitcher:
     def reset(self):
         self.tail=None;self.count=0
 
+class SpeechWatchdog:
+    """Fail closed on sustained loss of active speech in the emitted hop.
+
+    This is an amplitude sanity check, not VAD, ASR or perceptual quality.
+    Brief losses and quiet pauses are tolerated; no dry signal is substituted.
+    The watchdog belongs to a single worker/session.
+    """
+    def __init__(self,config):
+        self.config=config
+        self.lost_hops=0
+
+    def observe(self,window,emitted):
+        c=self.config
+        source=np.asarray(window,dtype=np.float32)
+        output=np.asarray(emitted,dtype=np.float32)
+        if source.shape!=(c.window,) or output.shape!=(c.hop,):
+            raise ValueError("Invalid speech watchdog framing")
+        active=source[c.context:c.context+c.hop]
+        input_rms=float(np.sqrt(np.mean(active.astype(np.float64)**2)))
+        output_rms=float(np.sqrt(np.mean(output.astype(np.float64)**2)))
+        if not math.isfinite(input_rms) or not math.isfinite(output_rms):
+            raise ValueError("Invalid speech watchdog audio")
+        if input_rms>=.003 and output_rms<.0001:
+            self.lost_hops+=1
+            if self.lost_hops>=3:
+                raise RuntimeError("Нейросеть теряет активную речь. LIVE остановлен; исходный голос не передаётся.")
+        else:
+            self.lost_hops=0
+
+
 class CaptureAssembler:
     """Collect exact 20 ms PCM blocks, retaining only the required overlap/context."""
     def __init__(self,config=STABLE):
@@ -278,6 +308,7 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
         amount=strength if strength_control is None else strength_control.advance()
         return model.convert(x,reference,seed=i,strength=amount,match_volume=match_volume)[0]
     stitch=Stitcher(convert_live,config)
+    watchdog=SpeechWatchdog(config)
     def callback(indata,outdata,frames,timing,status):
         if cancel():
             outdata[:]=bytes(len(outdata));raise sd.CallbackAbort
@@ -301,6 +332,7 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
                 source=assembler.push(pcm)
                 if source is None:continue
                 out=stitch.push(source)
+                watchdog.observe(source,out)
                 compute=time.perf_counter()-begin
                 max_compute=max(max_compute,compute)
                 if cancel():break
