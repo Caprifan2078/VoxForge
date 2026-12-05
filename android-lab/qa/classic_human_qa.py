@@ -27,7 +27,7 @@ def presets():
     for key,name in choices.items():
         p=next(p for p in catalog if p[0]==name)
         if p[1]!=4:raise ValueError("unexpected classic mode")
-        for mode in (4,8):
+        for mode in (4,8,10,2):
             result.append((key,mode,*p[2:]))
     # Exploratory gentler alternatives, not production defaults.
     for key in ("bass","vader"):
@@ -75,6 +75,7 @@ def main():
             for condition in conditions:
                 key,mode,*_=condition
                 y,delay=render(a.renderer,src,dst,len(pcm),condition)
+                if delay!={4:2400,8:2400,10:4320,2:6720}[mode]:raise ValueError("unexpected mode delay")
                 transcript=recognize(model,y,RATE);m=acoustic(y,RATE)
                 count=edit(truth,norm(transcript))
                 record["conditions"].append({"voice":key,"mode":mode,"transcript":transcript,"word_errors":count,
@@ -92,11 +93,29 @@ def main():
         aggregate.append({"voice":key,"mode":mode,"eligible_clips":len(reliable),"reference_words":total,
             "baseline_wer":base/total if total else None,"converted_wer":after/total if total else None,
             "delta_wer":(after-base)/total if total else None})
+    # Paired utterance bootstrap, resampling whole clips, not individual words.
+    # Exploratory uncertainty only: repeated speakers may not be independent.
+    rng=np.random.default_rng(20261205)
+    comparisons=[]
+    if reliable:
+        draws=rng.integers(0,len(reliable),size=(4000,len(reliable)))
+        words=np.array([r["reference_words"] for r in reliable])
+        for voice in ("bass","light","robot","vader","optimus"):
+            for mode in (8,10,2):
+                delta=np.array([next(c["word_errors"] for c in r["conditions"] if c["voice"]==voice and c["mode"]==mode)
+                    -next(c["word_errors"] for c in r["conditions"] if c["voice"]==voice and c["mode"]==4) for r in reliable])
+                estimates=delta[draws].sum(axis=1)/words[draws].sum(axis=1)
+                comparisons.append({"voice":voice,"mode":mode,"reference_mode":4,
+                    "delta_wer":float(delta.sum()/words.sum()),
+                    "exploratory_ci95":[float(v) for v in np.percentile(estimates,[2.5,97.5])],
+                    "clips_better":int((delta<0).sum()),"clips_worse":int((delta>0).sum()),
+                    "clips_equal":int((delta==0).sum())})
     report={"dataset":"google/fleurs","license":"CC BY 4.0","split":"ru_ru/test","revision":REVISION,"source":URL,
-            "parquet_sha256":source_hash,"gender_counts":groups,"rows":rows,"aggregate":aggregate,
-            "note":"Exploratory 24 public human utterances, maximum 12 per recorded gender label; gentle alternatives use 75% of the original pitch/formant shift, not production presets; Vosk word-error rate is a proxy for intelligibility, not character resemblance or listening quality. Eligibility is fixed on the paired source before conversion. Preset parameters are read from production Windows catalog. No audio or personal data saved in artifact."}
+            "parquet_sha256":source_hash,"gender_counts":groups,"rows":rows,"aggregate":aggregate,"paired_comparisons":comparisons,
+            "note":"Exploratory 24 public human utterances, maximum 12 per recorded gender label; gentle alternatives use 75% of the original pitch/formant shift; bass gentle is now a production preset. Fast, F0, Balanced and Studio are compared on identical clips and parameter settings; bootstrap intervals are exploratory and not corrected for multiple comparisons; Vosk word-error rate is a proxy for intelligibility, not character resemblance or listening quality. Eligibility is fixed on the paired source before conversion. Preset parameters are read from production Windows catalog. No audio or personal data saved in artifact."}
     out=Path(a.report);out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),encoding="utf-8")
     print("CLASSIC HUMAN AGGREGATE "+json.dumps(aggregate,ensure_ascii=False),flush=True)
+    print("CLASSIC HUMAN PAIRED "+json.dumps(comparisons,ensure_ascii=False),flush=True)
     if len(rows)!=24 or len(reliable)<12:raise SystemExit("Insufficient reliable human-speech baseline")
 if __name__=="__main__":main()
