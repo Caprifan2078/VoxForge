@@ -69,3 +69,5 @@ Android: mixer balance, speaker confirmation and license dialogs now use the sam
 Windows audio selectors show device name, host API and ID in separate dark table columns; system defaults and current selection are marked. Full untruncated names appear below the selection, and keyboard/filter behavior remains unchanged. Non-device choices retain a simpler list. GUI smoke now opens the real device-table path.
 
 Classic custom presets now use one themed editor rather than four system prompts. Name, pitch, formants and noise reduction can be edited together, with inline validation and duplicate protection. In-app confirmations and errors use a shared dark Sheet. Native file dialogs remain OS dialogs. GUI smoke includes production preset validation; interactive visual review is pending.
+
+Android Studio is grouped into four consistent dark cards: input, voice processing, result/A-B playback and local AI pause cleanup. Advanced sliders are located directly under voice choice, and playback buttons share one row. Existing test IDs and sample action remain. Layout screenshot verification is pending.
