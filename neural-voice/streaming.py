@@ -276,8 +276,8 @@ class AudioBuffers:
         self.ramp=np.linspace(0.,1.,self.ramp_frames,dtype=np.float32)
     @property
     def software_delay_ms(self):
-        # Callback owns the coherent counter snapshot. No device/driver delay,
-        # and no estimate until the first processed block is actually emitted.
+        # Approximate buffered software audio (callback queue plus FIR guard),
+        # not end-to-end or acoustic latency; no device/driver delay is included.
         return None if self.error or self._software_delay_ms is None else round(self._software_delay_ms+OUTPUT_RESAMPLER_DELAY_MS)
     def exchange(self,indata,outdata,frames):
         if frames!=BLOCK or len(indata)!=BLOCK*2 or len(outdata)!=len(self.silence):
@@ -498,6 +498,7 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     stitch=Stitcher(convert_live,config)
     watchdog=SpeechWatchdog(config)
     stage_latest={}
+    last_transport_ms=0.
     compute_history=deque(maxlen=50)
     misses_margin=0;misses_hop=0
     def callback(indata,outdata,frames,timing,status):
@@ -528,14 +529,15 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
                 # Include output resampling, PCM conversion and queue publication.
                 compute=time.perf_counter()-begin
                 compute_ms=compute*1000
+                model_ms=stage_latest.get("model_ms",0.)
+                last_transport_ms=round(max(0.,compute_ms-model_ms),1)
                 max_compute=max(max_compute,compute)
                 compute_history.append(compute_ms)
                 misses_margin+=compute_ms>config.hop_ms*.8
                 misses_hop+=compute_ms>config.hop_ms
                 if cancel():break
                 if progress:
-                    model_ms=stage_latest.get("model_ms",0.)
-                    stages={**stage_latest,"transport_ms":round(max(0.,compute_ms-model_ms),1)}
+                    stages={**stage_latest,"transport_ms":last_transport_ms}
                     progress({"phase":"playing" if buffers.started else "buffering","hops":stitch.count,
                               "compute_ms":compute_ms,"budget_ms":config.hop_ms,
                               "p95_compute_ms":round(float(np.percentile(compute_history,95)),1),
@@ -549,4 +551,4 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     return {"hops":stitch.count,"max_compute_seconds":max_compute,"hop_ms":config.hop_ms,
             "p95_compute_ms":round(float(np.percentile(compute_history,95)),1) if compute_history else None,
             "misses_margin":misses_margin,"misses_hop":misses_hop,"timing_samples":len(compute_history),
-            "last_stage_ms":dict(stage_latest)}
+            "last_stage_ms":{**stage_latest,"transport_ms":last_transport_ms}}
