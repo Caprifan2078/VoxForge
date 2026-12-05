@@ -283,6 +283,14 @@ def effective_preset(preset,profile="fast"):
 def effective_blend(blend,profile="fast"):
     return None if blend is None else (effective_preset(blend[0],profile),blend[1])
 
+def compatible_blend(primary,blend,profile="fast"):
+    if blend is None:return None
+    secondary,ratio=blend
+    mode=effective_preset(primary,profile)[1]
+    if mode not in (2,4,8,10) or effective_preset(secondary,profile)[1]!=mode:return None
+    if type(ratio)!=int or not 0<=ratio<=100:raise ValueError("Invalid blend ratio")
+    return blend
+
 def mixer_candidates(presets,primary,profile="fast"):
     mode=effective_preset(primary,profile)[1]
     if mode not in (2,4,8,10):return []

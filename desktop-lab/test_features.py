@@ -26,6 +26,12 @@ class FeatureTests(unittest.TestCase):
         for mode in range(12):
             self.assertEqual(effective_preset(("QA",mode,0,0,0,0),"balanced")[1],{4:10,5:11}.get(mode,mode))
         self.assertEqual(mixer_candidates([a,b],a,"balanced"),[a,b])
+        blend=(b,35)
+        for profile in DSP_PROFILES:self.assertEqual(compatible_blend(a,blend,profile),blend)
+        self.assertIsNone(compatible_blend(("Dry",0,0,0,0,0),blend))
+        self.assertIsNone(compatible_blend(a,(("Gentle",8,-3.75,-2.25,0,0),35),"balanced"))
+        self.assertIsNone(compatible_blend(a,None))
+        with self.assertRaises(ValueError):compatible_blend(a,(b,101))
         self.assertTrue(live_voice_choice(a,("Studio",2,0,0,0,0),"studio"))
         with self.assertRaises(ValueError):effective_preset(a,"invalid")
         gentle=("Gentle",8,-3.75,-2.25,0,0)

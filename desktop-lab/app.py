@@ -8,7 +8,7 @@ import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
 from live import Live, export_clip, start_render_task
 from ui import Choice, install_theme, device_parts, notice, edit_preset, preset_values
-from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates
+from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
@@ -199,6 +199,8 @@ class App:
         selected=self.profile_labels.get(self.profile_choice.get())
         if selected is None:return
         self.dsp_profile=selected;self.show_voice()
+        if self.reconcile_mix():
+            self.status.set("Профиль изменён. Второй голос отключён: несовместимый DSP.");return
         self.status.set({"fast":"Быстрый DSP: 50 мс для Classic без шумоподавления.",
                          "tracked":"F0: экспериментальное отслеживание основной частоты.",
                          "studio":"Студия: длинное окно анализа, 140 мс; предпочтительно для WAV, качество проверяется.",
@@ -213,6 +215,8 @@ class App:
         from pathlib import Path
         index=self.selected_index()
         p=self.presets[index];pitch,formant,mix,effect,gain=self.voice_settings(index)
+        if self.reconcile_mix():
+            self.status.set("Второй голос отключён: несовместимый DSP. Повторите WAV-тест.");return
         preset=effective_preset((p[0],p[1],pitch,formant,mix,effect),self.dsp_profile)
         source=filedialog.askopenfilename(parent=self.root,title="Исходная речь: PCM16 WAV, 8–96 кГц, до 10 с",filetypes=[("PCM WAV","*.wav")])
         if not source:return
@@ -327,6 +331,7 @@ class App:
             self.live.settings=self.voice_settings(index)
             self.active_voice=index
         self.show_voice()
+        if self.reconcile_mix():self.status.set("Второй голос отключён: несовместимый DSP.")
     def change_category(self):
         if self.live is not None and self.active_voice is not None:self.update_catalog(self.active_voice)
         else:self.update_catalog(self.selected_index() if self.preset.curselection() else 0)
@@ -346,11 +351,20 @@ class App:
         if self.visible_indices and (index in self.visible_indices or self.live is None):
             pos=self.visible_indices.index(index) if index in self.visible_indices else 0
             self.preset.selection_set(pos);self.preset.see(pos);self.show_voice()
+            if self.reconcile_mix():self.status.set("Второй голос отключён: несовместимый DSP.")
         elif self.live is not None:self.show_voice()
         else:
             self.voice_name.set("Нет голосов в разделе");self.favorite_btn.configure(text="☆");self.tune_index=None
             if hasattr(self,"pitch_scale"):
                 for widget in (self.pitch_scale,self.formant_scale,self.tune_reset):widget.configure(state="disabled")
+    def reconcile_mix(self):
+        # Idle selection can change via search, category, shortcut or profile.
+        # Keep a valid blend; do not silently substitute a different voice.
+        if self.live is not None or self.blend is None or not self.preset.curselection():return False
+        if compatible_blend(self.presets[self.selected_index()],self.blend,self.dsp_profile) is not None:return False
+        self.blend=None;self.mix_btn.configure(text="Микшер · выкл.")
+        return True
+
     def configure_mix(self):
         if self.live:
             if self.live.second is None or self.blend is None:return
@@ -519,6 +533,8 @@ class App:
     def start(self):
         if self.live or self.wav_job is not None:return
         if not self.preset.curselection():self.status.set("Выберите голос перед запуском LIVE.");return
+        if self.reconcile_mix():
+            self.status.set("Второй голос отключён: несовместимый DSP. Повторите запуск.");return
         try:
             if not self.safe.get():raise ValueError("Подтвердите безопасный выход")
             i=self.inputs[self.input.get()];o=self.outputs[self.output.get()]
@@ -703,6 +719,12 @@ def main():
             app.live=object();app.profile_choice.current(2);app.change_profile()
             if app.dsp_profile!="fast" or app.profile_choice.current()!=0:raise AssertionError("LIVE profile changed")
             app.live=None
+            app.blend=(PRESETS[2],35);app.quick_voice(4)
+            app.profile_choice.current(3);app.change_profile()
+            if app.blend!=(PRESETS[2],35):raise AssertionError("Compatible mix lost")
+            app.category.set("Все");app.search.set("Мягкий бас");app.change_category()
+            if app.blend is not None:raise AssertionError("Incompatible mix retained")
+            app.search.set("");app.quick_voice(4);app.profile_choice.current(0);app.change_profile()
             app.preview_route=("",25);app.gain.set(100);app.set_gain()
             if app.gain.get()!=25 or app.settings()[-1]!=.25:raise AssertionError("Preview gain cap")
             app.preview_route=None
