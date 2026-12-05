@@ -66,7 +66,7 @@ class Live:
         self._output_state=(muted,replacement)
         if muted:self.board.stop()
     def callback(self,indata,outdata,frames,timing,status):
-        if frames!=FRAME:
+        if frames!=FRAME or len(indata)!=FRAME*2 or len(outdata)!=len(self.silence):
             outdata[:]=bytes(len(outdata))
             self.error="Unexpected audio block size"
             self.stop_event.set()
@@ -101,9 +101,9 @@ class Live:
             self.stop_event.set()
             raise self.audio.CallbackAbort
     def monitor_callback(self,outdata,frames,timing,status):
-        if frames!=FRAME:
-            outdata[:]=bytes(len(outdata));self.monitor_error="Unexpected monitor block size";raise self.audio.CallbackAbort
         state=self._output_state;buffer=state[1]
+        if buffer is None or frames!=FRAME or len(outdata)!=len(buffer.silence):
+            outdata[:]=bytes(len(outdata));self.monitor_error="Unexpected monitor block size";raise self.audio.CallbackAbort
         outdata[:]=buffer.silence
         if self.stop_event.is_set() or self.monitor_error:raise self.audio.CallbackAbort
         try:
