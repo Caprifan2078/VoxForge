@@ -29,6 +29,7 @@ jobs:
       - run: python -m pip install --disable-pip-version-check -r neural-voice/requirements.txt
       - run: python neural-voice/test_license.py
       - run: python neural-voice/test_audio.py
+      - run: python neural-voice/test_spectral_blend.py
       - run: python neural-voice/test_clone_audition.py
       - run: python neural-voice/test_preview_audio.py
       - run: python neural-voice/test_level.py
@@ -41,7 +42,7 @@ jobs:
       - run: python neural-voice/test_audio_devices.py
       - run: python neural-voice/test_voice_bank.py
       - run: python neural-voice/test_streaming.py
-      - run: python -m py_compile neural-voice/studio.py neural-voice/studio_ui.py neural-voice/install_models.py neural-voice/preview_audio.py neural-voice/test_preview_audio.py
+      - run: python -m py_compile neural-voice/studio.py neural-voice/studio_ui.py neural-voice/install_models.py neural-voice/preview_audio.py neural-voice/test_preview_audio.py neural-voice/test_spectral_blend.py
       - uses: actions/cache@v4
         with:
           path: model-cache
@@ -242,7 +243,7 @@ jobs:
   human-russian-audio-qa:
     needs: real-model
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v5
@@ -281,7 +282,7 @@ jobs:
           fi
           test -s vosk-model-small-ru-0.22/am/final.mdl
       - run: sudo apt-get update -q && sudo apt-get install -y ffmpeg
-      - run: python neural-voice/human_speech_qa.py --models model-cache --gallery voice-gallery --asr vosk-model-small-ru-0.22 --report neural-results/human-quality.json --heldout --streaming --dry-wet-mix
+      - run: python neural-voice/human_speech_qa.py --models model-cache --gallery voice-gallery --asr vosk-model-small-ru-0.22 --report neural-results/human-quality.json --heldout --streaming --dry-wet-mix --spectral-dry-wet
       - uses: actions/upload-artifact@v4
         if: always()
         with:
