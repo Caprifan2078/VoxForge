@@ -164,10 +164,17 @@ class Sheet:
     def __init__(self,parent,title,subtitle=""):
         self.parent=parent;self.result=None;self.previous=parent.grab_current()
         self.window=tk.Toplevel(parent,background="#141e2b")
-        self.window.title(title);self.window.transient(parent);self.window.resizable(False,False)
+        self.window.title(title);self.window.transient(parent);self.window.resizable(True,True)
         self.panel=ttk.Frame(self.window,padding=20);self.panel.pack(fill="both",expand=True)
         ttk.Label(self.panel,text=title,font=("Segoe UI",18,"bold")).pack(anchor="w")
-        if subtitle:ttk.Label(self.panel,text=subtitle,foreground="#b7c8d8",wraplength=430,justify="left").pack(anchor="w",fill="x",pady=(6,12))
+        if subtitle:
+            if len(subtitle)>600 or subtitle.count("\n")>5:
+                area=ttk.Frame(self.panel);area.pack(fill="both",expand=True,pady=(6,12))
+                message=tk.Text(area,width=50,height=9,wrap="word",background="#202b3b",foreground="#edf5fb",borderwidth=0,highlightthickness=0,padx=8,pady=8,font=("Segoe UI",10))
+                scroll=ttk.Scrollbar(area,command=message.yview);message.configure(yscrollcommand=scroll.set)
+                scroll.pack(side="right",fill="y");message.pack(side="left",fill="both",expand=True)
+                message.insert("1.0",subtitle);message.configure(state="disabled")
+            else:ttk.Label(self.panel,text=subtitle,foreground="#b7c8d8",wraplength=430,justify="left").pack(anchor="w",fill="x",pady=(6,12))
         self.body=ttk.Frame(self.panel);self.body.pack(fill="both",expand=True)
         self.window.protocol("WM_DELETE_WINDOW",self.close);self.window.bind("<Escape>",lambda _:self.close())
     def actions(self,label,apply,cancel="Отмена"):
@@ -185,9 +192,9 @@ class Sheet:
         self.result=value;self.close()
     def show(self,focus=None):
         d=self.window;d.update_idletasks()
-        w=max(420,d.winfo_reqwidth());h=d.winfo_reqheight()
-        x=max(0,self.parent.winfo_rootx()+(self.parent.winfo_width()-w)//2)
-        y=max(0,self.parent.winfo_rooty()+(self.parent.winfo_height()-h)//2)
+        w=min(max(420,d.winfo_reqwidth()),max(300,d.winfo_screenwidth()-60));h=min(d.winfo_reqheight(),max(240,d.winfo_screenheight()-100))
+        x=max(0,min(self.parent.winfo_rootx()+(self.parent.winfo_width()-w)//2,d.winfo_screenwidth()-w-20))
+        y=max(0,min(self.parent.winfo_rooty()+(self.parent.winfo_height()-h)//2,d.winfo_screenheight()-h-60))
         d.geometry(f"{w}x{h}+{x}+{y}");d.grab_set()
         (focus or d).focus_set();self.parent.wait_window(d)
         return self.result

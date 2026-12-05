@@ -1,7 +1,7 @@
 """Small local GUI for the experimental OpenVoice voice converter."""
 import tkinter as tk
 from tkinter import ttk,filedialog
-from studio_ui import Choice,install_theme,notice,ask_text,ask_integer
+from studio_ui import Choice,Sheet,install_theme,notice,ask_text,ask_integer
 from pathlib import Path
 import threading
 import queue
@@ -275,7 +275,7 @@ def main(qa=None):
                 if ok:
                     refresh();note.set(f"Добавлено: {len(result['added'])}; пропущено: {len(result['skipped'])}")
                     if result["skipped"]:
-                        notice(dialog,"Пропущенные файлы","\n".join(r["file"]+": "+r["reason"] for r in result["skipped"])
+                        notice(dialog,"Пропущенные файлы","\n".join(r["file"]+": "+r["reason"] for r in result["skipped"]))
                 else:note.set(str(result))
             threading.Thread(target=work,daemon=False).start();dialog.after(100,poll_import)
         def dismiss():
@@ -742,6 +742,22 @@ def main(qa=None):
                 if picker._dialog is not None:raise AssertionError("Disabled popup opened")
                 picker.configure(state="normal")
             if category.filtered("игровые")!=[3]:raise AssertionError("Picker search failed")
+            parent_modal=tk.Toplevel(root);parent_modal.transient(root);parent_modal.grab_set()
+            try:
+                sheet=Sheet(parent_modal,"Проверка","Длинное сообщение\n"*80)
+                sheet.actions("Подтвердить",sheet.accept)
+                def close_test_sheet():
+                    sheet.close()
+                root.after(100,close_test_sheet)
+                if sheet.show() is not None or root.grab_current()!=parent_modal:
+                    raise AssertionError("Modal cancel / nested grab")
+                sheet=Sheet(parent_modal,"Проверка","Подтверждение")
+                sheet.actions("Подтвердить",sheet.accept)
+                root.after(100,lambda:sheet.accept(True))
+                if sheet.show() is not True or root.grab_current()!=parent_modal:
+                    raise AssertionError("Modal accept / nested grab")
+            finally:
+                parent_modal.grab_release();parent_modal.destroy()
             category.current(3);filter_voices()
             if not visible_voices or vals["reference"].get()!=str(voices[0][2]):raise AssertionError("Filtering changed active reference")
             voice_choice.current(0);use_btn.invoke()
