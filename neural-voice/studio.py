@@ -694,8 +694,10 @@ def main(qa=None):
         except Exception as e:status.set("Не удалось остановить звук: "+str(e))
     def stop_audio():
         nonlocal playback_backend
-        backend=playback_backend;playback_backend=None
-        if backend is not None:stop_preview(backend)
+        backend=playback_backend
+        if backend is not None:
+            stop_preview(backend)
+            playback_backend=None
     ttk.Button(actions,text="Стоп звука",command=stop_audio_action).pack(side="left")
     status_label=ttk.Label(footer,textvariable=status,wraplength=480);status_label.grid(row=0,column=0,sticky="ew")
     footer.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-220)))
