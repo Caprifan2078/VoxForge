@@ -180,10 +180,12 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--models",required=True);p.add_argument("--gallery",required=True)
     p.add_argument("--asr",required=True);p.add_argument("--report",required=True)
-    p.add_argument("--heldout",action="store_true",help="Disjoint Russian clarity validation without dry mix")
+    p.add_argument("--heldout",action="store_true",help="Disjoint Russian clarity validation with baseline-only row selection")
     p.add_argument("--streaming",action="store_true",help="Paired FAST LIVE-window simulation on the heldout corpus")
+    p.add_argument("--dry-wet-mix",action="store_true",help="Post-conversion dry/wet WER experiment on the same heldout clips")
     a=p.parse_args()
     if a.streaming and not a.heldout:p.error("--streaming requires --heldout")
+    if a.dry_wet_mix and not a.heldout:p.error("--dry-wet-mix requires --heldout")
     if a.streaming:check_streaming_diagnostic()
     SetLogLevel(-1);asr=Model(a.asr);converter=VoiceConverter(pathlib.Path(a.models))
     references={key:read_wav(pathlib.Path(a.gallery)/(key+"-reference.wav")) for key in ("warm","soft_f")}
@@ -228,7 +230,9 @@ def main():
                     else:
                         wet,stats=converter.convert(x,ref,seed=0,strength=strength,match_volume=True)
                     if not a.heldout and strength==.45 and mode=="conditioned":
-                        conditioned_wet[key]=wet.copy()
+                        conditioned_wet[(key,.45)]=wet.copy()
+                    elif a.dry_wet_mix and not a.streaming and strength in (.25,.45) and mode=="conditioned":
+                        conditioned_wet[(key,strength)]=wet.copy()
                     assert wet.shape==x.shape and np.isfinite(wet).all()
                     m=acoustic(wet,RATE);assert m["clipped_samples"]==0
                     if not a.streaming:assert m["voiced_fraction"]>.05
@@ -243,8 +247,21 @@ def main():
                         "seconds":m["seconds"],"rms_dbfs":m["rms_dbfs"],"peak":m["peak"],
                         "rtf":stats["inference_seconds"]/stats["seconds"],"input_gain_db":stats["input_gain_db"],
                         "streaming":stats if a.streaming else None})
+            if a.dry_wet_mix and a.streaming:
+                # The LIVE simulation and offline blend experiment stay separate:
+                # obtain full-utterance wet signals, then blend only after inference.
+                for key,ref in references.items():
+                    converter.speech_mode=True
+                    for strength in (.25,.45):
+                        wet,_=converter.convert(x,ref,seed=0,strength=strength,match_volume=True)
+                        if wet.shape!=x.shape or not np.isfinite(wet).all():
+                            raise ValueError("Invalid offline dry/wet source")
+                        wet_quality=acoustic(wet,RATE)
+                        if wet_quality["clipped_samples"] or wet_quality["voiced_fraction"]<=.05:
+                            raise ValueError("Unusable offline dry/wet source")
+                        conditioned_wet[(key,strength)]=wet.copy()
             record["mix_conditions"]=[]
-            for key,wet in conditioned_wet.items():
+            for (key,strength),wet in conditioned_wet.items():
                 converter.speech_mode=True
                 target_embedding,_=converter.reference_embedding(references[key])
                 for wet_mix in (.25,.5,.75,1.):
@@ -255,7 +272,7 @@ def main():
                     transcript=recognize(asr,mixed,RATE)
                     errors=edit(truth,norm(transcript))
                     embedding=converter.embed(spectrogram(mixed))
-                    record["mix_conditions"].append({"target":key,"strength":.45,"mode":"conditioned",
+                    record["mix_conditions"].append({"target":key,"strength":strength,"mode":"conditioned",
                         "wet_mix":wet_mix,"transcript":transcript,"word_errors":errors,
                         "wer":errors/len(truth),"delta_wer":(errors-baseline_errors)/len(truth),
                         "same_model_target_cosine":cosine(embedding,target_embedding),
@@ -292,25 +309,28 @@ def main():
                     "misses_hop":sum(c["streaming"]["misses_hop"] for c in selected)}
                     if a.streaming and selected else None)})
     mix_aggregates=[]
-    for target in (() if a.heldout else references):
-        for wet_mix in (.25,.5,.75,1.):
-            n=sum(r["reference_words"] for r in reliable)
-            before=sum(r["baseline_word_errors"] for r in reliable)
-            selected=[c for r in reliable for c in r.get("mix_conditions",[]) if c["target"]==target and c["wet_mix"]==wet_mix]
-            if len(selected)!=len(reliable):raise ValueError("Unpaired blend evaluation")
-            after=sum(c["word_errors"] for c in selected)
-            cosines=[c["same_model_target_cosine"] for c in selected if c["same_model_target_cosine"] is not None]
-            mix_aggregates.append({"target":target,"strength":.45,"mode":"conditioned","wet_mix":wet_mix,
-                "eligible_clips":len(selected),"reference_words":n,"baseline_wer":before/n if n else None,
-                "mixed_wer":after/n if n else None,"delta_wer":(after-before)/n if n else None,
-                "mean_same_model_target_cosine":sum(cosines)/len(cosines) if cosines else None,
-                "note":"Same-model embedding is diagnostic only, not independent speaker similarity."})
+    mix_targets=references if (not a.heldout or a.dry_wet_mix) else ()
+    mix_strengths=(.25,.45) if a.dry_wet_mix else (.45,)
+    for target in mix_targets:
+        for strength in mix_strengths:
+            for wet_mix in (.25,.5,.75,1.):
+                n=sum(r["reference_words"] for r in reliable)
+                before=sum(r["baseline_word_errors"] for r in reliable)
+                selected=[c for r in reliable for c in r.get("mix_conditions",[]) if c["target"]==target and c["strength"]==strength and c["wet_mix"]==wet_mix]
+                if len(selected)!=len(reliable):raise ValueError("Unpaired blend evaluation")
+                after=sum(c["word_errors"] for c in selected)
+                cosines=[c["same_model_target_cosine"] for c in selected if c["same_model_target_cosine"] is not None]
+                mix_aggregates.append({"target":target,"strength":strength,"mode":"conditioned","wet_mix":wet_mix,
+                    "eligible_clips":len(selected),"reference_words":n,"baseline_wer":before/n if n else None,
+                    "mixed_wer":after/n if n else None,"delta_wer":(after-before)/n if n else None,
+                    "mean_same_model_target_cosine":sum(cosines)/len(cosines) if cosines else None,
+                    "note":"Post-conversion blend only; signals are not phase-aligned; same-model embedding is diagnostic, not independent speaker similarity."})
     report={"dataset":"google/fleurs","license":"CC BY 4.0","split":"ru_ru/test","source":URL,"revision":REVISION,
             "parquet_sha256":source_hash,"rows":rows,"aggregate":aggregates,"dry_wet_mix_aggregate":mix_aggregates,
-            "heldout":a.heldout,"streaming_profile":"FAST" if a.streaming else None,"row_range":[HELDOUT_START,HELDOUT_END] if a.heldout else None,
+            "heldout":a.heldout,"dry_wet_mix_experiment":a.dry_wet_mix,"streaming_profile":"FAST" if a.streaming else None,"row_range":[HELDOUT_START,HELDOUT_END] if a.heldout else None,
             "baseline_screening":screened if a.heldout else None,"accepted_by_gender":groups,
             "reference_pcm_sha256":{k:hashlib.sha256(np.ascontiguousarray(v,dtype="<f4").tobytes()).hexdigest() for k,v in references.items()},
-            "note":"Vosk proxy only; baseline eligibility fixed before conversion; not MOS or live latency; eight clips are exploratory; heldout uses disjoint rows, baseline-only preselection and no dry mix; legacy mix uses two synthetic targets at conditioned strength 0.45; same-model cosine is diagnostic only. Streaming uses actual model windows and watchdog, no driver; diagnostic WER includes silence substituted for fatal silent model blocks and audio after a simulated stop; failed_clips must be zero for any LIVE candidate. All other errors remain fatal."}
+            "note":"Vosk is an ASR proxy, not MOS or human listening; eight heldout clips are exploratory and selected by source-only baseline screening. Optional dry/wet blends are applied after conversion, never fed into the model, and are not phase-aligned. Same-model cosine is diagnostic only. Streaming uses actual model windows and watchdog, no driver; diagnostic WER includes silence substituted for fatal silent model blocks and audio after a simulated stop; failed_clips must be zero for any LIVE candidate. All other errors remain fatal."}
     out=pathlib.Path(a.report);out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     print("HUMAN AGGREGATE",json.dumps(aggregates,ensure_ascii=False))

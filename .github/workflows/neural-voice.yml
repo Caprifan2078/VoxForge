@@ -242,7 +242,7 @@ jobs:
   human-russian-audio-qa:
     needs: real-model
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v5
@@ -281,7 +281,7 @@ jobs:
           fi
           test -s vosk-model-small-ru-0.22/am/final.mdl
       - run: sudo apt-get update -q && sudo apt-get install -y ffmpeg
-      - run: python neural-voice/human_speech_qa.py --models model-cache --gallery voice-gallery --asr vosk-model-small-ru-0.22 --report neural-results/human-quality.json --heldout --streaming
+      - run: python neural-voice/human_speech_qa.py --models model-cache --gallery voice-gallery --asr vosk-model-small-ru-0.22 --report neural-results/human-quality.json --heldout --streaming --dry-wet-mix
       - uses: actions/upload-artifact@v4
         if: always()
         with:
