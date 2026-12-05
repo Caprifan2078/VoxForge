@@ -127,6 +127,7 @@ class Soundboard:
     def __init__(self):
         self.command=(None,0.)
         self.active=None;self.position=0
+        self.clip_gain=1.
     def play(self,clip,volume=.25):
         if not isinstance(clip,bytes) or not 0<len(clip)<=MAX_CLIP*2 or len(clip)%2:raise ValueError("Invalid clip")
         if type(volume) not in (int,float) or not math.isfinite(volume) or not 0<=volume<=.5:raise ValueError("Invalid volume")
@@ -134,7 +135,8 @@ class Soundboard:
     def stop(self):self.command=(None,0.)
     def mix(self,dest,channels,master_gain=1.):
         command=self.command
-        if command is not self.active:self.active=command;self.position=0
+        if command is not self.active:
+            self.active=command;self.position=0;self.clip_gain=1.
         clip,volume=command
         if clip is None or self.position>=len(clip)//2:return
         if channels not in (1,2) or len(dest)!=FRAME*channels*2:raise ValueError("Invalid output buffer")
@@ -144,13 +146,29 @@ class Soundboard:
         source=memoryview(clip).cast("h")
         out=memoryview(dest).cast("h")
         count=min(FRAME,len(source)-self.position)
+        # Compute a shared safe clip gain for the whole block. Only attenuate
+        # the added sound, never the main voice or one stereo channel alone.
+        # Attack is immediate; recovery is bounded to avoid sudden pumping.
+        values=[]
+        safe=1.
         for i in range(count):
             pos=self.position+i
             fade=min(1.,(pos+1)/240,(len(source)-pos)/240)
             value=round(source[pos]*volume*fade)
+            values.append(value)
+            if value:
+                for c in range(channels):
+                    base=out[i*channels+c]
+                    available=32767-base if value>0 else base+32768
+                    safe=min(safe,available/abs(value))
+        start=min(self.clip_gain,safe)
+        end=min(safe,start+0.1)
+        for i,value in enumerate(values):
+            added=round(value*(start+(end-start)*(i+1)/count))
             for c in range(channels):
                 j=i*channels+c
-                out[j]=max(-32768,min(32767,out[j]+value))
+                out[j]+=added
+        self.clip_gain=end
         self.position+=count
 
 def blend_pcm16(primary, secondary, percent):
