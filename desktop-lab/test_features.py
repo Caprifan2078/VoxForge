@@ -18,6 +18,18 @@ class FeatureTests(unittest.TestCase):
                 with self.assertRaises(ValueError):save_presets(p,[bad])
             with self.assertRaises(ValueError):save_presets(p,[values[0],values[0]])
             self.assertEqual(p.read_bytes(),old)
+    def test_favorites_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"favorites.json"
+            self.assertEqual(load_favorites(p),set())
+            save_favorites(p,["Бас","VADER","бас"])
+            self.assertEqual(load_favorites(p),{"бас","vader"})
+            old=p.read_bytes()
+            for invalid in ([1],[""],["a\n"],["x"*49],["x"]*129):
+                with self.assertRaises(ValueError):save_favorites(p,invalid)
+                self.assertEqual(p.read_bytes(),old)
+            p.write_text("{}")
+            with self.assertRaises(ValueError):load_favorites(p)
     def test_clip(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"clip.wav"

@@ -26,6 +26,33 @@ def preset_path():
     root=Path(os.environ.get("LOCALAPPDATA",Path.home()/".config"))/"VoxForge"
     return root/"presets.json"
 
+def favorites_path():
+    return preset_path().with_name("favorites.json")
+
+def validate_favorites(values):
+    if not isinstance(values,(list,set,tuple)) or len(values)>128:
+        raise ValueError("Invalid favorites")
+    if any(not isinstance(n,str) or not n.strip() or len(n)>48 or any(ord(c)<32 for c in n) for n in values):
+        raise ValueError("Invalid favorite name")
+    return {n.strip().casefold() for n in values}
+
+def load_favorites(path):
+    path=Path(path)
+    if not path.exists():return set()
+    if path.stat().st_size>32768:raise ValueError("Favorites file too large")
+    data=json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data,list):raise ValueError("Invalid favorites list")
+    return validate_favorites(data)
+
+def save_favorites(path,values):
+    values=validate_favorites(values);path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(prefix=".favorite-",dir=path.parent)
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8") as f:json.dump(sorted(values),f,ensure_ascii=False)
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+
 def load_presets(path):
     path=Path(path)
     if not path.exists():return []

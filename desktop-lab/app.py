@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
-from features import Soundboard, load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, blend_pcm16, ramp_blend_pcm16, MonitorBuffer, monitor_choices, voice_matches
+from features import Soundboard, load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, blend_pcm16, ramp_blend_pcm16, MonitorBuffer, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
@@ -178,6 +178,12 @@ class App:
         try:self.custom=[] if qa else load_presets(preset_path())
         except Exception as e:messagebox.showwarning("Пресеты","Не удалось прочитать свои пресеты: "+str(e))
         self.presets=list(PRESETS)+self.custom
+        self.favorites=set()
+        try:
+            if not qa:self.favorites=load_favorites(favorites_path())
+        except Exception as e:messagebox.showwarning("Избранное","Не удалось прочитать избранное: "+str(e))
+        self.tune_index=None;self.tune_pitch=tk.DoubleVar(value=0);self.tune_formant=tk.DoubleVar(value=0)
+        self.tune_label=tk.StringVar(value="Высота 0 · Тембр 0");self.tune_guard=False
         root.protocol("WM_DELETE_WINDOW",self.quit)
         style.configure("Panel.TFrame",background="#1b2330")
         style.configure("Panel.TLabel",background="#1b2330",foreground="#e5edf8")
@@ -193,7 +199,7 @@ class App:
         body.columnconfigure(0,weight=0,minsize=230);body.columnconfigure(1,weight=1);body.rowconfigure(0,weight=1)
         left=ttk.Frame(body,style="Panel.TFrame",padding=14);left.grid(row=0,column=0,sticky="nsew",padx=(0,12))
         ttk.Label(left,text="Голоса",style="Title.TLabel").pack(anchor="w")
-        self.category=ttk.Combobox(left,state="readonly",values=("Все","Classic","Characters","Кино","Мультфильмы","Аниме","Игры","Пародии","Мои"),width=20)
+        self.category=ttk.Combobox(left,state="readonly",values=("Все","Избранное","Classic","Characters","Кино","Мультфильмы","Аниме","Игры","Пародии","Мои"),width=20)
         self.category.set("Все");self.category.pack(fill="x",pady=(2,5));self.category.bind("<<ComboboxSelected>>",lambda _:self.change_category())
         self.search=tk.StringVar()
         self.search_entry=ttk.Entry(left,textvariable=self.search,width=22)
@@ -211,8 +217,10 @@ class App:
         self.voice_name=tk.StringVar()
         self.preset.bind("<<ListboxSelect>>",lambda _:self.change_voice())
         ttk.Label(left,textvariable=self.voice_name,style="Muted.TLabel",wraplength=205).pack(anchor="w",pady=(9,5))
-        self.add_preset=ttk.Button(left,text="+ Свой эффект",command=self.create_preset);self.add_preset.pack(fill="x",pady=2)
-        self.remove_preset=ttk.Button(left,text="Удалить свой",command=self.delete_preset);self.remove_preset.pack(fill="x",pady=2)
+        actions=ttk.Frame(left,style="Panel.TFrame");actions.pack(fill="x",pady=2)
+        self.favorite_btn=ttk.Button(actions,text="☆",width=3,command=self.toggle_favorite);self.favorite_btn.pack(side="left")
+        self.add_preset=ttk.Button(actions,text="+ Свой",command=self.create_preset);self.add_preset.pack(side="left",expand=True,fill="x",padx=3)
+        self.remove_preset=ttk.Button(actions,text="Удалить",command=self.delete_preset);self.remove_preset.pack(side="right")
         self.mix_btn=ttk.Button(left,text="Микшер · выкл.",command=self.configure_mix);self.mix_btn.pack(fill="x",pady=2)
         self.update_catalog(0)
         right=ttk.Frame(body,style="Panel.TFrame",padding=14);right.grid(row=0,column=1,sticky="nsew")
@@ -240,6 +248,19 @@ class App:
         bar=ttk.Frame(right,style="Panel.TFrame");bar.pack(fill="x",pady=(8,4))
         self.start_btn=ttk.Button(bar,text="Включить микрофон",style="Live.TButton",command=self.start);self.start_btn.pack(side="left",expand=True,fill="x",padx=(0,5))
         self.stop_btn=ttk.Button(bar,text="Остановить",command=self.stop,state="disabled");self.stop_btn.pack(side="left",expand=True,fill="x")
+        tuning=ttk.Frame(right,style="Panel.TFrame");tuning.pack(fill="x",pady=(6,4))
+        tune_head=ttk.Frame(tuning,style="Panel.TFrame");tune_head.pack(fill="x")
+        ttk.Label(tune_head,textvariable=self.tune_label,style="Panel.TLabel",font=("Segoe UI",10,"bold")).pack(side="left")
+        self.tune_reset=ttk.Button(tune_head,text="Сбросить тембр",command=self.reset_tuning);self.tune_reset.pack(side="right")
+        tune_sliders=ttk.Frame(tuning,style="Panel.TFrame");tune_sliders.pack(fill="x")
+        for label,var,lo,hi in (("Высота",self.tune_pitch,-12,12),("Тембр",self.tune_formant,-6,6)):
+            cell=ttk.Frame(tune_sliders,style="Panel.TFrame");cell.pack(side="left",fill="x",expand=True,padx=(0,8))
+            ttk.Label(cell,text=label,style="Muted.TLabel").pack(anchor="w")
+            scale=ttk.Scale(cell,from_=lo,to=hi,variable=var,command=self.apply_tuning)
+            scale.pack(fill="x")
+            if label=="Высота":self.pitch_scale=scale
+            else:self.formant_scale=scale
+        self.sync_tuning(self.selected_index(),force=True)
         self.status=tk.StringVar(value="Выберите вход и выход. Микрофон не открыт.")
         self.status_label=ttk.Label(right,textvariable=self.status,style="Muted.TLabel",wraplength=430);self.status_label.pack(anchor="w",fill="x")
         right.bind("<Configure>",lambda e:self.status_label.configure(wraplength=max(240,e.width-28)))
@@ -283,11 +304,47 @@ class App:
         selection=self.preset.curselection()
         if not selection:raise ValueError("Выберите голос")
         return self.visible_indices[int(selection[0])]
+    def sync_tuning(self,index,force=False):
+        if index is None:return
+        p=self.presets[index]
+        if force or self.tune_index!=index:
+            self.tune_index=index;self.tune_guard=True
+            try:self.tune_pitch.set(p[2]);self.tune_formant.set(p[3])
+            finally:self.tune_guard=False
+        self.tune_label.set(f"Высота {self.tune_pitch.get():+.1f} · Тембр {self.tune_formant.get():+.1f}")
+        if hasattr(self,"pitch_scale"):
+            for widget in (self.pitch_scale,self.formant_scale,self.tune_reset):
+                widget.configure(state="normal" if p[1] not in (0,1) else "disabled")
+    def apply_tuning(self,_=None):
+        if self.tune_guard or self.tune_index is None:return
+        self.tune_label.set(f"Высота {self.tune_pitch.get():+.1f} · Тембр {self.tune_formant.get():+.1f}")
+        if self.live is not None and self.active_voice is not None:
+            self.live.settings=self.voice_settings(self.active_voice)
+    def reset_tuning(self):
+        if self.tune_index is None:return
+        self.sync_tuning(self.tune_index,force=True);self.apply_tuning()
+    def voice_settings(self,index):
+        _,mode,pitch,formant,mix,effect=self.presets[index]
+        if self.tune_index==index and mode not in (0,1):
+            pitch=self.tune_pitch.get();formant=self.tune_formant.get()
+        return pitch,formant,mix,effect,self.gain.get()/100
+    def toggle_favorite(self):
+        index=self.active_voice if self.live is not None else (self.selected_index() if self.preset.curselection() else None)
+        if index is None:return
+        key=self.presets[index][0].casefold();values=self.favorites.copy()
+        if key in values:values.remove(key)
+        else:values.add(key)
+        try:
+            if not self.qa:save_favorites(favorites_path(),values)
+            self.favorites=values;self.update_catalog(index)
+        except Exception as e:self.status.set("Не удалось сохранить избранное: "+str(e))
     def show_voice(self):
         if self.live is not None and self.active_voice is not None:index=self.active_voice
         elif self.preset.curselection():index=self.selected_index()
         else:return
         p=self.presets[index]
+        self.sync_tuning(index)
+        self.favorite_btn.configure(text="★" if p[0].casefold() in self.favorites else "☆")
         self.voice_name.set(("LIVE · " if self.live is not None else "")+p[0]+"\n"+("Собственный DSP-эффект" if index>=len(PRESETS) else "Встроенный голосовой эффект"))
     def change_voice(self):
         if not self.preset.curselection():return
@@ -299,7 +356,8 @@ class App:
                 self.category.set("Все");self.search.set("");self.update_catalog(current)
                 self.status.set("Для этого голоса остановите микрофон: требуется другой DSP-режим.")
                 return
-            self.live.settings=self.settings()
+            self.sync_tuning(index)
+            self.live.settings=self.voice_settings(index)
             self.active_voice=index
         self.show_voice()
     def change_category(self):
@@ -310,18 +368,22 @@ class App:
         category=self.category.get()
         groups={"Кино":range(28,33),"Мультфильмы":range(33,37),"Аниме":range(37,40),"Игры":range(40,45),"Пародии":range(45,47)}
         self.visible_indices=[i for i in range(len(self.presets)) if (category=="Все" or
+            (category=="Избранное" and self.presets[i][0].casefold() in self.favorites) or
             (category=="Classic" and i in basic) or
             (category=="Characters" and i<len(PRESETS) and i not in basic) or
             (category=="Мои" and i>=len(PRESETS)) or i in groups.get(category,())) and voice_matches(self.presets[i][0],self.search.get())]
         self.result_count.set(f"Голоса: {len(self.visible_indices)} / {len(self.presets)}")
         self.preset.delete(0,"end")
         for i in self.visible_indices:
-            self.preset.insert("end",("F"+str(i-1)+"  " if 2<=i<=13 else "  ")+self.presets[i][0])
+            self.preset.insert("end",("★ " if self.presets[i][0].casefold() in self.favorites else "")+("F"+str(i-1)+"  " if 2<=i<=13 else "  ")+self.presets[i][0])
         if self.visible_indices and (index in self.visible_indices or self.live is None):
             pos=self.visible_indices.index(index) if index in self.visible_indices else 0
             self.preset.selection_set(pos);self.preset.see(pos);self.show_voice()
         elif self.live is not None:self.show_voice()
-        else:self.voice_name.set("Нет голосов в разделе")
+        else:
+            self.voice_name.set("Нет голосов в разделе");self.favorite_btn.configure(text="☆");self.tune_index=None
+            if hasattr(self,"pitch_scale"):
+                for widget in (self.pitch_scale,self.formant_scale,self.tune_reset):widget.configure(state="disabled")
     def configure_mix(self):
         if self.live:
             if self.live.second is None or self.blend is None:return
@@ -434,9 +496,9 @@ class App:
         base=self.presets[self.selected_index()] if self.preset.curselection() else PRESETS[2]
         name=simpledialog.askstring("Свой голос","Название",parent=self.root)
         if name is None:return
-        pitch=simpledialog.askfloat("Высота","Полутоны −12…12",initialvalue=base[2],minvalue=-12,maxvalue=12,parent=self.root)
+        pitch=simpledialog.askfloat("Высота","Полутоны −12…12",initialvalue=self.tune_pitch.get() if self.tune_index is not None else base[2],minvalue=-12,maxvalue=12,parent=self.root)
         if pitch is None:return
-        formant=simpledialog.askfloat("Тембр","Полутоны −6…6",initialvalue=base[3],minvalue=-6,maxvalue=6,parent=self.root)
+        formant=simpledialog.askfloat("Тембр","Полутоны −6…6",initialvalue=self.tune_formant.get() if self.tune_index is not None else base[3],minvalue=-6,maxvalue=6,parent=self.root)
         if formant is None:return
         mix=simpledialog.askfloat("Очистка","Шумоподавление RNNoise: 0 = выключено, 100 = максимум",initialvalue=base[4]*100,minvalue=0,maxvalue=100,parent=self.root)
         if mix is None:return
@@ -472,13 +534,11 @@ class App:
     def stop_clip(self):
         if self.live:self.live.board.stop()
     def settings(self):
-        _,_,pitch,formants,mix,effect=self.presets[self.selected_index()]
-        return pitch,formants,mix,effect,self.gain.get()/100
+        return self.voice_settings(self.selected_index())
     def set_gain(self,_=None):
         self.gain_label.set(f"Общая громкость · {self.gain.get():.0f}%")
         if self.live and self.active_voice is not None:
-            _,_,pitch,formants,mix,effect=self.presets[self.active_voice]
-            self.live.settings=(pitch,formants,mix,effect,self.gain.get()/100)
+            self.live.settings=self.voice_settings(self.active_voice)
     def start(self):
         if self.live:return
         try:
@@ -562,7 +622,7 @@ def main():
             root=tk.Tk();app=App(root,args.library,qa=True)
             for size in ("820x610","940x650"):
                 root.geometry(size);root.update()
-                for w in (app.preset,app.input,app.output,app.start_btn,app.stop_btn,app.meter,app.discord_btn,app.monitor_btn,app.search_entry):
+                for w in (app.preset,app.input,app.output,app.start_btn,app.stop_btn,app.meter,app.discord_btn,app.monitor_btn,app.search_entry,app.favorite_btn,app.pitch_scale,app.formant_scale,app.tune_reset):
                     if not w.winfo_ismapped():raise AssertionError("Unmapped main control")
                     x=w.winfo_rootx()-root.winfo_rootx();y=w.winfo_rooty()-root.winfo_rooty()
                     if min(x,y)<0 or x+w.winfo_width()>root.winfo_width() or y+w.winfo_height()>root.winfo_height():
@@ -589,6 +649,17 @@ def main():
             if app.selected_index()!=13:raise AssertionError("Invalid shortcut changed selection")
             app.quick_voice(2)
             from types import SimpleNamespace
+            app.toggle_favorite()
+            if PRESETS[3][0].casefold() not in app.favorites:raise AssertionError("Favorite not saved")
+            app.category.set("Избранное");app.change_category()
+            if app.visible_indices!=[3]:raise AssertionError("Favorite filter")
+            app.toggle_favorite()
+            if app.visible_indices:raise AssertionError("Favorite remove")
+            app.quick_voice(2)
+            app.tune_pitch.set(1.5);app.apply_tuning()
+            if app.settings()[0]!=1.5:raise AssertionError("Manual pitch")
+            app.reset_tuning()
+            if app.settings()[0]!=PRESETS[3][2]:raise AssertionError("Tuning reset")
             app.active_voice=3;app.live=SimpleNamespace(settings=app.settings())
             app.quick_voice(4)
             if app.active_voice!=5 or app.live.settings!=app.settings():raise AssertionError("Live shortcut failed")
@@ -596,6 +667,8 @@ def main():
             if app.active_voice!=3:raise AssertionError("Live shortcut restore failed")
             app.preset.selection_clear(0,"end");app.preset.selection_set(5);app.change_voice()
             if app.active_voice!=5 or app.live.settings!=app.settings():raise AssertionError("Live compatible voice switch failed")
+            app.tune_formant.set(2.5);app.apply_tuning()
+            if app.live.settings[1]!=2.5:raise AssertionError("Live tuning failed")
             before=app.live.settings
             app.search.set("darth vader")
             if app.preset.curselection() or app.active_voice!=5 or app.live.settings!=before or PRESETS[5][0] not in app.voice_name.get():raise AssertionError("Search changed active voice")
