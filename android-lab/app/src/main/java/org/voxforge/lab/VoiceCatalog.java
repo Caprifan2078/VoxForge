@@ -18,7 +18,7 @@ final class VoiceCatalog {
     }
     static Settings settings(Voice v){return new Settings(v.pitch,v.formant,v.mix/100f,v.effect);}
     static boolean canSwitch(int activeMode,int index){
-        return index>=0&&index<ALL.length&&(activeMode<0||ALL[index].mode==activeMode);
+        return index>=0&&index<ALL.length&&(activeMode<0||ALL[index].mode==activeMode||(activeMode==8&&ALL[index].mode==4));
     }
     static final Voice[] ALL={
         new Voice("original","Оригинал","Без изменения",0,0,0,0,0),

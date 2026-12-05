@@ -51,6 +51,15 @@ jobs:
           ffmpeg -hide_banner -loglevel error -y -i /tmp/speech.wav -ar 48000 -ac 1 -c:a pcm_s16le /tmp/voxlab-48.wav
           python3 android-lab/qa/speech_eval.py build-lab/voxlab_render /tmp/voxlab-48.wav speech-eval
           python3 android-lab/qa/automation_eval.py build-lab/voxlab_automation_abrupt build-lab/voxlab_automation_smooth /tmp/voxlab-48.wav speech-eval/automation --ramp20 build-lab/voxlab_automation_ramp2 --ramp100 build-lab/voxlab_automation_ramp10
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Independent speech pitch comparison
+        run: |
+          python -m pip install --disable-pip-version-check numpy==2.2.6 praat-parselmouth==0.4.6
+          espeak-ng -v ru+f3 -s 150 -w /tmp/speech-f.wav 'Проверяем качество изменения голоса. Тихая речь и звонкие согласные должны оставаться разборчивыми. Это синтетический тест, а не живой микрофон.'
+          ffmpeg -hide_banner -loglevel error -y -i /tmp/speech-f.wav -ar 48000 -ac 1 -c:a pcm_s16le /tmp/voxlab-f48.wav
+          python android-lab/qa/speech_pitch_eval.py build-lab/voxlab_render speech-eval/pitch /tmp/voxlab-48.wav /tmp/voxlab-f48.wav
       - name: Actual Silero ONNX inference on JVM
         run: |
           ort=android-lab/vendor/onnxruntime-1.27.0.jar

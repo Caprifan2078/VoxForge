@@ -170,7 +170,7 @@ public final class MainActivity extends Activity {
             if(!VoiceCatalog.canSwitch(liveMode,index))return;
             stopDemo();voiceIndex=index;VoiceCatalog.Voice v=VoiceCatalog.ALL[index];
             settings=VoiceCatalog.settings(v);
-            if(worker==null)mode.setSelection(v.mode);
+            if(worker==null)mode.setSelection(mode.getSelectedItemPosition()==8&&v.mode==4?8:v.mode);
             p.setProgress(v.pitch+12);f.setProgress(v.formant+6);mix.setProgress(v.mix);
             selectedVoice.setText("Выбран: "+v.name);updateFavorite();
             getPreferences(MODE_PRIVATE).edit().putInt("voice",index).apply();
@@ -322,7 +322,7 @@ public final class MainActivity extends Activity {
         if(requested>=0&&d==null){selectedRoute=-2;status.setText("Аудиовыход изменился. Выберите снова.");return;}
         boolean speaker=d!=null&&d.getType()==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
         int selected=mode.getSelectedItemPosition();
-        if(mixIndex>=0&&selected!=4){status.setText("Микшер требует основной голос Classic DSP");return;}
+        if(mixIndex>=0&&selected!=4&&selected!=8){status.setText("Микшер требует быстрый Classic DSP или F0");return;}
         mixButton.setEnabled(mixIndex>=0);
         boolean useOboe=oboeInput.isChecked()&&!speaker;oboeInput.setEnabled(false);
         stopDemo();liveMode=selected;picker.setLiveMode(selected);demo.setEnabled(false);favorite.setEnabled(false);routeGuard.reset();synchronized(outputGate){monitorMute.reset();}muteButton.setText("Без звука");muteButton.setEnabled(d!=null);running=true;studio.setEnabled(false);start.setEnabled(false);stop.setEnabled(true);mode.setEnabled(false);routeButton.setEnabled(false);
@@ -349,7 +349,7 @@ public final class MainActivity extends Activity {
             final int alg=delay(h);
             final VoiceCatalog.Voice extra=mixIndex<0?null:VoiceCatalog.ALL[mixIndex];
             int lastBlend=mixPercent;
-            if(extra!=null){second=create(4);if(second==0||delay(second)!=alg)throw new IllegalStateException("Микшер: несовместимая задержка");}
+            if(extra!=null){second=create(selected);if(second==0||delay(second)!=alg)throw new IllegalStateException("Микшер: несовместимая задержка");}
             int minIn=AudioRecord.getMinBufferSize(RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             int minOut=AudioTrack.getMinBufferSize(RATE,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT);
             if(minIn<=0||(target!=null&&minOut<=0))throw new IllegalStateException("Устройство не поддерживает 48 кГц PCM16");
