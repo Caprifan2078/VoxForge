@@ -47,6 +47,19 @@ def confirm_device(snapshot,current):
         raise RuntimeError("Аудиоустройство изменилось. Выберите его заново.")
     return snapshot.index
 
+def confirm_live_route(source,destination,current,peer=None):
+    """Validate all snapshots and the current cable pairing before opening LIVE."""
+    input_id=confirm_device(source,current)
+    output_id=confirm_device(destination,current)
+    if source.inputs<=0 or destination not in choices(current,"output",source):
+        raise RuntimeError("Аудиомаршрут несовместим. Настройте его заново.")
+    if peer is not None:
+        confirm_device(peer,current)
+        if (destination,peer) not in discord_pairs(current,source):
+            raise RuntimeError("Пара виртуального кабеля изменилась. Настройте Discord заново.")
+    return input_id,output_id
+
+
 def filter_devices(entries,query):
     """Stable snapshot IDs; filtering only changes visibility."""
     terms=query.casefold().split()

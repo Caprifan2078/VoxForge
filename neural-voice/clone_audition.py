@@ -50,6 +50,35 @@ def audition_mix(model,source,reference,directory,strength=.45,cancel=lambda:Fal
                      "compute":stats["inference_seconds"] if not rows else 0.,"wet_mix":wet,"mix_method":mix_method})
     return rows
 
+def audition_conditioning(model,source,reference,directory,strength=.45,cancel=lambda:False,
+                          progress=lambda n:None,trim=False,match_volume=True):
+    """Compare two fully converted WAVs; restore shared model mode on every exit."""
+    strength=validate_wet_mix(strength)
+    if strength<=0:raise ValueError("Для сравнения выберите тембр выше 0%")
+    from pathlib import Path
+    directory=Path(directory)
+    if not directory.is_dir() or any(directory.iterdir()):raise ValueError("Нужна новая пустая папка для сравнения")
+    if cancel():raise InterruptedError("Сравнение отменено")
+    x=read_wav(source);ref=read_wav(reference)
+    if trim:ref,_=trim_reference_edges(ref)
+    rows=[];original_mode=model.speech_mode
+    try:
+        for mode in (False,True):
+            if cancel():raise InterruptedError("Сравнение отменено")
+            progress(len(rows)+1)
+            model.speech_mode=mode
+            z,stats=model.convert(x,ref,seed=0,strength=strength,match_volume=match_volume)
+            if cancel():raise InterruptedError("Сравнение отменено")
+            if z.shape!=x.shape or not np.isfinite(z).all():raise ValueError("Некорректный результат")
+            path=directory/("conditioned.wav" if mode else "classic.wav")
+            write_wav(path,z)
+            rows.append({"strength":round(strength*100),"path":path,"seconds":stats["seconds"],
+                         "compute":stats["inference_seconds"],"wet_mix":1.,"mix_method":"waveform",
+                         "speech_mode":mode,"match_volume":match_volume})
+    finally:
+        model.speech_mode=original_mode
+    return rows
+
 def dispose_audition(temp,stop_audio,destroy):
     """Attempt all cleanup steps even if a playback backend or widget fails."""
     try:
