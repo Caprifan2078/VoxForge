@@ -7,6 +7,8 @@ on:
       - 'neural-voice/meanvc2_human_qa.py'
       - 'neural-voice/meanvc2_batch.py'
       - 'neural-voice/meanvc2_soak.py'
+      - 'neural-voice/meanvc2_gain.py'
+      - 'neural-voice/test_meanvc2_gain.py'
       - '.github/workflows/meanvc2-onnx-lab.yml'
   workflow_dispatch:
 permissions:
@@ -27,6 +29,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install --disable-pip-version-check numpy==2.2.6 onnxruntime==1.27.0
+      - run: python neural-voice/test_meanvc2_gain.py
       - uses: actions/cache@v4
         with:
           path: meanvc2-models
@@ -140,7 +143,7 @@ jobs:
           fi
           test -s vosk-model-small-ru-0.22/am/final.mdl
       - name: Paired actual model inference on human Russian speech
-        run: python neural-voice/meanvc2_human_qa.py --models meanvc2-models --host meanvc2-upstream/tool --openvoice model-cache --asr vosk-model-small-ru-0.22 --references /tmp/ref1-16.wav /tmp/ref2-16.wav --output meanvc2-results/human-qa.json --ablation input-level
+        run: python neural-voice/meanvc2_human_qa.py --models meanvc2-models --host meanvc2-upstream/tool --openvoice model-cache --asr vosk-model-small-ru-0.22 --references /tmp/ref1-16.wav /tmp/ref2-16.wav --output meanvc2-results/human-qa.json --ablation stream-level
       - uses: actions/upload-artifact@v4
         if: always()
         with:

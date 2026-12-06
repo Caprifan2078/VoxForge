@@ -88,7 +88,11 @@ def encode(root,references):
         rows.append((z,time.perf_counter()-started))
     return load,rows
 
-def render(vc,x,embedding=None):
+def render(vc,x,embedding=None,*,causal_gain=False):
+    if type(causal_gain)!=bool:raise ValueError("Invalid causal gain flag")
+    from meanvc2_gain import CausalSpeechGain
+    conditioner=CausalSpeechGain() if causal_gain else None
+    gains=[];gain_times=[]
     if embedding is not None:vc.set_target(embedding)
     else:
         if vc.spk is None:raise ValueError("Prepare a target voice first")
@@ -98,7 +102,13 @@ def render(vc,x,embedding=None):
     n=len(x);padded=np.pad(x,(0,(-n)%CHUNK))
     for k in range(len(padded)//CHUNK+4):
         chunk=padded[k*CHUNK:(k+1)*CHUNK] if k*CHUNK<len(padded) else np.zeros(CHUNK,np.float32)
-        start=time.perf_counter();y=vc.process(chunk);ms=(time.perf_counter()-start)*1000;fed+=CHUNK
+        start=time.perf_counter()
+        if conditioner is not None:
+            chunk,gain=conditioner.process(chunk)
+            if k*CHUNK<len(padded):
+                gains.append(20*math.log10(gain))
+                gain_times.append((time.perf_counter()-start)*1000)
+        y=vc.process(chunk);ms=(time.perf_counter()-start)*1000;fed+=CHUNK
         if not np.isfinite(y).all():raise ValueError("Nonfinite output")
         if k*CHUNK<len(padded):times.append(ms)
         if len(y):
@@ -113,7 +123,9 @@ def render(vc,x,embedding=None):
     return y,{"input_seconds":n/RATE,"raw_output_seconds":len(raw)/RATE,"output_seconds":len(y)/RATE,
         "first_output_buffer_plus_compute_ms":first,"p50_ms":float(np.percentile(times,50)),
         "p95_ms":float(np.percentile(times,95)),"max_ms":max(times),"deadline_misses":sum(v>160 for v in times),
-        "chunks":len(times),"peak":float(np.max(np.abs(y))),"rms":float(np.sqrt(np.mean(y*y)))}
+        "chunks":len(times),"peak":float(np.max(np.abs(y))),"rms":float(np.sqrt(np.mean(y*y))),
+        "causal_gain":causal_gain,"gain_db_range":[min(gains),max(gains)] if gains else None,
+        "gain_p95_ms":float(np.percentile(gain_times,95)) if gain_times else None}
 
 def main():
     p=argparse.ArgumentParser()
