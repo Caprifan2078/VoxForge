@@ -655,7 +655,9 @@ def main(qa=None):
                 devices=current_devices()
                 input_id,output_id=confirm_live_route(input_device,output_device,devices,peer_device)
                 if cancelled.is_set():raise InterruptedError("LIVE cancelled before microphone opened")
-                stats=live_session(model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match,progress=publish_progress,output_level=live_level,strength_control=live_strength,low_latency=low_latency)
+                def recheck_route():
+                    confirm_live_route(input_device,output_device,current_devices(),peer_device)
+                stats=live_session(model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match,progress=publish_progress,output_level=live_level,strength_control=live_strength,low_latency=low_latency,pre_open_check=recheck_route)
                 stats["cpu_threads"]=chosen_threads
                 stats["speech_mode"]=speech_mode
                 results.put((True,("live",stats)))
