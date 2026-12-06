@@ -694,4 +694,78 @@ class StreamingTests(unittest.TestCase):
         for _ in range(150):self.assertTrue(b.exchange(bytes(BLOCK*2),out,BLOCK))
         self.assertFalse(b.exchange(bytes(BLOCK*2),out,BLOCK));self.assertFalse(any(out))
         self.assertIn("backlog",b.error)
+
+class LiveTimingTests(unittest.TestCase):
+    def test_silence_does_not_inherit_model_timings(self):
+        import sys
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import streaming as st
+        c = st.RAPID
+        events = []
+        stopped = False
+        stream = None
+        voiced = np.full(st.BLOCK, 4000, dtype='<i2').tobytes()
+        silent = bytes(st.BLOCK * 2)
+        status = SimpleNamespace(input_overflow=False, output_underflow=False,
+                                 input_underflow=False, output_overflow=False)
+
+        class FakeStream:
+            active = True
+            def __init__(self, callback, **kwargs):
+                nonlocal stream
+                stream = self
+                self.callback = callback
+            def feed(self, blocks):
+                for block in blocks:
+                    self.callback(block, bytearray(st.BLOCK * 2), st.BLOCK, None, status)
+            def __enter__(self):
+                self.feed([voiced] * (c.device_hop // st.BLOCK) +
+                          [silent] * (c.overlap_ms // 20))
+                return self
+            def __exit__(self, *exc):
+                return False
+            def abort(self):
+                self.active = False
+
+        class Model:
+            def reference_embedding(self, reference):
+                return None
+            def convert(self, x, reference, **kwargs):
+                return x.copy(), {'inference_seconds': .1, 'decoder_seconds': .08}
+
+        def progress(event):
+            nonlocal stopped
+            if 'stages_ms' not in event:
+                return
+            events.append(event)
+            if len(events) == 1:
+                stream.feed([silent] * (c.device_hop // st.BLOCK))
+            elif len(events) == 2:
+                stream.feed([voiced] * (c.device_hop // st.BLOCK))
+            else:
+                stopped = True
+
+        sd = SimpleNamespace(query_devices=lambda _: {'hostapi': 0},
+                             check_input_settings=lambda **_: None,
+                             check_output_settings=lambda **_: None,
+                             RawStream=FakeStream, PortAudioError=RuntimeError)
+        deadline = time.monotonic() + 10
+        with patch.dict(sys.modules, {'sounddevice': sd}), patch.object(
+                st, 'preflight_model_profile', return_value={'eligible': True}):
+            result = st.live_session(Model(), np.ones(st.RATE, dtype=np.float32),
+                                     0, 1, lambda: stopped or time.monotonic() > deadline,
+                                     config=c, progress=progress)
+        self.assertEqual(len(events), 3)
+        self.assertEqual(events[0]['stages_ms']['model_ms'], 100.0)
+        self.assertEqual(events[0]['stages_ms']['decoder_ms'], 80.0)
+        self.assertEqual(set(events[1]['stages_ms']), {'transport_ms'})
+        self.assertAlmostEqual(events[1]['stages_ms']['transport_ms'],
+                               events[1]['compute_ms'], delta=.051)
+        self.assertEqual(events[2]['stages_ms']['model_ms'], 100.0)
+        self.assertEqual(result['last_stage_ms']['model_ms'], 100.0)
+        self.assertEqual(result['hops'], 3)
+        self.assertFalse(stream.active)
+
 if __name__=="__main__":unittest.main()

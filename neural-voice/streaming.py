@@ -521,6 +521,8 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
                 begin=time.perf_counter()
                 source=assembler.push(pcm)
                 if source is None:continue
+                # The silence gate may skip convert_live; never reuse the previous hop's timings.
+                stage_latest={}
                 out=stitch.push(source)
                 watchdog.observe(source,out)
                 if cancel():break
