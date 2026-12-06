@@ -469,9 +469,10 @@ def _exchange_live_block(buffers,indata,outdata,frames,status,cancel):
     return True
 
 
-def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None,output_level=None,strength_control=None,*,low_latency=False):
+def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None,output_level=None,strength_control=None,*,low_latency=False,pre_open_check=None):
     """Actual mic -> selected output. Delayed prototype; requires physical testing."""
     if type(low_latency)!=bool:raise ValueError("Invalid startup policy")
+    if pre_open_check is not None and not callable(pre_open_check):raise ValueError("Invalid pre-open route check")
     import sounddevice as sd
     if not 0<strength<=1:raise ValueError("LIVE neural strength must be positive")
     if strength_control is not None and not isinstance(strength_control,LiveStrength):raise ValueError("Invalid live strength control")
@@ -519,6 +520,10 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     # Worker holds at most one window plus a capture block. No unbounded queue.
     assembler=CaptureAssembler(config);max_compute=0.
     if progress:progress({"phase":"buffering","hops":0,"profile_ms":config.hop_ms})
+    if cancel():return {"hops":0,"max_compute_seconds":0.}
+    # Profile preflight can take seconds. Revalidate the selected snapshots
+    # after it, immediately before PortAudio receives device indices.
+    if pre_open_check is not None:pre_open_check()
     if cancel():return {"hops":0,"max_compute_seconds":0.}
     with sd.RawStream(device=(input_id,output_id),channels=(1,channels),
                       dtype="int16",samplerate=DEVICE_RATE,blocksize=BLOCK,

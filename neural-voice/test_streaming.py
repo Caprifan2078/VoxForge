@@ -735,6 +735,52 @@ class StreamingTests(unittest.TestCase):
         self.assertIn("backlog",b.error)
 
 class LiveTimingTests(unittest.TestCase):
+    def test_final_route_check_blocks_stale_or_cancelled_stream(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch, Mock
+        import streaming as st
+        from audio_devices import AudioDevice, confirm_live_route
+        mic=AudioDevice(0,"Mic",0,"WASAPI",1,0)
+        out=AudioDevice(1,"CABLE Input",0,"WASAPI",0,2)
+        peer=AudioDevice(2,"CABLE Output",0,"WASAPI",2,0)
+        for auto in (False,True):
+            for case in ("changed","cancelled","valid"):
+                with self.subTest(auto=auto,case=case):
+                    events=[];current=[mic,out,peer];cancelled=False
+                    def probe(*args,**kwargs):
+                        events.append("probe")
+                        if case=="changed":current.pop()
+                        return {"eligible":True}
+                    def guard():
+                        nonlocal cancelled
+                        events.append("guard")
+                        confirm_live_route(mic,out,current,peer)
+                        if case=="cancelled":cancelled=True
+                    raw=Mock(side_effect=RuntimeError("OPEN_SENTINEL"))
+                    sd=SimpleNamespace(query_devices=lambda _:{"hostapi":0},
+                        check_input_settings=lambda **_:None,
+                        check_output_settings=lambda **_:None,
+                        RawStream=raw,PortAudioError=RuntimeError)
+                    model=SimpleNamespace(reference_embedding=lambda _:None)
+                    with patch.dict(sys.modules,{"sounddevice":sd}), patch.object(
+                            st,"preflight_model_profile",side_effect=probe), patch.object(
+                            st,"auto_profile",side_effect=lambda measure,cancel:(measure(st.RAPID),st.RAPID)[1]):
+                        def run():
+                            return st.live_session(model,np.ones(st.RATE,dtype=np.float32),
+                                0,1,lambda:cancelled,config=None if auto else st.RAPID,
+                                pre_open_check=guard)
+                        if case=="valid":
+                            with self.assertRaisesRegex(RuntimeError,"OPEN_SENTINEL"):run()
+                            raw.assert_called_once()
+                        elif case=="changed":
+                            with self.assertRaisesRegex(RuntimeError,"Аудиоустройство"):run()
+                            raw.assert_not_called()
+                        else:
+                            self.assertEqual(run()["hops"],0)
+                            raw.assert_not_called()
+                    self.assertEqual(events,["probe","guard"])
+
     def test_silence_does_not_inherit_model_timings(self):
         import sys
         import time
