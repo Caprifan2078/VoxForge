@@ -534,7 +534,7 @@ def main(qa=None):
         conditioning_comparison=args.get("comparison")=="conditioning"
         dialog=tk.Toplevel(root)
         try:
-            dialog.title("VoxForge • Сравнение смеси" if mix_comparison else "VoxForge • Сравнение тембра");dialog.transient(root);dialog.grab_set()
+            dialog.title("VoxForge • A/B подготовки речи" if conditioning_comparison else "VoxForge • Сравнение смеси" if mix_comparison else "VoxForge • Сравнение тембра");dialog.transient(root);dialog.grab_set()
             dialog.geometry("520x390");dialog.minsize(420,330)
             panel=ttk.Frame(dialog,padding=16);panel.pack(fill="both",expand=True)
             ttk.Label(panel,text="Выберите голос на слух",font=("Segoe UI",16,"bold")).pack(anchor="w")
@@ -577,6 +577,7 @@ def main(qa=None):
             ttk.Button(bottom,text="Стоп звука",command=stop_audio_action).pack(side="left")
             ttk.Button(bottom,text="Закрыть сравнение",command=dismiss).pack(side="right")
             dialog.protocol("WM_DELETE_WINDOW",dismiss);dialog.bind("<Escape>",lambda _:dismiss())
+            return dialog
         except Exception:
             dialog.destroy()
             raise
@@ -821,6 +822,41 @@ def main(qa=None):
             mixed_preset()
             if wet_mix.get()!=75 or strength.get()!=45 or not clarity_mode.get():raise AssertionError("Legacy mix preset failed")
             set_wet(100);clarity_mode.set(False)
+            # Exercise the actual modal and Apply buttons using fixture paths.
+            # Playback itself is not started; no audio device is required.
+            def descendants(widget):
+                for child in widget.winfo_children():
+                    yield child
+                    yield from descendants(child)
+            for selected in (0,1):
+                with tempfile.TemporaryDirectory(prefix="vox-ab-gui-") as folder:
+                    class Temp:
+                        cleaned=False
+                        def cleanup(self):self.cleaned=True
+                    temp=Temp()
+                    rows=[{"strength":45,"seconds":1.,"wet_mix":1.,
+                           "speech_mode":mode,"match_volume":True,
+                           "path":Path(folder)/f"{mode}.wav"} for mode in (False,True)]
+                    clarity_mode.set(not bool(selected));live_clarity_mode.set(True)
+                    match_volume.set(False);set_wet(75);set_strength(45)
+                    dialog=show_audition(temp,rows,{"comparison":"conditioning",
+                        "source":str(qa.source),"reference":str(qa.reference)})
+                    try:
+                        root.update_idletasks()
+                        apply_buttons=[w for w in descendants(dialog)
+                                       if isinstance(w,ttk.Button) and w.cget("text")=="Применить"]
+                        if len(apply_buttons)!=2 or root.grab_current()!=dialog:
+                            raise AssertionError("A/B comparison modal layout or grab failed")
+                        apply_buttons[selected].invoke()
+                        if dialog.winfo_exists() or not temp.cleaned:
+                            raise AssertionError("A/B apply did not close and clean comparison")
+                        if clarity_mode.get()!=bool(selected) or wet_mix.get()!=100 or not match_volume.get():
+                            raise AssertionError("A/B WAV settings not applied")
+                        if not live_clarity_mode.get() or strength.get()!=45:
+                            raise AssertionError("A/B unexpectedly changed LIVE or strength")
+                    finally:
+                        if dialog.winfo_exists():dialog.destroy()
+            clarity_mode.set(False);live_clarity_mode.set(False);match_volume.set(True);set_wet(100)
             change_live_strength("55")
             if strength.get()!=55:raise AssertionError("Idle LIVE strength not applied")
             # Simulate the active-control callback without opening a microphone.
@@ -948,7 +984,7 @@ def main(qa=None):
                 else:
                     try:
                         show_audition(temp,rows,args)
-                        status.set("Три варианта готовы для прослушивания.")
+                        status.set(f"Готово вариантов для прослушивания: {len(rows)}.")
                     except Exception as e:
                         try:temp.cleanup()
                         except OSError as cleanup:status.set(f"Ошибка сравнения: {e}; очистка: {cleanup}")
