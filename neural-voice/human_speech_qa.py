@@ -185,12 +185,13 @@ def main():
     p.add_argument("--heldout",action="store_true",help="Disjoint Russian clarity validation with baseline-only row selection")
     p.add_argument("--streaming",action="store_true",help="Paired FAST LIVE-window simulation on the heldout corpus")
     p.add_argument("--streaming-profile",choices=("fast","stable"),default="stable",help="Profile for heldout LIVE-window simulation; stable mirrors the automatic safe fallback")
+    p.add_argument("--threads",type=int,choices=range(1,9),default=4,help="Explicit ONNX intra-op threads for reproducible CPU QA")
     p.add_argument("--dry-wet-mix",action="store_true",help="Post-conversion dry/wet WER experiment on the same heldout clips")
     a=p.parse_args()
     if a.streaming and not a.heldout:p.error("--streaming requires --heldout")
     if a.dry_wet_mix and not a.heldout:p.error("--dry-wet-mix requires --heldout")
     if a.streaming:check_streaming_diagnostic()
-    SetLogLevel(-1);asr=Model(a.asr);converter=VoiceConverter(pathlib.Path(a.models))
+    SetLogLevel(-1);asr=Model(a.asr);converter=VoiceConverter(pathlib.Path(a.models),threads=a.threads)
     references={key:read_wav(pathlib.Path(a.gallery)/(key+"-reference.wav")) for key in ("warm","soft_f")}
     rows=[];groups={};screened=[]
     grid=tuple((v,"conditioned") for v in CLARITY_STRENGTHS) if a.heldout else ((.45,"classic"),(.65,"classic"),(.8,"classic"),(1.,"classic"),(.45,"conditioned"),(.65,"conditioned"),(.8,"conditioned"),(1.,"conditioned"))
@@ -365,7 +366,7 @@ def main():
                     "note":"Experimental STFT magnitude blend using dry-source phase; not a waveform mix or human listening."})
     report={"dataset":"google/fleurs","license":"CC BY 4.0","split":"ru_ru/test","source":URL,"revision":REVISION,
             "parquet_sha256":source_hash,"rows":rows,"aggregate":aggregates,"dry_wet_mix_aggregate":mix_aggregates,"spectral_dry_wet_mix_aggregate":spectral_mix_aggregates,
-            "heldout":a.heldout,"dry_wet_mix_experiment":a.dry_wet_mix,"streaming_profile":a.streaming_profile.upper() if a.streaming else None,"row_range":[HELDOUT_START,HELDOUT_END] if a.heldout else None,
+            "heldout":a.heldout,"dry_wet_mix_experiment":a.dry_wet_mix,"streaming_profile":a.streaming_profile.upper() if a.streaming else None,"cpu_threads":a.threads,"row_range":[HELDOUT_START,HELDOUT_END] if a.heldout else None,
             "baseline_screening":screened if a.heldout else None,"accepted_by_gender":groups,
             "reference_pcm_sha256":{k:hashlib.sha256(np.ascontiguousarray(v,dtype="<f4").tobytes()).hexdigest() for k,v in references.items()},
             "note":"Vosk is an ASR proxy, not MOS or human listening; eight heldout clips are exploratory and selected by source-only baseline screening. Optional waveform dry/wet blends are applied after conversion and are not phase-aligned. The experimental spectral blend retains dry-source phase while mixing converted magnitudes; neither blend is a human listening assessment. Same-model cosine is diagnostic only. Streaming uses actual model windows and watchdog, no driver; diagnostic WER includes silence substituted for fatal silent model blocks and audio after a simulated stop; failed_clips must be zero for any LIVE candidate. All other errors remain fatal."}
