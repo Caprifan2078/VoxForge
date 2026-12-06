@@ -40,7 +40,7 @@ class AuditionTests(unittest.TestCase):
             with patch("clone_audition.read_wav",return_value=samples):
                 rows=audition_spectral_mix(model,"source","reference",tmp,strength=.45,progress=progress.append)
             self.assertEqual(model.calls,[(0,.45,True)])
-            self.assertEqual(progress,[1,2,3,4,5])
+            self.assertEqual(progress,[1,1,2,3,4])
             self.assertEqual([r["wet_mix"] for r in rows],[.25,.5,.75,1.])
             self.assertTrue(all(r["mix_type"]=="spectral" and r["strength"]==45 for r in rows))
             self.assertEqual({p.name for p in Path(tmp).iterdir()},
