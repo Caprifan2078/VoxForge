@@ -10,7 +10,7 @@ import os
 import sys
 import subprocess
 import tempfile
-from clone_audition import audition,audition_mix,dispose_audition
+from clone_audition import audition,audition_mix,audition_conditioning,dispose_audition
 from preview_audio import play_preview,stop_preview
 from long_render import run_extended
 from voice_converter import run, VoiceConverter, read_wav
@@ -352,6 +352,7 @@ def main(qa=None):
         set_strength(45);clarity_mode.set(True);set_wet(75)
     for label,action in (("Мягко · без сухой смеси",clarity_preset),("Смесь 75% (тест)",mixed_preset),("Только нейросеть",lambda:set_wet(100))):
         b=ttk.Button(wet_row,text=label,command=action);b.pack(side="left",expand=True,fill="x",padx=2);widgets.append(b)
+    conditioning_audition_btn=ttk.Button(advanced,text="A/B · обычный / подготовленный голос",command=lambda:begin_audition("conditioning"));conditioning_audition_btn.pack(fill="x",pady=3);widgets.append(conditioning_audition_btn)
     mix_audition_btn=ttk.Button(advanced,text="Сравнить смеси · 50 / 75 / 100%",command=lambda:begin_audition("mix"));mix_audition_btn.pack(fill="x",pady=3);widgets.append(mix_audition_btn)
     ttk.Label(advanced,text="Только WAV-обработка. Подмешивание исходника может ослабить сходство или дать фазовые призвуки.",wraplength=480).pack(anchor="w")
     live_clarity_btn=ttk.Checkbutton(advanced,text="LIVE · подготовка уровня речи (эксперимент)",variable=live_clarity_mode)
@@ -391,7 +392,7 @@ def main(qa=None):
         return cached_model
     cancelled=threading.Event()
     live_progress=None
-    comparison_step=0
+    comparison_step=0;comparison_total=3
     def publish_progress(value):
         nonlocal live_progress
         live_progress=value
@@ -497,16 +498,17 @@ def main(qa=None):
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
     def begin_audition(kind="strength"):
-        nonlocal busy,comparison_step
+        nonlocal busy,comparison_step,comparison_total
         if busy:return
         if not consent.get() or not all(vals[k].get() for k in ("models","source","reference")):
             status.set("Для сравнения выберите исходную речь, образец и подтвердите разрешение.");return
-        if kind not in ("strength","mix","clarity"):raise ValueError("Unknown comparison")
+        if kind not in ("strength","mix","clarity","conditioning"):raise ValueError("Unknown comparison")
         args={k:vals[k].get() for k in ("models","source","reference")};args["comparison"]=kind
         threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;amount=round(strength.get())/100;method=selected_mix_method()
         if kind=="clarity":speech_mode=True;wet=1.;level=True
+        if kind=="conditioning" and amount<=0:status.set("Для A/B выберите тембр выше 0%.");return
         if not stop_audio_action():return
-        busy=True;cancelled.clear();comparison_step=1
+        busy=True;cancelled.clear();comparison_step=1;comparison_total=2 if kind=="conditioning" else 3
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled");stop.configure(state="normal")
         status.set("Сравнение: подготовка локальных вариантов…")
@@ -519,6 +521,7 @@ def main(qa=None):
                 temp=tempfile.TemporaryDirectory(prefix="vox-audition-")
                 model=get_model(args["models"],threads,pooled,speech_mode)
                 if kind=="mix":rows=audition_mix(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level,mix_method=method)
+                elif kind=="conditioning":rows=audition_conditioning(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level)
                 else:rows=audition(model,args["source"],args["reference"],temp.name,cancelled.is_set,progress,trim,level,wet_mix=wet,strengths=(.25,.65,1.) if kind=="clarity" else (.45,.65,1.),mix_method=method)
                 if cancelled.is_set():raise InterruptedError("Сравнение отменено")
                 results.put((True,("audition",temp,rows,args)))
@@ -528,6 +531,7 @@ def main(qa=None):
         threading.Thread(target=work,daemon=False).start()
     def show_audition(temp,rows,args):
         mix_comparison=args.get("comparison")=="mix"
+        conditioning_comparison=args.get("comparison")=="conditioning"
         dialog=tk.Toplevel(root)
         try:
             dialog.title("VoxForge • Сравнение смеси" if mix_comparison else "VoxForge • Сравнение тембра");dialog.transient(root);dialog.grab_set()
@@ -536,6 +540,7 @@ def main(qa=None):
             ttk.Label(panel,text="Выберите голос на слух",font=("Segoe UI",16,"bold")).pack(anchor="w")
             method_name="спектральная смесь с фазой исходника" if rows[0].get("mix_method")=="source_phase_spectral" else "обычная смесь формы волны"
             description=(f"Один результат модели, три смеси с исходной речью. Тембр: {rows[0]['strength']}%. Метод: {method_name}. Только для WAV." if mix_comparison else f"Одна фраза, три силы преобразования. Смесь: {rows[0]['wet_mix']*100:.0f}% нейросеть.")
+            if conditioning_comparison:description=f"Одинаковый тембр {rows[0]['strength']}%, одинаковый seed. Два WAV без подмешивания исходника; отличается только подготовка речи."
             if args.get("comparison")=="clarity":description+=" Подготовка речи включена, исходник не подмешивается."
             ttk.Label(panel,text=description+" Сходство не оценивается автоматически.",wraplength=440).pack(anchor="w",pady=6)
             controls=ttk.Frame(panel);controls.pack(fill="x")
@@ -552,6 +557,9 @@ def main(qa=None):
                     mix_method_choice.current(1 if row.get("mix_method")=="source_phase_spectral" else 0)
                     selected_mix_method()
                     message=f"Смесь WAV: {value}% нейросеть. Метод: {'спектральный' if mix_method.get()=='source_phase_spectral' else 'обычный'}. LIVE не изменён."
+                elif conditioning_comparison:
+                    clarity_mode.set(row["speech_mode"]);set_wet(100);match_volume.set(row["match_volume"])
+                    message="Подготовка речи WAV: "+("включена" if row["speech_mode"] else "выключена")+". LIVE не изменён."
                 else:
                     value=row["strength"]
                     if args.get("comparison")=="clarity":conditioned_preset(value)
@@ -561,7 +569,8 @@ def main(qa=None):
             for row in rows:
                 bar=ttk.Frame(panel);bar.pack(fill="x",pady=5)
                 percent=round(row["wet_mix"]*100) if mix_comparison else row["strength"]
-                ttk.Label(bar,text=f"{percent}% · {row['seconds']:.1f} с").pack(side="left")
+                label=("Подготовленный" if row["speech_mode"] else "Обычный") if conditioning_comparison else f"{percent}%"
+                ttk.Label(bar,text=f"{label} · {row['seconds']:.1f} с").pack(side="left")
                 ttk.Button(bar,text="Применить",command=lambda r=row:apply(r)).pack(side="right")
                 ttk.Button(bar,text="▶ Слушать",command=lambda p=row["path"]:play_file(p)).pack(side="right",padx=4)
             bottom=ttk.Frame(panel);bottom.pack(fill="x",pady=6)
@@ -907,7 +916,7 @@ def main(qa=None):
         nonlocal busy,last_output,live_progress,qa_threads,comparison_step
         try:ok,data=results.get_nowait()
         except queue.Empty:
-            if busy and comparison_step and not cancelled.is_set():status.set(f"Сравнение голосов: вариант {comparison_step}/3")
+            if busy and comparison_step and not cancelled.is_set():status.set(f"Сравнение голосов: вариант {comparison_step}/{comparison_total}")
             if busy and live_progress and not cancelled.is_set():
                 p=live_progress
                 if p['phase']=='calibration':status.set(f"Калибровка CPU: {p['threads']} потока, микрофон выключен")

@@ -42,6 +42,41 @@ class AuditionTests(unittest.TestCase):
                     self.assertEqual(blend.call_count,3)
                     self.assertTrue(all(c.args[3]=="source_phase_spectral" for c in blend.call_args_list))
 
+    def test_conditioning_ab_restores_shared_model(self):
+        from clone_audition import audition_conditioning
+        class Model(FakeModel):
+            speech_mode=True
+            def convert(self,x,ref,seed,strength,match_volume):
+                self.calls.append((self.speech_mode,seed,strength,match_volume))
+                return np.full_like(x,.2 if self.speech_mode else .1),{"seconds":1.,"inference_seconds":.01}
+        for initial in (False,True):
+            with tempfile.TemporaryDirectory() as tmp:
+                model=Model();model.speech_mode=initial;progress=[]
+                with patch("clone_audition.read_wav",return_value=np.full(22050,.1,np.float32)):
+                    rows=audition_conditioning(model,"a","b",tmp,.45,progress=progress.append)
+                self.assertEqual(model.calls,[(False,0,.45,True),(True,0,.45,True)])
+                self.assertEqual(progress,[1,2])
+                self.assertEqual(model.speech_mode,initial)
+                self.assertEqual([r["speech_mode"] for r in rows],[False,True])
+                self.assertTrue(all(r["wet_mix"]==1. for r in rows))
+                self.assertEqual({p.name for p in Path(tmp).iterdir()},{"classic.wav","conditioned.wav"})
+                from voice_converter import read_wav
+                self.assertAlmostEqual(float(np.mean(read_wav(rows[0]["path"]))),.1,places=4)
+                self.assertAlmostEqual(float(np.mean(read_wav(rows[1]["path"]))),.2,places=4)
+        with tempfile.TemporaryDirectory() as tmp:
+            model=Model();model.speech_mode=True
+            with patch("clone_audition.read_wav",return_value=np.full(22050,.1,np.float32)), patch.object(model,"convert",side_effect=RuntimeError("decoder")):
+                with self.assertRaises(RuntimeError):audition_conditioning(model,"a","b",tmp)
+            self.assertTrue(model.speech_mode)
+            self.assertEqual(list(Path(tmp).iterdir()),[])
+        with tempfile.TemporaryDirectory() as tmp:
+            model=Model();model.speech_mode=True
+            with patch("clone_audition.read_wav",return_value=np.full(22050,.1,np.float32)):
+                with self.assertRaises(InterruptedError):
+                    audition_conditioning(model,"a","b",tmp,cancel=lambda:bool(model.calls))
+            self.assertTrue(model.speech_mode)
+            self.assertEqual(list(Path(tmp).iterdir()),[])
+
     def test_invalid_grid_rejected_before_io(self):
         for values in ((.25,.25,1.),(.25,.65),(.25,.251,1.),(0,.65,1.),(.25,.65,float("nan")), (True,.65,1.)):
             with self.subTest(values=values), tempfile.TemporaryDirectory() as tmp:
