@@ -19,11 +19,13 @@ FP32_FILES={
     "dit.onnx":(53572968,"6e56208ad1de532ffac9c0fc622049049908096dabb1b9816e9ded45a505dce3"),
     "vocos.onnx":(36489112,"f5f08602215204d1da27df5f74939084f0a9f7709fa1a1c976e330fa0391c95d"),
 }
+SPEAKER_FP32_FILES={"speaker/speaker.onnx":(1296503955,"875256c7738f9d573fa215dc4c327dcf509cfc132918cc39beac5425fecb610b")}
 RATE=16000
 CHUNK=2560
 
-def verify(root,fp32=False):
-    for name,(size,digest) in ({**FILES,**FP32_FILES} if fp32 else FILES).items():
+def verify(root,fp32=False,*,speaker_fp32=False):
+    expected={**FILES,**(FP32_FILES if fp32 else {}),**(SPEAKER_FP32_FILES if speaker_fp32 else {})}
+    for name,(size,digest) in expected.items():
         path=root/name
         if not path.is_file() or path.stat().st_size!=size:raise ValueError("Missing or wrong size: "+name)
         with path.open("rb") as f:actual=hashlib.file_digest(f,"sha256").hexdigest()
@@ -96,10 +98,12 @@ def write_wav(path,x):
         w.setparams((1,2,RATE,0,"NONE","not compressed"))
         w.writeframes(np.rint(x*32767).astype("<i2").tobytes())
 
-def encode(root,references):
+def encode(root,references,*,speaker_fp32=False):
+    if type(speaker_fp32)!=bool:raise ValueError("Invalid speaker precision flag")
     options=ort.SessionOptions();options.intra_op_num_threads=2;options.inter_op_num_threads=1
     started=time.perf_counter()
-    session=ort.InferenceSession(str(root/"speaker/speaker.int8.onnx"),options,providers=["CPUExecutionProvider"])
+    filename="speaker/speaker.onnx" if speaker_fp32 else "speaker/speaker.int8.onnx"
+    session=ort.InferenceSession(str(root/filename),options,providers=["CPUExecutionProvider"])
     load=time.perf_counter()-started;rows=[]
     for x in references:
         started=time.perf_counter();z=session.run(["embedding"],{"wav":x[None,:]})[0]

@@ -77,16 +77,25 @@ def main():
     p=argparse.ArgumentParser()
     for key in ("models","host","openvoice","asr","output"):p.add_argument("--"+key,type=Path,required=True)
     p.add_argument("--references",type=Path,nargs=2,required=True)
-    p.add_argument("--ablation",choices=("avx2","precision","input-level","stream-level"),default="avx2",
+    p.add_argument("--ablation",choices=("avx2","precision","input-level","stream-level","speaker-precision"),default="avx2",
                    help="Compare quantization precision or bounded input-level conditioning")
-    a=p.parse_args();verify(a.models,fp32=True)
+    a=p.parse_args();verify(a.models,fp32=True,speaker_fp32=a.ablation=="speaker-precision")
     sys.path.insert(0,str(a.host.resolve()))
     from onnx_stream import OnnxStreamingVC
     refs=[read_wav(f,20) for f in a.references];openrefs=[open_read(f) for f in a.references]
     _,embeddings=encode(a.models,refs)
-    protected=None
+    protected=None;float_embeddings=None;float_load=None
+    fresh_experiment=a.ablation in ("input-level","stream-level","speaker-precision")
     level_experiment=a.ablation in ("input-level","stream-level")
-    if level_experiment:
+    if a.ablation=="speaker-precision":
+        float_load,float_embeddings=encode(a.models,refs,speaker_fp32=True)
+        baseline=OnnxStreamingVC(a.models,suffix=PRECISION_VARIANTS["meanvc2"],threads=2,steps=3)
+        precise=create_precise_stream(OnnxStreamingVC,a.models)
+        conditions={"meanvc2":(baseline,embeddings),
+                    "meanvc2_speaker_fp32":(baseline,float_embeddings),
+                    "meanvc2_stream_precise":(precise,embeddings),
+                    "meanvc2_speaker_fp32_stream_precise":(precise,float_embeddings)}
+    elif level_experiment:
         baseline=OnnxStreamingVC(a.models,suffix=PRECISION_VARIANTS["meanvc2"],threads=2,steps=3)
         names=("meanvc2","meanvc2_level","meanvc2_causal","meanvc2_slow") if a.ablation=="stream-level" else ("meanvc2","meanvc2_level")
         conditions={name:(baseline,embeddings) for name in names}
@@ -108,12 +117,12 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         tmp=Path(d);source_hash=download(tmp/"test.parquet")
         for idx,row,text,raw in select_rows(tmp/"test.parquet"):
-            if level_experiment:
+            if fresh_experiment:
                 if idx<256:continue
                 if idx>=512:break
             elif idx>256:break
             gender=str(row.get("gender","unknown"))
-            if gender not in ("0","1") or groups.get(gender,0)>=(6 if level_experiment else 4):continue
+            if gender not in ("0","1") or groups.get(gender,0)>=(6 if fresh_experiment else 4):continue
             truth=norm(text)
             if len(truth)<5:continue
             src=tmp/"input.audio";src.write_bytes(raw);wav=tmp/"input.wav"
@@ -121,7 +130,7 @@ def main():
             try:x=read_wav(wav,15)
             except ValueError:continue
             ox=open_read(wav);baseline=recognize(asr,x,RATE);errors=edit(truth,norm(baseline))
-            if level_experiment and errors/len(truth)>.25:continue
+            if fresh_experiment and errors/len(truth)>.25:continue
             rec={"row":idx,"id":row["id"],"gender":gender,"source_sha256":hashlib.sha256(raw).hexdigest(),
                  "words":len(truth),"baseline_errors":errors,"eligible":errors/len(truth)<=.25,"conditions":[],
                  "decoded_pcm_sha256":fingerprint(x)}
@@ -153,7 +162,7 @@ def main():
                         "peak":m["peak"],"output_gain":gain,"timing":timing})
             rows.append(rec);groups[gender]=groups.get(gender,0)+1
             print("MEANVC2 PAIRED ROW "+json.dumps(rec,allow_nan=False),flush=True)
-            if len(rows)==(12 if level_experiment else 8):break
+            if len(rows)==(12 if fresh_experiment else 8):break
     reliable=[r for r in rows if r["eligible"]];total=sum(r["words"] for r in reliable)
     base=sum(r["baseline_errors"] for r in reliable)
     aggregate=[]
@@ -189,11 +198,19 @@ def main():
             "synthetic_reference_pcm_sha256":[fingerprint(r) for r in refs],
             "synthetic_embedding_sha256":[fingerprint(e[0]) for e in embeddings],"environment":environment(),"note":"Public speech clips, two synthetic reference voices, same original utterance and target across engines. Input-level ablation uses 12 baseline-screened rows and changes only bounded input gain; stream-level repeats those same rows and adds causal 160 ms block gain without whole-utterance lookahead. The model and reference remain fixed; timing for causal includes preparation. ASR measures intelligibility only; full and clarity are not matched identity strengths. Depending on ablation, variants isolate one FP32 conversion graph or ORT x64 quantization precision mode in the speaker encoder and/or streaming graphs. All share seed, steps and input PCM; FP32 control uses baseline INT8 speaker encoder. A VNNI runner may show no effect. Rotated run order reduces timing order bias. Not a held-out test or device latency measurement. No personal audio, embeddings or model weights exported."}
     report["host_quality"]=host_quality(report["environment"])
+    if float_embeddings is not None:
+        report["speaker_precision"]={"fp32_load_seconds":float_load,
+            "row_range":[256,512],"per_gender":6,"stream_precision_key":PRECISION_KEY,
+            "fp32_reference_seconds":[e[1] for e in float_embeddings],
+            "fp32_embedding_sha256":[fingerprint(e[0]) for e in float_embeddings],
+            "int8_embedding_sha256":[fingerprint(e[0]) for e in embeddings],
+            "embedding_max_abs_delta":[float(np.max(np.abs(a[0]-b[0]))) for a,b in zip(embeddings,float_embeddings)],
+            "note":"One-time FP32 speaker encoding; streaming remains INT8. Factorial ORT streaming precision flag. No embedding payloads exported."}
     a.output.parent.mkdir(parents=True,exist_ok=True)
     a.output.write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     print("MEANVC2 HUMAN AGGREGATE "+json.dumps(aggregate,allow_nan=False),flush=True)
     print("MEANVC2 PRECISION ABLATION "+json.dumps(precision,allow_nan=False),flush=True)
-    if level_experiment:
+    if fresh_experiment:
         if len(reliable)!=12 or any(groups.get(g,0)!=6 for g in ("0","1")):raise SystemExit("Insufficient balanced fresh rows")
     elif len(rows)!=8 or len(reliable)<4:raise SystemExit("Insufficient eligible clips")
 if __name__=="__main__":main()

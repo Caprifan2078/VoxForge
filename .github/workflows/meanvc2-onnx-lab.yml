@@ -17,7 +17,7 @@ permissions:
 jobs:
   synthetic-inference:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v6
       - uses: actions/checkout@v6
@@ -146,8 +146,38 @@ jobs:
           PY
           fi
           test -s vosk-model-small-ru-0.22/am/final.mdl
+      - uses: actions/cache@v4
+        with:
+          path: meanvc2-models/speaker/speaker.onnx
+          key: vox-meanvc2-speaker-fp32-875256c7-v1
+      - name: Fetch and verify optional FP32 speaker graph
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import sys,hashlib,subprocess,json
+          from pathlib import Path
+          sys.path.insert(0,"neural-voice")
+          from meanvc2_onnx_smoke import SPEAKER_FP32_FILES,REVISION,verify
+          root=Path("meanvc2-models")
+          manifest=json.loads(Path("meanvc2-upstream/huggingface/manifest.json").read_text())["files"]
+          name,(size,digest)=next(iter(SPEAKER_FP32_FILES.items()))
+          entry=manifest[name]
+          if (entry["bytes"],entry["sha256"])!=(size,digest):raise ValueError("Pinned speaker manifest mismatch")
+          path=root/name
+          def valid(p):
+              if not p.is_file() or p.stat().st_size!=size:return False
+              with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()==digest
+          if not valid(path):
+              part=path.with_name(path.name+".part")
+              try:
+                  subprocess.run(["curl","--fail","--location","--retry","2","--max-time","600","--max-filesize",str(size),"-o",str(part),"https://huggingface.co/kiarina/MeanVC2-ONNX/resolve/"+REVISION+"/"+name],check=True)
+                  if not valid(part):raise ValueError("FP32 speaker checksum mismatch")
+                  part.replace(path)
+              finally:part.unlink(missing_ok=True)
+          verify(root,fp32=True,speaker_fp32=True)
+          PY
       - name: Paired actual model inference on human Russian speech
-        run: python neural-voice/meanvc2_human_qa.py --models meanvc2-models --host meanvc2-upstream/tool --openvoice model-cache --asr vosk-model-small-ru-0.22 --references /tmp/ref1-16.wav /tmp/ref2-16.wav --output meanvc2-results/human-qa.json --ablation stream-level
+        run: python neural-voice/meanvc2_human_qa.py --models meanvc2-models --host meanvc2-upstream/tool --openvoice model-cache --asr vosk-model-small-ru-0.22 --references /tmp/ref1-16.wav /tmp/ref2-16.wav --output meanvc2-results/human-qa.json --ablation speaker-precision
       - uses: actions/upload-artifact@v4
         if: always()
         with:
