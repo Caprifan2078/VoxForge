@@ -9,6 +9,7 @@ on:
       - 'neural-voice/meanvc2_soak.py'
       - 'neural-voice/meanvc2_gain.py'
       - 'neural-voice/test_meanvc2_gain.py'
+      - 'neural-voice/test_meanvc2_host_quality.py'
       - '.github/workflows/meanvc2-onnx-lab.yml'
   workflow_dispatch:
 permissions:
@@ -30,6 +31,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install --disable-pip-version-check numpy==2.2.6 onnxruntime==1.27.0
       - run: python neural-voice/test_meanvc2_gain.py
+      - run: python neural-voice/test_meanvc2_host_quality.py
       - uses: actions/cache@v4
         with:
           path: meanvc2-models
@@ -101,6 +103,8 @@ jobs:
           classic=json.loads((root/"batch-report.json").read_text())
           level=json.loads((root/"batch-level-report.json").read_text())
           assert classic["prepare_speech"] is False and level["prepare_speech"] is True
+          assert classic["host_quality"]==level["host_quality"]
+          assert classic["host_quality"]["quality_approved"] is False
           assert level["reference_encodes"]==level["target_preparations"]==1 and len(level["files"])==2
           for a,b in zip(classic["files"],level["files"]):
               assert a["input"]==b["input"] and a["input_gain_db"]==0

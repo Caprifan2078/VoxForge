@@ -10,7 +10,7 @@ from human_speech_qa import download,select_rows,REVISION,URL
 from quality_eval import norm,edit,recognize,acoustic
 from voice_converter import VoiceConverter,RATE as OPEN_RATE,read_wav as open_read
 from speech_conditioning import condition_speech
-from meanvc2_onnx_smoke import verify,encode,render,read_wav,peak_safe,RATE,fingerprint,environment
+from meanvc2_onnx_smoke import verify,encode,render,read_wav,peak_safe,RATE,fingerprint,environment,host_quality
 
 GRAPHS=("asr","dit","vocos")
 # Single-factor ablation: hold the remaining conversion graphs at INT8.
@@ -186,7 +186,9 @@ def main():
             "synthetic_embedding_delta":[{"target":i+1,"max_abs":float(np.max(np.abs(base[0]-alt[0]))),
                 "default_sha256":fingerprint(base[0]),"precise_sha256":fingerprint(alt[0])}
                 for i,(base,alt) in enumerate(zip(embeddings,protected))] if protected is not None else None,
-            "synthetic_reference_pcm_sha256":[fingerprint(r) for r in refs],"environment":environment(),"note":"Public speech clips, two synthetic reference voices, same original utterance and target across engines. Input-level ablation uses 12 baseline-screened rows and changes only bounded input gain; stream-level repeats those same rows and adds causal 160 ms block gain without whole-utterance lookahead. The model and reference remain fixed; timing for causal includes preparation. ASR measures intelligibility only; full and clarity are not matched identity strengths. Depending on ablation, variants isolate one FP32 conversion graph or ORT x64 quantization precision mode in the speaker encoder and/or streaming graphs. All share seed, steps and input PCM; FP32 control uses baseline INT8 speaker encoder. A VNNI runner may show no effect. Rotated run order reduces timing order bias. Not a held-out test or device latency measurement. No personal audio, embeddings or model weights exported."}
+            "synthetic_reference_pcm_sha256":[fingerprint(r) for r in refs],
+            "synthetic_embedding_sha256":[fingerprint(e[0]) for e in embeddings],"environment":environment(),"note":"Public speech clips, two synthetic reference voices, same original utterance and target across engines. Input-level ablation uses 12 baseline-screened rows and changes only bounded input gain; stream-level repeats those same rows and adds causal 160 ms block gain without whole-utterance lookahead. The model and reference remain fixed; timing for causal includes preparation. ASR measures intelligibility only; full and clarity are not matched identity strengths. Depending on ablation, variants isolate one FP32 conversion graph or ORT x64 quantization precision mode in the speaker encoder and/or streaming graphs. All share seed, steps and input PCM; FP32 control uses baseline INT8 speaker encoder. A VNNI runner may show no effect. Rotated run order reduces timing order bias. Not a held-out test or device latency measurement. No personal audio, embeddings or model weights exported."}
+    report["host_quality"]=host_quality(report["environment"])
     a.output.parent.mkdir(parents=True,exist_ok=True)
     a.output.write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     print("MEANVC2 HUMAN AGGREGATE "+json.dumps(aggregate,allow_nan=False),flush=True)

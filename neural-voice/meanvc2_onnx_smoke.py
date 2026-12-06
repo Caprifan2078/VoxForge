@@ -54,6 +54,25 @@ def environment():
             "cpu_flags":cpu_flags,"logical_cpus":os.cpu_count(),"ort":ort.__version__,
             "numpy":np.__version__,"providers":ort.get_available_providers()}
 
+def host_quality(environment_info):
+    """Classify observed feature evidence, not compatibility or quality approval."""
+    machine=str(environment_info.get("machine","")).lower()
+    flags=set(environment_info.get("cpu_flags") or ())
+    if machine not in ("x86_64","amd64","x64") or not flags:
+        category="unknown"
+        warning="CPU feature evidence unavailable; MeanVC2 quality is unverified on this host."
+    elif flags.intersection(("avx512_vnni","avx_vnni","avxvnni")):
+        category="vnni_reported"
+        warning="VNNI reported; this is not a quality guarantee. Listen to the result."
+    elif "avx2" in flags:
+        category="avx2_without_reported_vnni"
+        warning="MeanVC2 INT8 quality differed on a tested AVX2-only host. Compare with OpenVoice before use."
+    else:
+        category="other_x86"
+        warning="Unverified x86 feature set; MeanVC2 quality requires listening."
+    return {"category":category,"warning":warning,"quality_approved":False}
+
+
 def read_wav(path,maximum):
     with wave.open(str(path),"rb") as w:
         n=w.getnframes()

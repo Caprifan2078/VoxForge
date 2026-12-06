@@ -5,7 +5,7 @@ import argparse,json,os,sys,tempfile,time
 from pathlib import Path
 import math
 from speech_conditioning import condition_speech
-from meanvc2_onnx_smoke import verify,encode,render,read_wav,write_wav,peak_safe,RATE
+from meanvc2_onnx_smoke import verify,encode,render,read_wav,write_wav,peak_safe,RATE,environment,host_quality
 
 def batch(models,host,reference,sources,output,consent=False,threads=2,steps=3,*,prepare_speech=False):
     if type(prepare_speech)!=bool:raise ValueError("Invalid speech preparation flag")
@@ -31,6 +31,8 @@ def batch(models,host,reference,sources,output,consent=False,threads=2,steps=3,*
         from onnx_stream import OnnxStreamingVC
     finally:
         sys.path.remove(str(host))
+    host_environment=environment();quality=host_quality(host_environment)
+    print(quality["warning"],file=sys.stderr)
     start=time.perf_counter();speaker_load,embeddings=encode(models,[ref])
     vc=OnnxStreamingVC(models,suffix={g:".int8" for g in ("asr","dit","vocos")},threads=threads,steps=steps)
     vc.set_target(embeddings[0][0]);prepared=time.perf_counter()-start
@@ -57,7 +59,8 @@ def batch(models,host,reference,sources,output,consent=False,threads=2,steps=3,*
         raise RuntimeError(f"Batch failed; {len(published)} valid outputs published") from sys.exc_info()[1]
     return {"engine":"MeanVC2 INT8","reference_encodes":1,"target_preparations":1,
             "preparation_seconds":prepared,"speaker_load_seconds":speaker_load,
-            "steps":steps,"threads":threads,"prepare_speech":prepare_speech,"files":rows,"note":"Offline experimental conversion. No LIVE or identity-quality claim."}
+            "steps":steps,"threads":threads,"prepare_speech":prepare_speech,"host_quality":quality,
+            "environment":host_environment,"files":rows,"note":"Offline experimental conversion. No LIVE or identity-quality claim."}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
