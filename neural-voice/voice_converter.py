@@ -115,7 +115,10 @@ class VoiceConverter:
         else:tgt=self.embed(spectrogram(ref))
         self._reference_key=key;self._reference_embedding=tgt
         return tgt,False
-    def convert(self,source,reference,seed=0,strength=1.0,match_volume=False):
+    def convert(self,source,reference,seed=0,strength=1.0,match_volume=False,*,noise_scale=1.0):
+        # Diagnostic control only. Normal conversion retains exactly the old noise.
+        if type(noise_scale) not in (int,float) or not np.isfinite(noise_scale) or not 0<=noise_scale<=1:
+            raise ValueError("Decoder noise scale must be 0..1")
         if not isinstance(strength,(int,float)) or not np.isfinite(strength) or not 0<=strength<=1:
             raise ValueError("Strength must be 0..1")
         start=time.perf_counter()
@@ -136,6 +139,8 @@ class VoiceConverter:
         conditioned=np.asarray(src+(tgt-src)*strength,dtype=np.float32) if strength!=1 else tgt
         # Standard normal sampling input; the exported converter applies tau internally.
         noise=np.random.default_rng(seed).standard_normal((1,192,len(s)),dtype=np.float32)
+        if noise_scale!=1.:noise*=np.float32(noise_scale)
+        stats["noise_scale"]=float(noise_scale)
         before_decoder=time.perf_counter()
         wav=self.vc.run(None,{"spec":np.ascontiguousarray(s.T[None,:,:]),"noise":noise,"src_se":src,"tgt_se":conditioned})[0]
         stats["decoder_seconds"]=time.perf_counter()-before_decoder

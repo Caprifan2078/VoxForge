@@ -233,7 +233,9 @@ def main():
     p.add_argument("--dry-wet-mix",action="store_true",help="Post-conversion dry/wet WER experiment on the same heldout clips")
     p.add_argument("--low-strength-sweep",action="store_true",help="Test 5–20% conditioned conversion on heldout Russian speech")
     p.add_argument("--candidate-reference-sweep",action="store_true",help="Test low_f and mage references on heldout Russian speech at 25% strength")
+    p.add_argument("--decoder-noise-sweep",action="store_true",help="Paired offline half-noise experiment; requires heldout dry/wet baseline")
     a=p.parse_args()
+    if a.decoder_noise_sweep and not (a.heldout and a.dry_wet_mix):p.error("--decoder-noise-sweep requires --heldout --dry-wet-mix")
     if a.streaming and not a.heldout:p.error("--streaming requires --heldout")
     if a.dry_wet_mix and not a.heldout:p.error("--dry-wet-mix requires --heldout")
     if a.low_strength_sweep and not a.heldout:p.error("--low-strength-sweep requires --heldout")
@@ -348,6 +350,34 @@ def main():
                         "delta_wer":(errors-baseline_errors)/len(truth),
                         "same_model_target_cosine":cosine(embedding,target_embedding),
                         "rms_dbfs":audio["rms_dbfs"],"peak":audio["peak"]})
+            record["decoder_noise_conditions"]=[]
+            if a.decoder_noise_sweep:
+                for key,ref in references.items():
+                    converter.speech_mode=True
+                    target_embedding,_=converter.reference_embedding(ref)
+                    for strength in (.25,.45):
+                        baseline=conditioned_wet[(key,strength)]
+                        for noise_scale in (1.,.5):
+                            failed=False
+                            if noise_scale==1.:
+                                wet=baseline
+                            else:
+                                try:
+                                    wet,_=converter.convert(x,ref,seed=0,strength=strength,
+                                                            match_volume=True,noise_scale=noise_scale)
+                                except SilentConvertedVoice:
+                                    wet=np.zeros_like(x);failed=True
+                            if wet.shape!=x.shape or not np.isfinite(wet).all():
+                                raise ValueError("Invalid decoder noise experiment output")
+                            audio=acoustic(wet,RATE) if not failed else None
+                            failed=failed or audio["voiced_fraction"]<=.05 or audio["clipped_samples"]>0
+                            transcript=recognize(asr,wet,RATE) if not failed else ""
+                            errors=edit(truth,norm(transcript))
+                            record["decoder_noise_conditions"].append({
+                                "target":key,"strength":strength,"noise_scale":noise_scale,
+                                "failed":bool(failed),"transcript":transcript,"word_errors":errors,
+                                "wer":errors/len(truth),
+                                "same_model_target_cosine":cosine(converter.embed(spectrogram(wet)),target_embedding) if not failed else None})
             record["low_strength_conditions"]=[]
             if a.low_strength_sweep:
                 for key,ref in references.items():
@@ -471,9 +501,25 @@ def main():
             "baseline_wer":before/n if n else None,"converted_wer":after/n if n else None,
             "delta_wer":(after-before)/n if n else None,
             "mean_same_model_target_cosine":sum(cosines)/len(cosines) if cosines else None})
+    decoder_noise_aggregates=[]
+    if a.decoder_noise_sweep:
+        for target in references:
+            for strength in (.25,.45):
+                n=sum(r["reference_words"] for r in reliable)
+                baseline=paired_conditions(reliable,"decoder_noise_conditions",target=target,strength=strength,noise_scale=1.)
+                candidate=paired_conditions(reliable,"decoder_noise_conditions",target=target,strength=strength,noise_scale=.5)
+                for scale,selected in ((1.,baseline),(.5,candidate)):
+                    errors=sum(c["word_errors"] for c in selected)
+                    cosines=[c["same_model_target_cosine"] for c in selected if c["same_model_target_cosine"] is not None]
+                    decoder_noise_aggregates.append({"target":target,"strength":strength,"noise_scale":scale,
+                        "eligible_clips":len(selected),"reference_words":n,"word_errors":errors,
+                        "wer":errors/n if n else None,"failed_clips":sum(c["failed"] for c in selected),
+                        "paired_delta_errors":errors-sum(c["word_errors"] for c in baseline),
+                        "mean_same_model_target_cosine":sum(cosines)/len(cosines) if cosines else None})
     report={"dataset":"google/fleurs","license":"CC BY 4.0","split":"ru_ru/test","source":URL,"revision":REVISION,
             "parquet_sha256":source_hash,"rows":rows,"aggregate":aggregates,"dry_wet_mix_aggregate":mix_aggregates,"spectral_dry_wet_mix_aggregate":spectral_mix_aggregates,
             "heldout":a.heldout,"dry_wet_mix_experiment":a.dry_wet_mix,"low_strength_sweep":a.low_strength_sweep,"candidate_reference_sweep":a.candidate_reference_sweep,"low_strength_aggregate":low_strength_aggregates,"candidate_reference_aggregate":candidate_reference_aggregates,"streaming_profile":a.streaming_profile.upper() if a.streaming else None,"row_range":[HELDOUT_START,HELDOUT_END] if a.heldout else None,
+            "decoder_noise_aggregate":decoder_noise_aggregates,
             "baseline_screening":screened if a.heldout else None,"accepted_by_gender":groups,
             "reference_pcm_sha256":{k:hashlib.sha256(np.ascontiguousarray(v,dtype="<f4").tobytes()).hexdigest() for k,v in {**references,**candidate_references}.items()},
             "note":"Vosk is an ASR proxy, not MOS or human listening; eight heldout clips are exploratory and selected by source-only baseline screening. Optional waveform dry/wet blends are applied after conversion and are not phase-aligned. The experimental spectral blend retains dry-source phase while mixing converted magnitudes; low-strength and candidate-reference sweeps are heldout diagnostic experiments only. None of these ASR metrics is a human listening assessment. Same-model cosine is diagnostic only. Streaming uses actual model windows and watchdog, no driver; diagnostic WER includes silence substituted for fatal silent model blocks and audio after a simulated stop; failed_clips must be zero for any LIVE candidate. All other errors remain fatal."}
@@ -484,6 +530,7 @@ def main():
     print("HUMAN SPECTRAL MIX AGGREGATE",json.dumps(spectral_mix_aggregates,ensure_ascii=False))
     print("HUMAN LOW STRENGTH AGGREGATE",json.dumps(low_strength_aggregates,ensure_ascii=False))
     print("HUMAN CANDIDATE REFERENCE AGGREGATE",json.dumps(candidate_reference_aggregates,ensure_ascii=False))
+    print("HUMAN DECODER NOISE AGGREGATE",json.dumps(decoder_noise_aggregates,ensure_ascii=False))
     if a.heldout:
         if len(reliable)!=8 or any(groups.get(g,0)!=HELDOUT_PER_GENDER for g in HELDOUT_GENDERS):
             raise SystemExit("Insufficient balanced eligible heldout speech; no quality conclusion")

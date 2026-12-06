@@ -53,6 +53,35 @@ class AudioTests(unittest.TestCase):
                 self.assertEqual(result.dtype,np.float32)
                 self.assertEqual(result.shape,expected.shape)
                 np.testing.assert_allclose(result,expected,rtol=3e-4,atol=5e-5)
+    def test_decoder_noise_scale_preserves_default_and_only_changes_noise(self):
+        class Decoder:
+            def __init__(self):self.inputs=[]
+            def run(self,unused,inputs):
+                self.inputs.append({k:v.copy() for k,v in inputs.items()})
+                return [np.full((1,1,inputs["spec"].shape[-1]*256),.1,np.float32)]
+        model=VoiceConverter.__new__(VoiceConverter)
+        model.threads=1;model.hashes={};model.reference_mode="whole";model.speech_mode=False
+        model.embed=lambda spec:np.ones((1,256,1),np.float32)
+        model.reference_embedding=lambda ref:(np.full((1,256,1),.5,np.float32),True)
+        model.vc=Decoder()
+        x=np.full(RATE,.1,np.float32)
+        for kwargs in ({},{"noise_scale":1.},{"noise_scale":.5},{"noise_scale":0.}):
+            y,stats=model.convert(x,x,seed=42,strength=.45,**kwargs)
+            self.assertEqual(y.shape,x.shape)
+            self.assertEqual(stats["noise_scale"],kwargs.get("noise_scale",1.))
+        original,explicit,half,zero=model.vc.inputs
+        expected=np.random.default_rng(42).standard_normal(original["noise"].shape,dtype=np.float32)
+        np.testing.assert_array_equal(original["noise"],expected)
+        np.testing.assert_array_equal(explicit["noise"],expected)
+        np.testing.assert_array_equal(half["noise"],expected*.5)
+        self.assertFalse(np.any(zero["noise"]))
+        for inputs in (explicit,half,zero):
+            for k in ("spec","src_se","tgt_se"):
+                np.testing.assert_array_equal(inputs[k],original[k])
+        for bad in (True,None,".5",-.1,1.1,float("nan"),float("inf")):
+            with self.assertRaises(ValueError):model.convert(x,x,noise_scale=bad)
+        self.assertEqual(len(model.vc.inputs),4)
+
     def test_invalid_thread_count(self):
         for threads in (0,-1,9,1.5,True):
             with self.assertRaisesRegex(ValueError,"CPU threads"):VoiceConverter("unused",threads=threads)

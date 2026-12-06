@@ -283,7 +283,7 @@ jobs:
           fi
           test -s vosk-model-small-ru-0.22/am/final.mdl
       - run: sudo apt-get update -q && sudo apt-get install -y ffmpeg
-      - run: python neural-voice/human_speech_qa.py --models model-cache --gallery voice-gallery --asr vosk-model-small-ru-0.22 --report neural-results/human-quality.json --heldout --streaming --dry-wet-mix --low-strength-sweep --candidate-reference-sweep
+      - run: python neural-voice/human_speech_qa.py --models model-cache --gallery voice-gallery --asr vosk-model-small-ru-0.22 --report neural-results/human-quality.json --heldout --streaming --dry-wet-mix --low-strength-sweep --candidate-reference-sweep --decoder-noise-sweep
       - uses: actions/upload-artifact@v4
         if: always()
         with:
