@@ -74,7 +74,7 @@ def audition_spectral_mix(model,source,reference,directory,strength=.45,cancel=l
         rows.append({"strength":round(strength*100),"path":path,"seconds":stats["seconds"],
                      "compute":stats["inference_seconds"] if len(rows)==0 else 0.,
                      "wet_mix":wet,"mix_type":"spectral"})
-        progress(len(rows)+1)
+        progress(len(rows))
     return rows
 
 def dispose_audition(temp,stop_audio,destroy):
