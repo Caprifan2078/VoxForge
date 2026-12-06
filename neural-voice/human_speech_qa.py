@@ -180,7 +180,50 @@ def check_streaming_diagnostic():
     else:raise AssertionError("Unexpected model failure was swallowed")
     print("STREAMING DIAGNOSTIC SELFTEST PASS",flush=True)
 
+def paired_conditions(rows, field, **criteria):
+    """Require exactly one matching condition per eligible utterance."""
+    selected = []
+    seen = set()
+    for row in rows:
+        row_id = row["row"]
+        if row_id in seen:
+            raise ValueError(f"Duplicate eligible utterance: {row_id}")
+        seen.add(row_id)
+        matches = [c for c in row.get(field, ())
+                   if all(c.get(key) == value for key, value in criteria.items())]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one {field} match for row {row_id}, "
+                             f"got {len(matches)}: {criteria}")
+        selected.append(matches[0])
+    return selected
+
+
+def check_paired_conditions():
+    """Reject missing/duplicate conditions even when their counts cancel."""
+    a = {"target": "warm", "word_errors": 2}
+    b = {"target": "warm", "word_errors": 3}
+    def select(rows):
+        return paired_conditions(rows, "conditions", target="warm")
+    assert select([{"row": 1, "conditions": [a]}, {"row": 2, "conditions": [b]}]) == [a, b]
+    assert select([]) == []
+    for invalid in (
+        [{"row": 1, "conditions": []}],
+        [{"row": 1, "conditions": [a, a]}],
+        [{"row": 1, "conditions": [a, b]}, {"row": 2, "conditions": []}],
+        [{"row": 1, "conditions": [a]}, {"row": 1, "conditions": [b]}],
+        [{"row": 1}],
+    ):
+        try:
+            select(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Invalid pairing accepted")
+    print("PAIRED CONDITIONS SELFTEST PASS", flush=True)
+
+
 def main():
+    check_paired_conditions()
     p=argparse.ArgumentParser()
     p.add_argument("--models",required=True);p.add_argument("--gallery",required=True)
     p.add_argument("--asr",required=True);p.add_argument("--report",required=True)
@@ -350,8 +393,7 @@ def main():
         for strength,mode in grid:
             n=sum(r["reference_words"] for r in reliable)
             before=sum(r["baseline_word_errors"] for r in reliable)
-            selected=[c for r in reliable for c in r["conditions"] if c["target"]==target and c["strength"]==strength and c["mode"]==mode]
-            if len(selected)!=len(reliable):raise ValueError("Unpaired conversion evaluation")
+            selected=paired_conditions(reliable,"conditions",target=target,strength=strength,mode=mode)
             after=sum(c["word_errors"] for c in selected)
             cosines=[c["same_model_target_cosine"] for c in selected if c["same_model_target_cosine"] is not None]
             aggregates.append({"target":target,"strength":strength,"mode":mode,"eligible_clips":len(reliable),"reference_words":n,
@@ -380,8 +422,7 @@ def main():
             for wet_mix in (.25,.5,.75,1.):
                 n=sum(r["reference_words"] for r in reliable)
                 before=sum(r["baseline_word_errors"] for r in reliable)
-                selected=[c for r in reliable for c in r.get("mix_conditions",[]) if c["target"]==target and c["strength"]==strength and c["wet_mix"]==wet_mix]
-                if len(selected)!=len(reliable):raise ValueError("Unpaired blend evaluation")
+                selected=paired_conditions(reliable,"mix_conditions",target=target,strength=strength,wet_mix=wet_mix)
                 after=sum(c["word_errors"] for c in selected)
                 cosines=[c["same_model_target_cosine"] for c in selected if c["same_model_target_cosine"] is not None]
                 mix_aggregates.append({"target":target,"strength":strength,"mode":"conditioned","wet_mix":wet_mix,
@@ -395,9 +436,7 @@ def main():
             for wet_mix in (.25,.5,.75):
                 n=sum(r["reference_words"] for r in reliable)
                 before=sum(r["baseline_word_errors"] for r in reliable)
-                selected=[c for r in reliable for c in r.get("spectral_mix_conditions",[])
-                          if c["target"]==target and c["strength"]==strength and c["wet_mix"]==wet_mix]
-                if len(selected)!=len(reliable):raise ValueError("Unpaired spectral blend evaluation")
+                selected=paired_conditions(reliable,"spectral_mix_conditions",target=target,strength=strength,wet_mix=wet_mix)
                 after=sum(c["word_errors"] for c in selected)
                 cosines=[c["same_model_target_cosine"] for c in selected if c["same_model_target_cosine"] is not None]
                 spectral_mix_aggregates.append({"target":target,"strength":strength,"mode":"conditioned",
@@ -412,9 +451,7 @@ def main():
             for strength in LOW_STRENGTHS:
                 n=sum(r["reference_words"] for r in reliable)
                 before=sum(r["baseline_word_errors"] for r in reliable)
-                selected=[c for r in reliable for c in r["low_strength_conditions"]
-                          if c["target"]==target and c["strength"]==strength]
-                if len(selected)!=len(reliable):raise ValueError("Unpaired low-strength evaluation")
+                selected=paired_conditions(reliable,"low_strength_conditions",target=target,strength=strength)
                 after=sum(c["word_errors"] for c in selected)
                 cosines=[c["same_model_target_cosine"] for c in selected if c["same_model_target_cosine"] is not None]
                 low_strength_aggregates.append({"target":target,"strength":strength,"mode":"conditioned",
@@ -426,8 +463,7 @@ def main():
     for target in candidate_references:
         n=sum(r["reference_words"] for r in reliable)
         before=sum(r["baseline_word_errors"] for r in reliable)
-        selected=[c for r in reliable for c in r["candidate_reference_conditions"] if c["target"]==target]
-        if len(selected)!=len(reliable):raise ValueError("Unpaired candidate-reference evaluation")
+        selected=paired_conditions(reliable,"candidate_reference_conditions",target=target)
         after=sum(c["word_errors"] for c in selected)
         cosines=[c["same_model_target_cosine"] for c in selected if c["same_model_target_cosine"] is not None]
         candidate_reference_aggregates.append({"target":target,"strength":.25,"mode":"conditioned",
