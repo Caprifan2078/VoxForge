@@ -11,7 +11,7 @@ from scipy.signal import resample_poly
 
 from voice_converter import VoiceConverter,read_wav,write_wav,spectrogram,RATE
 from cpu_calibration import calibrate
-from buffer_replay import replay_startup
+from buffer_replay import replay_startup, replay_callback
 from streaming import (
     Stitcher,STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID,LiveStrength,
     preflight_model_profile,auto_profile,SilentActiveOutput,
@@ -38,6 +38,7 @@ def auto_transport_soak(model, x, ref, config, seconds=30):
     stitch = Stitcher(convert, config)
     buffers = AudioBuffers(2, config, OutputLevel())
     times = []
+    payloads = []
     active_hops = lost_active_hops = consecutive_lost = longest_loss = 0
     for i in range(count):
         control.set((.45, .65, .8, 1.)[min(3, 4 * i // count)])
@@ -50,6 +51,7 @@ def auto_transport_soak(model, x, ref, config, seconds=30):
         elapsed = (time.perf_counter() - before) * 1000
         # Drain immediately: this is compute/transport QA, not device scheduling.
         output = buffers.output.get_nowait()
+        payloads.append(output)
         assert len(output) == config.device_hop * 4
         stereo = np.frombuffer(output, dtype="<i2").reshape(-1, 2)
         assert np.array_equal(stereo[:, 0], stereo[:, 1])
@@ -77,6 +79,20 @@ def auto_transport_soak(model, x, ref, config, seconds=30):
         "misses_margin": sum(t > config.hop_ms * .8 for t in times),
         "misses_hop": sum(t > config.hop_ms for t in times),
         "nominal_startup_buffer_ms": 2 * config.hop_ms + config.overlap_ms,
+        "actual_callback_replay": {
+            name: {
+                policy: replay_callback(trace, payloads, config, 2,
+                                        low_latency=policy == "guarded")
+                for policy in ("default", "guarded")
+            }
+            for name, trace in (
+                ("measured", times),
+                ("synthetic_periodic_80ms_spike",
+                 [t + (80 if i % 10 == 5 else 0) for i, t in enumerate(times)]),
+                ("synthetic_periodic_200ms_spike",
+                 [t + (200 if i % 10 == 5 else 0) for i, t in enumerate(times)]),
+            )
+        },
         "buffer_policy_replay": {
             name: {
                 f"{n}_hop_guard_{guard}ms": replay_startup(
