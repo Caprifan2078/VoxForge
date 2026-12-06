@@ -210,6 +210,8 @@ def main():
     a.output.write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
     print("MEANVC2 HUMAN AGGREGATE "+json.dumps(aggregate,allow_nan=False),flush=True)
     print("MEANVC2 PRECISION ABLATION "+json.dumps(precision,allow_nan=False),flush=True)
+    if float_embeddings is not None:
+        print("MEANVC2 SPEAKER PRECISION "+json.dumps(report["speaker_precision"],allow_nan=False),flush=True)
     if fresh_experiment:
         if len(reliable)!=12 or any(groups.get(g,0)!=6 for g in ("0","1")):raise SystemExit("Insufficient balanced fresh rows")
     elif len(rows)!=8 or len(reliable)<4:raise SystemExit("Insufficient eligible clips")
