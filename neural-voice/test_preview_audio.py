@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 import numpy as np
-from preview_audio import play_preview, stop_preview
+from preview_audio import play_preview, stop_preview, PreviewOwnershipError
 from voice_converter import RATE
 
 
@@ -127,11 +127,37 @@ class PreviewTests(unittest.TestCase):
         native.SND_NODEFAULT = 4
         native.PlaySound.side_effect = [RuntimeError("play failed"), OSError("stop failed")]
         audio = Mock()
-        with self.assertRaisesRegex(RuntimeError, "could not stop native playback"):
+        with self.assertRaisesRegex(PreviewOwnershipError, "could not stop native playback") as error:
             play_preview(self.path, "win32", native, audio,
                          lambda _: np.full(RATE, 0.1, dtype=np.float32))
+        self.assertEqual(error.exception.backend,"winsound")
         self.assertEqual(native.PlaySound.call_count, 2)
         audio.play.assert_not_called()
+
+    def test_sounddevice_stop_failure_retains_owner(self):
+        for platform in ("linux","win32"):
+            with self.subTest(platform=platform):
+                native=Mock()
+                native.SND_FILENAME=1;native.SND_ASYNC=2;native.SND_NODEFAULT=4
+                native.PlaySound.side_effect=[RuntimeError("native failed"),None]
+                audio=Mock()
+                audio.play.side_effect=RuntimeError("partially started")
+                audio.stop.side_effect=[RuntimeError("stop failed"),None]
+                with self.assertRaisesRegex(PreviewOwnershipError,"could not stop audio-device playback") as error:
+                    play_preview(self.path,platform,native,audio,
+                                 lambda _:np.full(RATE,.1,np.float32))
+                self.assertEqual(error.exception.backend,"sounddevice")
+                stop_preview(error.exception.backend,native,audio)
+                self.assertEqual(audio.stop.call_count,2)
+
+    def test_cleaned_backend_failure_has_no_retained_owner(self):
+        audio=Mock()
+        audio.play.side_effect=RuntimeError("start failed")
+        with self.assertRaisesRegex(RuntimeError,"start failed") as error:
+            play_preview(self.path,"linux",sounddevice_module=audio,
+                         read_audio=lambda _:np.full(RATE,.1,np.float32))
+        self.assertNotIsInstance(error.exception,PreviewOwnershipError)
+        audio.stop.assert_called_once()
 
     def test_invalid_audio_never_reaches_output(self):
         audio = Mock()

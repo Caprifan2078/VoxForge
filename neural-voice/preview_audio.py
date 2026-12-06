@@ -3,6 +3,13 @@ import sys
 from pathlib import Path
 
 
+class PreviewOwnershipError(RuntimeError):
+    """Playback failed and cleanup failed; backend may still own the device."""
+    def __init__(self, backend, message):
+        super().__init__(message)
+        self.backend = backend
+
+
 def _load_preview(path, read_audio=None):
     """Read and validate the bounded PCM16 WAV before opening any output backend."""
     import numpy as np
@@ -50,8 +57,8 @@ def play_preview(path, platform=None, winsound_module=None,
                 except Exception as stop_exc:
                     # Do not start a second backend if the first one may still
                     # own the output device.
-                    raise RuntimeError(
-                        f"Windows WAV playback failed ({exc}); "
+                    raise PreviewOwnershipError(
+                        "winsound", f"Windows WAV playback failed ({exc}); "
                         f"could not stop native playback ({stop_exc})"
                     ) from stop_exc
     try:
@@ -63,8 +70,11 @@ def play_preview(path, platform=None, winsound_module=None,
         if sounddevice_module is not None:
             try:
                 sounddevice_module.stop()
-            except Exception:
-                pass
+            except Exception as stop_exc:
+                raise PreviewOwnershipError(
+                    "sounddevice", f"Audio-device playback failed ({exc}); "
+                    f"could not stop audio-device playback ({stop_exc})"
+                ) from stop_exc
         if native_error is not None:
             raise RuntimeError(
                 f"Windows WAV playback failed ({native_error}); "

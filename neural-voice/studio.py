@@ -11,7 +11,7 @@ import sys
 import subprocess
 import tempfile
 from clone_audition import audition,audition_mix,audition_conditioning,dispose_audition
-from preview_audio import play_preview,stop_preview
+from preview_audio import play_preview,stop_preview,PreviewOwnershipError
 from long_render import run_extended
 from voice_converter import run, VoiceConverter, read_wav
 from install_models import install
@@ -721,6 +721,9 @@ def main(qa=None):
             stop_audio()
             playback_backend=play_preview(path)
             status.set("Воспроизведение…")
+        except PreviewOwnershipError as e:
+            playback_backend=e.backend
+            status.set("Не удалось остановить звук. Повторите «Стоп звука»: "+str(e))
         except Exception as e:status.set("Не удалось воспроизвести: "+str(e))
     for title,key in (("Исходник","source"),("Образец","reference")):
         b=ttk.Button(actions,text=title,command=lambda k=key:play_file(vals[k].get()));b.pack(side="left");widgets.append(b)
@@ -788,7 +791,8 @@ def main(qa=None):
         # The prior 850x760 request was clamped by the window manager to 850x749.
         qa_resize(800,620,qa_large)
     def qa_start():
-        nonlocal busy,stop_audio
+        nonlocal busy,stop_audio,playback_backend
+        global play_preview,stop_preview
         try:
             capture=getattr(qa,"capture_default",None)
             if callable(capture):capture(root)
@@ -927,6 +931,29 @@ def main(qa=None):
             mix_method_choice.current(1);selected_mix_method();set_wet(50)
             clarity_mode.set(True)
             consent.set(True)
+            # Simulate partial playback startup followed by a failed stop.
+            # Retain backend ownership and refuse a second playback or LIVE.
+            original_play,original_stop_preview=play_preview,stop_preview
+            backend_events=[]
+            def broken_play(path):
+                backend_events.append("play")
+                raise PreviewOwnershipError("sounddevice","QA partial start")
+            def broken_stop(backend):
+                backend_events.append(backend)
+                raise RuntimeError("QA retained owner")
+            play_preview,stop_preview=broken_play,broken_stop
+            try:
+                play_file(qa.source)
+                if playback_backend!="sounddevice":raise AssertionError("Partial preview lost owner")
+                play_file(qa.source)
+                if backend_events!=["play","sounddevice"]:raise AssertionError("Overlapping playback attempted")
+                if stop_audio_action() or playback_backend!="sounddevice":raise AssertionError("Failed stop released owner")
+                stop_preview=lambda backend:backend_events.append("recovered:"+backend)
+                if not stop_audio_action() or playback_backend is not None:
+                    raise AssertionError("Preview ownership not cleared after recovery")
+            finally:
+                play_preview,stop_preview=original_play,original_stop_preview
+                playback_backend=None
             # Inject a failure at the preview stop boundary, without opening
             # any physical audio device. The real GUI must remain retryable.
             original_stop=stop_audio
