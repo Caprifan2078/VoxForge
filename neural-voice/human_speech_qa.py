@@ -17,6 +17,8 @@ HELDOUT_END=256
 HELDOUT_PER_GENDER=4
 HELDOUT_GENDERS=("0","1")
 CLARITY_STRENGTHS=(.25,.35,.45,.55,.65,1.)
+LOW_STRENGTHS=(.05,.10,.15,.20)
+CANDIDATE_REFERENCE_KEYS=("low_f","mage")
 
 REVISION = "8d6448449ef85cacf10301f85c215be519e08061"
 URL = f"https://huggingface.co/datasets/google/fleurs/resolve/{REVISION}/ru_ru/test-00000-of-00001.parquet"
@@ -186,12 +188,17 @@ def main():
     p.add_argument("--streaming",action="store_true",help="Paired FAST LIVE-window simulation on the heldout corpus")
     p.add_argument("--streaming-profile",choices=("fast","stable"),default="stable",help="Profile for heldout LIVE-window simulation; stable mirrors the automatic safe fallback")
     p.add_argument("--dry-wet-mix",action="store_true",help="Post-conversion dry/wet WER experiment on the same heldout clips")
+    p.add_argument("--low-strength-sweep",action="store_true",help="Test 5–20% conditioned conversion on heldout Russian speech")
+    p.add_argument("--candidate-reference-sweep",action="store_true",help="Test low_f and mage references on heldout Russian speech at 25% strength")
     a=p.parse_args()
     if a.streaming and not a.heldout:p.error("--streaming requires --heldout")
     if a.dry_wet_mix and not a.heldout:p.error("--dry-wet-mix requires --heldout")
+    if a.low_strength_sweep and not a.heldout:p.error("--low-strength-sweep requires --heldout")
+    if a.candidate_reference_sweep and not a.heldout:p.error("--candidate-reference-sweep requires --heldout")
     if a.streaming:check_streaming_diagnostic()
     SetLogLevel(-1);asr=Model(a.asr);converter=VoiceConverter(pathlib.Path(a.models))
     references={key:read_wav(pathlib.Path(a.gallery)/(key+"-reference.wav")) for key in ("warm","soft_f")}
+    candidate_references={key:read_wav(pathlib.Path(a.gallery)/(key+"-reference.wav")) for key in CANDIDATE_REFERENCE_KEYS} if a.candidate_reference_sweep else {}
     rows=[];groups={};screened=[]
     grid=tuple((v,"conditioned") for v in CLARITY_STRENGTHS) if a.heldout else ((.45,"classic"),(.65,"classic"),(.8,"classic"),(1.,"classic"),(.45,"conditioned"),(.65,"conditioned"),(.8,"conditioned"),(1.,"conditioned"))
     if a.streaming:grid=tuple((v,mode) for v in (.25,.65) for mode in ("classic","conditioned"))
@@ -298,6 +305,42 @@ def main():
                         "delta_wer":(errors-baseline_errors)/len(truth),
                         "same_model_target_cosine":cosine(embedding,target_embedding),
                         "rms_dbfs":audio["rms_dbfs"],"peak":audio["peak"]})
+            record["low_strength_conditions"]=[]
+            if a.low_strength_sweep:
+                for key,ref in references.items():
+                    converter.speech_mode=True
+                    target_embedding,_=converter.reference_embedding(ref)
+                    for strength in LOW_STRENGTHS:
+                        wet,stats=converter.convert(x,ref,seed=0,strength=strength,match_volume=True)
+                        audio=acoustic(wet,RATE)
+                        if wet.shape!=x.shape or not np.isfinite(wet).all() or audio["clipped_samples"] or audio["voiced_fraction"]<=.05:
+                            raise ValueError("Unusable low-strength conversion")
+                        transcript=recognize(asr,wet,RATE)
+                        errors=edit(truth,norm(transcript))
+                        embedding=converter.embed(spectrogram(wet))
+                        record["low_strength_conditions"].append({"target":key,"strength":strength,
+                            "mode":"conditioned","transcript":transcript,"word_errors":errors,
+                            "wer":errors/len(truth),"delta_wer":(errors-baseline_errors)/len(truth),
+                            "same_model_target_cosine":cosine(embedding,target_embedding),
+                            "rms_dbfs":audio["rms_dbfs"],"peak":audio["peak"],
+                            "rtf":stats["inference_seconds"]/stats["seconds"]})
+            record["candidate_reference_conditions"]=[]
+            for key,ref in candidate_references.items():
+                converter.speech_mode=True
+                target_embedding,_=converter.reference_embedding(ref)
+                wet,stats=converter.convert(x,ref,seed=0,strength=.25,match_volume=True)
+                audio=acoustic(wet,RATE)
+                if wet.shape!=x.shape or not np.isfinite(wet).all() or audio["clipped_samples"] or audio["voiced_fraction"]<=.05:
+                    raise ValueError("Unusable candidate-reference conversion")
+                transcript=recognize(asr,wet,RATE)
+                errors=edit(truth,norm(transcript))
+                embedding=converter.embed(spectrogram(wet))
+                record["candidate_reference_conditions"].append({"target":key,"strength":.25,
+                    "mode":"conditioned","transcript":transcript,"word_errors":errors,
+                    "wer":errors/len(truth),"delta_wer":(errors-baseline_errors)/len(truth),
+                    "same_model_target_cosine":cosine(embedding,target_embedding),
+                    "rms_dbfs":audio["rms_dbfs"],"peak":audio["peak"],
+                    "rtf":stats["inference_seconds"]/stats["seconds"]})
             rows.append(record);groups[gender]=groups.get(gender,0)+1
             print("HUMAN QA",json.dumps(record,ensure_ascii=False),flush=True)
             if len(rows)==8:break
@@ -363,17 +406,48 @@ def main():
                     "delta_wer":(after-before)/n if n else None,
                     "mean_same_model_target_cosine":sum(cosines)/len(cosines) if cosines else None,
                     "note":"Experimental STFT magnitude blend using dry-source phase; not a waveform mix or human listening."})
+    low_strength_aggregates=[]
+    if a.low_strength_sweep:
+        for target in references:
+            for strength in LOW_STRENGTHS:
+                n=sum(r["reference_words"] for r in reliable)
+                before=sum(r["baseline_word_errors"] for r in reliable)
+                selected=[c for r in reliable for c in r["low_strength_conditions"]
+                          if c["target"]==target and c["strength"]==strength]
+                if len(selected)!=len(reliable):raise ValueError("Unpaired low-strength evaluation")
+                after=sum(c["word_errors"] for c in selected)
+                cosines=[c["same_model_target_cosine"] for c in selected if c["same_model_target_cosine"] is not None]
+                low_strength_aggregates.append({"target":target,"strength":strength,"mode":"conditioned",
+                    "eligible_clips":len(selected),"reference_words":n,
+                    "baseline_wer":before/n if n else None,"converted_wer":after/n if n else None,
+                    "delta_wer":(after-before)/n if n else None,
+                    "mean_same_model_target_cosine":sum(cosines)/len(cosines) if cosines else None})
+    candidate_reference_aggregates=[]
+    for target in candidate_references:
+        n=sum(r["reference_words"] for r in reliable)
+        before=sum(r["baseline_word_errors"] for r in reliable)
+        selected=[c for r in reliable for c in r["candidate_reference_conditions"] if c["target"]==target]
+        if len(selected)!=len(reliable):raise ValueError("Unpaired candidate-reference evaluation")
+        after=sum(c["word_errors"] for c in selected)
+        cosines=[c["same_model_target_cosine"] for c in selected if c["same_model_target_cosine"] is not None]
+        candidate_reference_aggregates.append({"target":target,"strength":.25,"mode":"conditioned",
+            "eligible_clips":len(selected),"reference_words":n,
+            "baseline_wer":before/n if n else None,"converted_wer":after/n if n else None,
+            "delta_wer":(after-before)/n if n else None,
+            "mean_same_model_target_cosine":sum(cosines)/len(cosines) if cosines else None})
     report={"dataset":"google/fleurs","license":"CC BY 4.0","split":"ru_ru/test","source":URL,"revision":REVISION,
             "parquet_sha256":source_hash,"rows":rows,"aggregate":aggregates,"dry_wet_mix_aggregate":mix_aggregates,"spectral_dry_wet_mix_aggregate":spectral_mix_aggregates,
-            "heldout":a.heldout,"dry_wet_mix_experiment":a.dry_wet_mix,"streaming_profile":a.streaming_profile.upper() if a.streaming else None,"row_range":[HELDOUT_START,HELDOUT_END] if a.heldout else None,
+            "heldout":a.heldout,"dry_wet_mix_experiment":a.dry_wet_mix,"low_strength_sweep":a.low_strength_sweep,"candidate_reference_sweep":a.candidate_reference_sweep,"low_strength_aggregate":low_strength_aggregates,"candidate_reference_aggregate":candidate_reference_aggregates,"streaming_profile":a.streaming_profile.upper() if a.streaming else None,"row_range":[HELDOUT_START,HELDOUT_END] if a.heldout else None,
             "baseline_screening":screened if a.heldout else None,"accepted_by_gender":groups,
-            "reference_pcm_sha256":{k:hashlib.sha256(np.ascontiguousarray(v,dtype="<f4").tobytes()).hexdigest() for k,v in references.items()},
-            "note":"Vosk is an ASR proxy, not MOS or human listening; eight heldout clips are exploratory and selected by source-only baseline screening. Optional waveform dry/wet blends are applied after conversion and are not phase-aligned. The experimental spectral blend retains dry-source phase while mixing converted magnitudes; neither blend is a human listening assessment. Same-model cosine is diagnostic only. Streaming uses actual model windows and watchdog, no driver; diagnostic WER includes silence substituted for fatal silent model blocks and audio after a simulated stop; failed_clips must be zero for any LIVE candidate. All other errors remain fatal."}
+            "reference_pcm_sha256":{k:hashlib.sha256(np.ascontiguousarray(v,dtype="<f4").tobytes()).hexdigest() for k,v in {**references,**candidate_references}.items()},
+            "note":"Vosk is an ASR proxy, not MOS or human listening; eight heldout clips are exploratory and selected by source-only baseline screening. Optional waveform dry/wet blends are applied after conversion and are not phase-aligned. The experimental spectral blend retains dry-source phase while mixing converted magnitudes; low-strength and candidate-reference sweeps are heldout diagnostic experiments only. None of these ASR metrics is a human listening assessment. Same-model cosine is diagnostic only. Streaming uses actual model windows and watchdog, no driver; diagnostic WER includes silence substituted for fatal silent model blocks and audio after a simulated stop; failed_clips must be zero for any LIVE candidate. All other errors remain fatal."}
     out=pathlib.Path(a.report);out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     print("HUMAN AGGREGATE",json.dumps(aggregates,ensure_ascii=False))
     print("HUMAN MIX AGGREGATE",json.dumps(mix_aggregates,ensure_ascii=False))
     print("HUMAN SPECTRAL MIX AGGREGATE",json.dumps(spectral_mix_aggregates,ensure_ascii=False))
+    print("HUMAN LOW STRENGTH AGGREGATE",json.dumps(low_strength_aggregates,ensure_ascii=False))
+    print("HUMAN CANDIDATE REFERENCE AGGREGATE",json.dumps(candidate_reference_aggregates,ensure_ascii=False))
     if a.heldout:
         if len(reliable)!=8 or any(groups.get(g,0)!=HELDOUT_PER_GENDER for g in HELDOUT_GENDERS):
             raise SystemExit("Insufficient balanced eligible heldout speech; no quality conclusion")

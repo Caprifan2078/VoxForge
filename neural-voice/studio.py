@@ -304,6 +304,7 @@ def main(qa=None):
     clarity_mode=tk.BooleanVar(value=False)
     live_clarity_mode=tk.BooleanVar(value=False)
     wet_mix=tk.DoubleVar(value=100)
+    mix_method=tk.StringVar(value="waveform")
     wet_label=tk.StringVar(value="Смесь записи: 100% нейросеть")
     strength_label=tk.StringVar(value="Сила изменения тембра: 45%")
     live_strength_value=tk.DoubleVar(value=45)
@@ -320,26 +321,35 @@ def main(qa=None):
         # LIVE retains its separate unconditioned inference implementation.
         set_strength(value);clarity_mode.set(True);match_volume.set(True);set_wet(100)
     strength_buttons=[]
-    for name,value in (("Речь · 25%",25),("Баланс · 65%",65),("Тембр · 100%",100)):
+    for name,value in (("Мягко · 25%",25),("Баланс · 65%",65),("Тембр · 100%",100)):
         btn=ttk.Button(strength_row,text=name,command=lambda v=value:conditioned_preset(v));btn.pack(side="left",expand=True,fill="x",padx=2)
         widgets.append(btn);strength_buttons.append(btn)
     audition_btn=ttk.Button(studio_action,text="Сравнить 25 / 65 / 100%",command=lambda:begin_audition("clarity"));audition_btn.pack(side="right",fill="x",expand=True,padx=(4,0));widgets.append(audition_btn)
     match_volume=tk.BooleanVar(value=True)
     volume_btn=ttk.Checkbutton(advanced,text="Согласовать громкость результата с исходником",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
     clarity_btn=ttk.Checkbutton(recording,text="WAV · подготовка уровня речи",variable=clarity_mode);clarity_btn.pack(anchor="w");widgets.append(clarity_btn)
-    ttk.Label(recording,text="Профили WAV: 25% — меньше ошибок речи, 100% — сильнее тембр. LIVE использует отдельную настройку подготовки речи. Сравните на слух.",foreground="#9fb4cb",wraplength=500).pack(anchor="w")
+    ttk.Label(recording,text="Русский режим экспериментальный: русский не входит в нативный список OpenVoice V2. 25% — самый мягкий из проверенных вариантов, но WER пока хуже исходника; 100% сильнее меняет тембр и чаще сильнее ухудшает разборчивость. Сравните на слух.",foreground="#9fb4cb",wraplength=500).pack(anchor="w")
     ttk.Label(advanced,textvariable=wet_label).pack(anchor="w",pady=(6,0))
     def set_wet(value):
         n=max(0,min(100,round(float(value))));wet_mix.set(n)
         wet_label.set(f"Смесь записи: {n}% нейросеть · {100-n}% исходник")
     wet_scale=ttk.Scale(advanced,from_=0,to=100,variable=wet_mix,command=set_wet)
     wet_scale.pack(fill="x");widgets.append(wet_scale)
+    ttk.Label(advanced,text="Способ смешивания WAV").pack(anchor="w",pady=(5,0))
+    mix_method_choice=Choice(advanced,state="readonly",title="Способ смешивания WAV",width=36,
+        values=["Обычная форма волны","Спектральная · фаза исходника (эксп.)"])
+    mix_method_choice.current(0);mix_method_choice.pack(fill="x",pady=2);widgets.append(mix_method_choice)
+    def selected_mix_method():
+        value="source_phase_spectral" if mix_method_choice.current()==1 else "waveform"
+        mix_method.set(value)
+        return value
+    ttk.Label(advanced,text="Спектральный вариант обрабатывает WAV пакетами, сохраняет фазу исходника и экспериментально меняет огибающую. На LIVE не влияет.",wraplength=480).pack(anchor="w")
     wet_row=ttk.Frame(advanced);wet_row.pack(fill="x",pady=3)
     def clarity_preset():
         conditioned_preset(25)
     def mixed_preset():
         set_strength(45);clarity_mode.set(True);set_wet(75)
-    for label,action in (("Речь без подмешивания",clarity_preset),("Смесь 75% (тест)",mixed_preset),("Только нейросеть",lambda:set_wet(100))):
+    for label,action in (("Мягко · без сухой смеси",clarity_preset),("Смесь 75% (тест)",mixed_preset),("Только нейросеть",lambda:set_wet(100))):
         b=ttk.Button(wet_row,text=label,command=action);b.pack(side="left",expand=True,fill="x",padx=2);widgets.append(b)
     mix_audition_btn=ttk.Button(advanced,text="Сравнить смеси · 50 / 75 / 100%",command=lambda:begin_audition("mix"));mix_audition_btn.pack(fill="x",pady=3);widgets.append(mix_audition_btn)
     ttk.Label(advanced,text="Только WAV-обработка. Подмешивание исходника может ослабить сходство или дать фазовые призвуки.",wraplength=480).pack(anchor="w")
@@ -465,7 +475,7 @@ def main(qa=None):
         if busy:return
         if not consent.get() or not all(v.get() for v in vals.values()):status.set("Укажите все файлы и подтвердите разрешение");return
         args={k:v.get() for k,v in vals.items()}
-        amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();pooled=pooled_ref.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100
+        amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();pooled=pooled_ref.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;method=selected_mix_method()
         if Path(args["output"]).exists() and not notice(root,"Сохранить","Заменить существующий выходной файл?",confirm=True):return
         busy=True;cancelled.clear();stop_audio()
         for w in widgets:w.configure(state="disabled")
@@ -475,7 +485,7 @@ def main(qa=None):
             try:
                 path=Path(args["models"]).resolve()
                 model=get_model(path,threads,pooled,speech_mode)
-                stats=run_extended(args["source"],args["reference"],args["output"],path,model=model,cancel=cancelled.is_set,strength=amount,match_volume=level_match,trim_reference=trim,progress=lambda n,total:publish_progress({"phase":"render","done":n,"total":total}),wet_mix=wet)
+                stats=run_extended(args["source"],args["reference"],args["output"],path,model=model,cancel=cancelled.is_set,strength=amount,match_volume=level_match,trim_reference=trim,progress=lambda n,total:publish_progress({"phase":"render","done":n,"total":total}),wet_mix=wet,mix_method=method)
                 results.put((True,(stats,args["output"])))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
@@ -486,7 +496,7 @@ def main(qa=None):
             status.set("Для сравнения выберите исходную речь, образец и подтвердите разрешение.");return
         if kind not in ("strength","mix","clarity"):raise ValueError("Unknown comparison")
         args={k:vals[k].get() for k in ("models","source","reference")};args["comparison"]=kind
-        threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;amount=round(strength.get())/100
+        threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;amount=round(strength.get())/100;method=selected_mix_method()
         if kind=="clarity":speech_mode=True;wet=1.;level=True
         busy=True;cancelled.clear();comparison_step=1;stop_audio()
         for w in widgets:w.configure(state="disabled")
@@ -500,8 +510,8 @@ def main(qa=None):
             try:
                 temp=tempfile.TemporaryDirectory(prefix="vox-audition-")
                 model=get_model(args["models"],threads,pooled,speech_mode)
-                if kind=="mix":rows=audition_mix(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level)
-                else:rows=audition(model,args["source"],args["reference"],temp.name,cancelled.is_set,progress,trim,level,wet_mix=wet,strengths=(.25,.65,1.) if kind=="clarity" else (.45,.65,1.))
+                if kind=="mix":rows=audition_mix(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level,mix_method=method)
+                else:rows=audition(model,args["source"],args["reference"],temp.name,cancelled.is_set,progress,trim,level,wet_mix=wet,strengths=(.25,.65,1.) if kind=="clarity" else (.45,.65,1.),mix_method=method)
                 if cancelled.is_set():raise InterruptedError("Сравнение отменено")
                 results.put((True,("audition",temp,rows,args)))
             except Exception as e:
@@ -516,7 +526,8 @@ def main(qa=None):
             dialog.geometry("520x390");dialog.minsize(420,330)
             panel=ttk.Frame(dialog,padding=16);panel.pack(fill="both",expand=True)
             ttk.Label(panel,text="Выберите голос на слух",font=("Segoe UI",16,"bold")).pack(anchor="w")
-            description=(f"Один результат модели, три смеси с исходной речью. Тембр: {rows[0]['strength']}%. Только для WAV." if mix_comparison else f"Одна фраза, три силы преобразования. Смесь: {rows[0]['wet_mix']*100:.0f}% нейросеть.")
+            method_name="спектральная смесь с фазой исходника" if rows[0].get("mix_method")=="source_phase_spectral" else "обычная смесь формы волны"
+            description=(f"Один результат модели, три смеси с исходной речью. Тембр: {rows[0]['strength']}%. Метод: {method_name}. Только для WAV." if mix_comparison else f"Одна фраза, три силы преобразования. Смесь: {rows[0]['wet_mix']*100:.0f}% нейросеть.")
             if args.get("comparison")=="clarity":description+=" Подготовка речи включена, исходник не подмешивается."
             ttk.Label(panel,text=description+" Сходство не оценивается автоматически.",wraplength=440).pack(anchor="w",pady=6)
             controls=ttk.Frame(panel);controls.pack(fill="x")
@@ -529,7 +540,10 @@ def main(qa=None):
                 return True
             def apply(row):
                 if mix_comparison:
-                    value=round(row["wet_mix"]*100);set_wet(value);message=f"Смесь WAV: {value}% нейросеть. LIVE не изменён."
+                    value=round(row["wet_mix"]*100);set_wet(value)
+                    mix_method_choice.current(1 if row.get("mix_method")=="source_phase_spectral" else 0)
+                    selected_mix_method()
+                    message=f"Смесь WAV: {value}% нейросеть. Метод: {'спектральный' if mix_method.get()=='source_phase_spectral' else 'обычный'}. LIVE не изменён."
                 else:
                     value=row["strength"]
                     if args.get("comparison")=="clarity":conditioned_preset(value)
@@ -722,7 +736,7 @@ def main(qa=None):
         if qa is None:return
         report={"status":"FAIL" if error else "PASS","error":str(error) if error else None,
                 "gallery_count":len(voices),"window_size":[root.winfo_width(),root.winfo_height()],
-                "strength":strength.get(),"output":str(last_output) if last_output else None,"layout":qa_layout,"cpu_threads":qa_threads}
+                "strength":strength.get(),"wet_mix":round(wet_mix.get())/100,"mix_method":mix_method.get(),"output":str(last_output) if last_output else None,"layout":qa_layout,"cpu_threads":qa_threads}
         Path(qa.report).write_text(json.dumps(report,ensure_ascii=False),encoding="utf-8")
         qa_code=1 if error else 0
         root.destroy()
@@ -766,6 +780,10 @@ def main(qa=None):
             if not consent.get() or vals["reference"].get()!=str(voices[0][2]):raise AssertionError("Default catalog voice not ready")
             if strength.get()!=45:raise AssertionError("Default strength must start at 45%")
             if wet_mix.get()!=100:raise AssertionError("Default wet mix changed")
+            if mix_method_choice.current()!=0 or mix_method.get()!="waveform":raise AssertionError("Default WAV mix method changed")
+            mix_method_choice.current(1);selected_mix_method()
+            if mix_method.get()!="source_phase_spectral":raise AssertionError("Spectral WAV mix selection failed")
+            mix_method_choice.current(0);selected_mix_method()
             if live_clarity_mode.get():raise AssertionError("LIVE conditioning must be opt-in")
             live_clarity_btn.invoke()
             if not live_clarity_mode.get() or clarity_mode.get():raise AssertionError("LIVE conditioning not independent")
@@ -841,6 +859,7 @@ def main(qa=None):
             settings_btn.invoke();root.update_idletasks()
             cpu_choice.current(1)
             if selected_threads()!=1:raise AssertionError("CPU choice did not change")
+            mix_method_choice.current(1);selected_mix_method();set_wet(50)
             clarity_mode.set(True)
             consent.set(True);convert_btn.invoke()
             if not busy or str(stop.cget("state"))!="normal":raise AssertionError("Conversion did not start")
@@ -860,8 +879,13 @@ def main(qa=None):
                 else:
                     phase='LIVE активен' if p['phase']=='playing' else 'LIVE: буферизация'
                     delay=p.get('software_delay_ms')
-                    delay_label=f" • задержка ПО ≈ {delay} мс" if delay is not None else ""
-                    status.set(f"{phase} • обработка {p['compute_ms']:.0f}/{p['budget_ms']} мс • очередь {p['queued_input_ms']} мс{delay_label}")
+                    delay_label=f" • буфер аудио ПО ≈ {delay} мс" if delay is not None else ""
+                    stages=p.get("stages_ms",{})
+                    stage_label=(f" • STFT/ENC/DEC {stages['stft_ms']:.0f}/{stages['encoder_ms']:.0f}/{stages['decoder_ms']:.0f} • модель/прочее {stages['model_ms']:.0f}/{stages['transport_ms']:.0f} мс"
+                                 if all(k in stages for k in ("stft_ms","encoder_ms","decoder_ms","model_ms","transport_ms")) else "")
+                    p95_label=f" • p95 {p['p95_compute_ms']:.0f} мс" if "p95_compute_ms" in p else ""
+                    miss_label=f" • превышения 80%/дедлайн {p.get('misses_margin',0)}/{p.get('misses_hop',0)}"
+                    status.set(f"{phase} • обработка {p['compute_ms']:.0f}/{p['budget_ms']} мс{p95_label}{stage_label}{miss_label} • очередь {p['queued_input_ms']} мс{delay_label}")
         else:
             busy=False;live_progress=None;comparison_step=0
             for w in widgets:w.configure(state="normal")
@@ -893,7 +917,13 @@ def main(qa=None):
                 advice=", ".join(hints[k] for k in m["warnings"]) or "грубых дефектов сигнала не обнаружено"
                 status.set(f"Эталон: {m['seconds']:.1f} с • активный звук {m['active_seconds']:.1f} с • RMS {m['rms_dbfs']:.1f} дБFS • {advice}. Это не оценка естественности или речи.")
             elif ok and len(data)==2 and data[0]=="live":
-                _,stats=data;status.set(f"LIVE остановлен: {stats['hops']} блоков, max обработка {stats['max_compute_seconds']:.2f} с")
+                _,stats=data
+                stages=stats.get("last_stage_ms",{})
+                stage_label=(f" • STFT/ENC/DEC {stages['stft_ms']:.0f}/{stages['encoder_ms']:.0f}/{stages['decoder_ms']:.0f} • модель/прочее {stages['model_ms']:.0f}/{stages['transport_ms']:.0f} мс"
+                             if all(k in stages for k in ("stft_ms","encoder_ms","decoder_ms","model_ms","transport_ms")) else "")
+                p95=stats.get("p95_compute_ms")
+                p95_label=f" • p95 {p95:.0f} мс" if p95 is not None else ""
+                status.set(f"LIVE остановлен: {stats['hops']} блоков, max {stats['max_compute_seconds']:.2f} с{p95_label} • превышения 80%/дедлайн {stats.get('misses_margin',0)}/{stats.get('misses_hop',0)}{stage_label}")
             elif ok and len(data)==3 and data[0]=="record":
                 _,kind,path=data;vals[kind].set(path);status.set("Запись сохранена: "+Path(path).name)
             elif ok:
@@ -911,6 +941,7 @@ def main(qa=None):
                     if read_wav(last_output).shape!=read_wav(qa.source).shape:raise AssertionError("Output duration mismatch")
                     if str(listen.cget("state"))!="normal" or str(stop.cget("state"))!="disabled":raise AssertionError("Post-render controls wrong")
                     if stats.get("speech_mode") is not True:raise AssertionError("Studio speech conditioning was not applied")
+                    if stats.get("mix_method")!="source_phase_spectral" or abs(float(stats.get("wet_mix",1.))-.5)>1e-6:raise AssertionError("Spectral WAV mix did not reach the packaged renderer")
                     qa_threads=stats["cpu_threads"]
                     if qa_threads!=1 or cpu_choice.current()!=1 or cpu_choice.instate(("disabled",)):raise AssertionError("CPU setting not applied")
                     check_footer();qa_finish()

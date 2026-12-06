@@ -3,7 +3,7 @@ from pathlib import Path
 import time
 import wave
 import numpy as np
-from voice_converter import RATE,MAX_SECONDS,VoiceConverter,read_wav,write_wav,run,mix_rendered,validate_wet_mix
+from voice_converter import RATE,MAX_SECONDS,VoiceConverter,read_wav,write_wav,run,mix_rendered_by_method,validate_wet_mix,validate_mix_method
 from reference_quality import trim_reference_edges
 from speech_conditioning import active_rms
 
@@ -63,14 +63,14 @@ def render_long(x,reference,model,strength,match_volume,cancel=lambda:False,prog
         raise ValueError("No usable converted audio")
     return out,{"blocks":count,"model_calls":calls,"silent_blocks":silent}
 
-def run_extended(source,reference,output,model_dir,model=None,cancel=lambda:False,strength=1.,match_volume=False,trim_reference=False,progress=lambda n,total:None,wet_mix=1.):
-    wet_mix=validate_wet_mix(wet_mix)
+def run_extended(source,reference,output,model_dir,model=None,cancel=lambda:False,strength=1.,match_volume=False,trim_reference=False,progress=lambda n,total:None,wet_mix=1.,mix_method="waveform"):
+    wet_mix=validate_wet_mix(wet_mix);mix_method=validate_mix_method(mix_method)
     out=Path(output).resolve()
     if out in (Path(source).resolve(),Path(reference).resolve()):raise ValueError("Output must not overwrite original or reference")
     if out.suffix.lower()!=".wav" or not out.parent.is_dir():raise ValueError("Choose valid WAV output")
     with wave.open(str(source),"rb") as f:
         short=f.getnframes()<=MAX_SECONDS*f.getframerate()
-    if short:return run(source,reference,output,model_dir,model=model,cancel=cancel,strength=strength,match_volume=match_volume,trim_reference=trim_reference,wet_mix=wet_mix)
+    if short:return run(source,reference,output,model_dir,model=model,cancel=cancel,strength=strength,match_volume=match_volume,trim_reference=trim_reference,wet_mix=wet_mix,mix_method=mix_method)
     start=time.perf_counter()
     if cancel():raise InterruptedError("Cancelled")
     x=read_wav(source,max_seconds=MAX_LONG);ref=read_wav(reference)
@@ -80,9 +80,9 @@ def run_extended(source,reference,output,model_dir,model=None,cancel=lambda:Fals
     if model is None:model=VoiceConverter(model_dir)
     z,stats=render_long(x,ref,model,strength,match_volume,cancel,progress)
     if cancel():raise InterruptedError("Cancelled")
-    if wet_mix!=1:z=mix_rendered(x,z,wet_mix)
+    if wet_mix!=1:z=mix_rendered_by_method(x,z,wet_mix,mix_method)
     if cancel():raise InterruptedError("Cancelled")
     write_wav(out,z,max_seconds=MAX_LONG)
-    stats.update(seconds=len(x)/RATE,inference_seconds=time.perf_counter()-start,cpu_threads=model.threads,long_render=True,wet_mix=wet_mix)
+    stats.update(seconds=len(x)/RATE,inference_seconds=time.perf_counter()-start,cpu_threads=model.threads,long_render=True,wet_mix=wet_mix,mix_method=mix_method)
     if trim_stats is not None:stats["reference_trim"]=trim_stats
     return stats

@@ -4,7 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 import numpy as np
-from clone_audition import audition
+import clone_audition
+from clone_audition import audition,audition_mix
 
 class FakeModel:
     def __init__(self):
@@ -25,6 +26,22 @@ class AuditionTests(unittest.TestCase):
                 self.assertEqual([r["strength"] for r in rows],[round(v*100) for v in strengths])
                 self.assertTrue(all(r["wet_mix"]==1. for r in rows))
                 self.assertEqual({p.name for p in Path(tmp).iterdir()},{f"voice-{round(v*100)}.wav" for v in strengths})
+    def test_spectral_mix_method_is_used_and_recorded(self):
+        for compare in ("strengths","mixes"):
+            with self.subTest(compare=compare), tempfile.TemporaryDirectory() as tmp:
+                model=FakeModel();source=np.full(22050,.1,dtype=np.float32)
+                with patch("clone_audition.read_wav",return_value=source), \
+                     patch("clone_audition.mix_rendered_by_method",wraps=clone_audition.mix_rendered_by_method) as blend:
+                    if compare=="strengths":
+                        rows=audition(model,"source","reference",tmp,wet_mix=.5,
+                                      strengths=(.25,.65,1.),mix_method="source_phase_spectral")
+                    else:
+                        rows=audition_mix(model,"source","reference",tmp,.45,
+                                          mix_method="source_phase_spectral")
+                    self.assertTrue(all(r["mix_method"]=="source_phase_spectral" for r in rows))
+                    self.assertEqual(blend.call_count,3)
+                    self.assertTrue(all(c.args[3]=="source_phase_spectral" for c in blend.call_args_list))
+
     def test_invalid_grid_rejected_before_io(self):
         for values in ((.25,.25,1.),(.25,.65),(.25,.251,1.),(0,.65,1.),(.25,.65,float("nan")), (True,.65,1.)):
             with self.subTest(values=values), tempfile.TemporaryDirectory() as tmp:

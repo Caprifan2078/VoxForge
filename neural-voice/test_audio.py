@@ -4,7 +4,7 @@ import unittest
 import wave
 from pathlib import Path
 import numpy as np
-from voice_converter import read_wav,write_wav,spectrogram,run,RATE,VoiceConverter,mix_rendered,mix_rendered_spectral
+from voice_converter import read_wav,write_wav,spectrogram,run,RATE,VoiceConverter,mix_rendered,mix_rendered_spectral,mix_rendered_by_method,validate_mix_method
 class AudioTests(unittest.TestCase):
     def make_wav(self,p,sr=48000,channels=1,n=None,silent=False):
         if n is None:n=sr*2
@@ -76,6 +76,17 @@ class AudioTests(unittest.TestCase):
         with self.assertRaises(ValueError):mix_rendered(x,y[:1],.5)
         with self.assertRaises(ValueError):mix_rendered(x,np.array([0,0,np.nan,0]),.5)
         self.assertLessEqual(float(np.max(np.abs(mix_rendered(np.ones(4),np.ones(4),.5)))),.981)
+    def test_spectral_mix_max_duration_chunking(self):
+        n=120*RATE
+        time=np.arange(n,dtype=np.float32)/RATE
+        source=(.12*np.sin(2*np.pi*185*time)+.035*np.sin(2*np.pi*370*time)).astype(np.float32)
+        converted=-source
+        result=mix_rendered_spectral(source,converted,.5)
+        self.assertEqual(result.shape,source.shape)
+        self.assertEqual(result.dtype,np.float32)
+        self.assertTrue(np.isfinite(result).all())
+        np.testing.assert_allclose(result,source,atol=5e-5,rtol=0)
+
     def test_spectral_dry_wet(self):
         rng=np.random.default_rng(2026)
         x=rng.normal(0,.1,RATE).astype(np.float32)
@@ -83,21 +94,24 @@ class AudioTests(unittest.TestCase):
         np.testing.assert_array_equal(mix_rendered_spectral(x,y,0),x)
         np.testing.assert_array_equal(mix_rendered_spectral(x,y,1),y)
         # Magnitude blending with source phase avoids waveform cancellation.
-        z=mix_rendered_spectral(x,y,.5)
-        self.assertEqual(z.shape,x.shape)
-        self.assertEqual(z.dtype,np.float32)
-        self.assertTrue(np.isfinite(z).all())
-        self.assertGreater(float(np.corrcoef(x,z)[0,1]),.999)
+        opposite_phase=mix_rendered_spectral(x,y,.5)
+        self.assertEqual(opposite_phase.shape,x.shape)
+        self.assertEqual(opposite_phase.dtype,np.float32)
+        self.assertTrue(np.isfinite(opposite_phase).all())
+        self.assertGreater(float(np.corrcoef(x,opposite_phase)[0,1]),.999)
         np.testing.assert_allclose(mix_rendered_spectral(x,x,.5),x,atol=2e-6,rtol=0)
         shifted=np.roll(x,17)
-        z=mix_rendered_spectral(x,shifted,.5)
-        self.assertEqual(z.shape,x.shape)
-        self.assertTrue(np.isfinite(z).all())
-        self.assertLessEqual(float(np.max(np.abs(z))),.981)
+        shifted_mix=mix_rendered_spectral(x,shifted,.5)
+        self.assertEqual(shifted_mix.shape,x.shape)
+        self.assertTrue(np.isfinite(shifted_mix).all())
+        self.assertLessEqual(float(np.max(np.abs(shifted_mix))),.981)
         for value in (True,-.01,1.01,float("nan"),float("inf"),"0.5"):
             with self.assertRaises(ValueError):mix_rendered_spectral(x,y,value)
         with self.assertRaises(ValueError):mix_rendered_spectral(x,y[:1],.5)
         with self.assertRaises(ValueError):mix_rendered_spectral(x,np.array([0]* (RATE-1)+[np.nan],dtype=np.float32),.5)
+        np.testing.assert_array_equal(mix_rendered_by_method(x,y,.5,"source_phase_spectral"),opposite_phase)
+        with self.assertRaises(ValueError):validate_mix_method("automatic")
+        with self.assertRaises(ValueError):mix_rendered_by_method(x,y,.5,"automatic")
 
     def test_mixed_render_transaction(self):
         class Fixture:
@@ -124,6 +138,9 @@ class AudioTests(unittest.TestCase):
             stats=run_extended(a,b,out,root,model=model,wet_mix=.75)
             self.assertTrue(stats["long_render"])
             np.testing.assert_allclose(read_wav(out,max_seconds=120),-.5*read_wav(a,max_seconds=120),atol=4e-5)
+            stats=run_extended(a,b,out,root,model=model,wet_mix=.5,mix_method="source_phase_spectral")
+            self.assertEqual(stats["mix_method"],"source_phase_spectral")
+            np.testing.assert_allclose(read_wav(out,max_seconds=120),read_wav(a,max_seconds=120),atol=5e-5)
     def test_long_render_preserves_brief_activity(self):
         from long_render import render_long,HOP,OVERLAP
         class Model:
