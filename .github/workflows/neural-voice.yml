@@ -41,6 +41,7 @@ jobs:
       - run: python neural-voice/test_audio_devices.py
       - run: python neural-voice/test_voice_bank.py
       - run: python neural-voice/test_streaming.py
+      - run: python neural-voice/test_buffer_replay.py
       - run: python -m py_compile neural-voice/studio.py neural-voice/studio_ui.py neural-voice/install_models.py neural-voice/preview_audio.py neural-voice/voice_converter.py neural-voice/long_render.py neural-voice/clone_audition.py neural-voice/test_audio.py neural-voice/test_clone_audition.py neural-voice/test_preview_audio.py
       - uses: actions/cache@v4
         with:
