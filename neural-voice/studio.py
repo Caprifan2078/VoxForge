@@ -551,7 +551,7 @@ def main(qa=None):
                 if dismiss():status.set(message)
             for row in rows:
                 bar=ttk.Frame(panel);bar.pack(fill="x",pady=5)
-                percent=round(row["wet_mix"]*100) if mix_comparison else row["strength"]
+                percent=round(row["wet_mix"]*100) if (mix_comparison or spectral_comparison) else row["strength"]
                 ttk.Label(bar,text=f"{percent}% · {row['seconds']:.1f} с").pack(side="left")
                 if not spectral_comparison:
                     ttk.Button(bar,text="Применить",command=lambda r=row:apply(r)).pack(side="right")
