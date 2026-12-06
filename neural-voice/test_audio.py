@@ -4,7 +4,7 @@ import unittest
 import wave
 from pathlib import Path
 import numpy as np
-from voice_converter import read_wav,write_wav,spectrogram,run,RATE,VoiceConverter,mix_rendered
+from voice_converter import read_wav,write_wav,spectrogram,run,RATE,VoiceConverter,mix_rendered,mix_rendered_spectral
 class AudioTests(unittest.TestCase):
     def make_wav(self,p,sr=48000,channels=1,n=None,silent=False):
         if n is None:n=sr*2
@@ -76,6 +76,29 @@ class AudioTests(unittest.TestCase):
         with self.assertRaises(ValueError):mix_rendered(x,y[:1],.5)
         with self.assertRaises(ValueError):mix_rendered(x,np.array([0,0,np.nan,0]),.5)
         self.assertLessEqual(float(np.max(np.abs(mix_rendered(np.ones(4),np.ones(4),.5)))),.981)
+    def test_spectral_dry_wet(self):
+        rng=np.random.default_rng(2026)
+        x=rng.normal(0,.1,RATE).astype(np.float32)
+        y=(-x).copy()
+        np.testing.assert_array_equal(mix_rendered_spectral(x,y,0),x)
+        np.testing.assert_array_equal(mix_rendered_spectral(x,y,1),y)
+        # Magnitude blending with source phase avoids waveform cancellation.
+        z=mix_rendered_spectral(x,y,.5)
+        self.assertEqual(z.shape,x.shape)
+        self.assertEqual(z.dtype,np.float32)
+        self.assertTrue(np.isfinite(z).all())
+        self.assertGreater(float(np.corrcoef(x,z)[0,1]),.999)
+        np.testing.assert_allclose(mix_rendered_spectral(x,x,.5),x,atol=2e-6,rtol=0)
+        shifted=np.roll(x,17)
+        z=mix_rendered_spectral(x,shifted,.5)
+        self.assertEqual(z.shape,x.shape)
+        self.assertTrue(np.isfinite(z).all())
+        self.assertLessEqual(float(np.max(np.abs(z))),.981)
+        for value in (True,-.01,1.01,float("nan"),float("inf"),"0.5"):
+            with self.assertRaises(ValueError):mix_rendered_spectral(x,y,value)
+        with self.assertRaises(ValueError):mix_rendered_spectral(x,y[:1],.5)
+        with self.assertRaises(ValueError):mix_rendered_spectral(x,np.array([0]* (RATE-1)+[np.nan],dtype=np.float32),.5)
+
     def test_mixed_render_transaction(self):
         class Fixture:
             threads=1

@@ -10,7 +10,7 @@ import os
 import sys
 import subprocess
 import tempfile
-from clone_audition import audition,audition_mix,dispose_audition
+from clone_audition import audition,audition_mix,audition_spectral_mix,dispose_audition
 from preview_audio import play_preview,stop_preview
 from long_render import run_extended
 from voice_converter import run, VoiceConverter, read_wav
@@ -327,7 +327,7 @@ def main(qa=None):
     match_volume=tk.BooleanVar(value=True)
     volume_btn=ttk.Checkbutton(advanced,text="Согласовать громкость результата с исходником",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
     clarity_btn=ttk.Checkbutton(recording,text="WAV · подготовка уровня речи",variable=clarity_mode);clarity_btn.pack(anchor="w");widgets.append(clarity_btn)
-    ttk.Label(recording,text="Профили WAV: 25% — меньше ошибок речи, 100% — сильнее тембр. LIVE использует отдельную настройку подготовки речи. Сравните на слух.",foreground="#9fb4cb",wraplength=500).pack(anchor="w")
+    ttk.Label(recording,text="Профили WAV: 25% — мягкое изменение тембра, 100% — сильнее выражен целевой тембр. Результат зависит от записи и эталона; сравните на слух. LIVE использует отдельную подготовку речи.",foreground="#9fb4cb",wraplength=500).pack(anchor="w")
     ttk.Label(advanced,textvariable=wet_label).pack(anchor="w",pady=(6,0))
     def set_wet(value):
         n=max(0,min(100,round(float(value))));wet_mix.set(n)
@@ -343,6 +343,9 @@ def main(qa=None):
         b=ttk.Button(wet_row,text=label,command=action);b.pack(side="left",expand=True,fill="x",padx=2);widgets.append(b)
     mix_audition_btn=ttk.Button(advanced,text="Сравнить смеси · 50 / 75 / 100%",command=lambda:begin_audition("mix"));mix_audition_btn.pack(fill="x",pady=3);widgets.append(mix_audition_btn)
     ttk.Label(advanced,text="Только WAV-обработка. Подмешивание исходника может ослабить сходство или дать фазовые призвуки.",wraplength=480).pack(anchor="w")
+    spectral_audition_btn=ttk.Button(advanced,text="Эксперимент: спектральные смеси · 25 / 50 / 75 / 100%",command=lambda:begin_audition("spectral"))
+    spectral_audition_btn.pack(fill="x",pady=3);widgets.append(spectral_audition_btn)
+    ttk.Label(advanced,text="Сохраняет фазу исходной записи. Только предпрослушивание: не меняет обычную обработку и LIVE.",wraplength=480).pack(anchor="w")
     live_clarity_btn=ttk.Checkbutton(advanced,text="LIVE · подготовка уровня речи (эксперимент)",variable=live_clarity_mode)
     live_clarity_btn.pack(anchor="w");widgets.append(live_clarity_btn)
     ttk.Label(advanced,text="Проверяется перед открытием микрофона; может повлиять на задержку. Смесь WAV на LIVE не действует.",wraplength=480).pack(anchor="w")
@@ -379,6 +382,7 @@ def main(qa=None):
     cancelled=threading.Event()
     live_progress=None
     comparison_step=0
+    comparison_total=3
     def publish_progress(value):
         nonlocal live_progress
         live_progress=value
@@ -480,15 +484,16 @@ def main(qa=None):
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
     def begin_audition(kind="strength"):
-        nonlocal busy,comparison_step
+        nonlocal busy,comparison_step,comparison_total
         if busy:return
         if not consent.get() or not all(vals[k].get() for k in ("models","source","reference")):
             status.set("Для сравнения выберите исходную речь, образец и подтвердите разрешение.");return
-        if kind not in ("strength","mix","clarity"):raise ValueError("Unknown comparison")
+        if kind not in ("strength","mix","clarity","spectral"):raise ValueError("Unknown comparison")
         args={k:vals[k].get() for k in ("models","source","reference")};args["comparison"]=kind
         threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;amount=round(strength.get())/100
         if kind=="clarity":speech_mode=True;wet=1.;level=True
-        busy=True;cancelled.clear();comparison_step=1;stop_audio()
+        if kind=="spectral":speech_mode=True;level=True
+        busy=True;cancelled.clear();comparison_step=1;comparison_total=4 if kind=="spectral" else 3;stop_audio()
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled");stop.configure(state="normal")
         status.set("Сравнение: подготовка локальных вариантов…")
@@ -501,6 +506,7 @@ def main(qa=None):
                 temp=tempfile.TemporaryDirectory(prefix="vox-audition-")
                 model=get_model(args["models"],threads,pooled,speech_mode)
                 if kind=="mix":rows=audition_mix(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level)
+                elif kind=="spectral":rows=audition_spectral_mix(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level)
                 else:rows=audition(model,args["source"],args["reference"],temp.name,cancelled.is_set,progress,trim,level,wet_mix=wet,strengths=(.25,.65,1.) if kind=="clarity" else (.45,.65,1.))
                 if cancelled.is_set():raise InterruptedError("Сравнение отменено")
                 results.put((True,("audition",temp,rows,args)))
@@ -510,13 +516,20 @@ def main(qa=None):
         threading.Thread(target=work,daemon=False).start()
     def show_audition(temp,rows,args):
         mix_comparison=args.get("comparison")=="mix"
+        spectral_comparison=args.get("comparison")=="spectral"
         dialog=tk.Toplevel(root)
         try:
-            dialog.title("VoxForge • Сравнение смеси" if mix_comparison else "VoxForge • Сравнение тембра");dialog.transient(root);dialog.grab_set()
+            title=("VoxForge • Спектральное сравнение" if spectral_comparison else "VoxForge • Сравнение смеси" if mix_comparison else "VoxForge • Сравнение тембра")
+            dialog.title(title);dialog.transient(root);dialog.grab_set()
             dialog.geometry("520x390");dialog.minsize(420,330)
             panel=ttk.Frame(dialog,padding=16);panel.pack(fill="both",expand=True)
             ttk.Label(panel,text="Выберите голос на слух",font=("Segoe UI",16,"bold")).pack(anchor="w")
-            description=(f"Один результат модели, три смеси с исходной речью. Тембр: {rows[0]['strength']}%. Только для WAV." if mix_comparison else f"Одна фраза, три силы преобразования. Смесь: {rows[0]['wet_mix']*100:.0f}% нейросеть.")
+            if spectral_comparison:
+                description=(f"Спектральное смешивание с сохранением фазы исходника. Сила: {rows[0]['strength']}%. Только предпрослушивание; обычная обработка и LIVE не меняются.")
+            elif mix_comparison:
+                description=f"Один результат модели, три смеси с исходной речью. Тембр: {rows[0]['strength']}%. Только для WAV."
+            else:
+                description=f"Одна фраза, три силы преобразования. Смесь: {rows[0]['wet_mix']*100:.0f}% нейросеть."
             if args.get("comparison")=="clarity":description+=" Подготовка речи включена, исходник не подмешивается."
             ttk.Label(panel,text=description+" Сходство не оценивается автоматически.",wraplength=440).pack(anchor="w",pady=6)
             controls=ttk.Frame(panel);controls.pack(fill="x")
@@ -538,9 +551,12 @@ def main(qa=None):
                 if dismiss():status.set(message)
             for row in rows:
                 bar=ttk.Frame(panel);bar.pack(fill="x",pady=5)
-                percent=round(row["wet_mix"]*100) if mix_comparison else row["strength"]
+                percent=round(row["wet_mix"]*100) if (mix_comparison or spectral_comparison) else row["strength"]
                 ttk.Label(bar,text=f"{percent}% · {row['seconds']:.1f} с").pack(side="left")
-                ttk.Button(bar,text="Применить",command=lambda r=row:apply(r)).pack(side="right")
+                if not spectral_comparison:
+                    ttk.Button(bar,text="Применить",command=lambda r=row:apply(r)).pack(side="right")
+                else:
+                    ttk.Label(bar,text="только тест").pack(side="right")
                 ttk.Button(bar,text="▶ Слушать",command=lambda p=row["path"]:play_file(p)).pack(side="right",padx=4)
             bottom=ttk.Frame(panel);bottom.pack(fill="x",pady=6)
             ttk.Button(bottom,text="Стоп звука",command=stop_audio_action).pack(side="left")
@@ -825,6 +841,7 @@ def main(qa=None):
             if convert_btn.winfo_rooty()+convert_btn.winfo_height()>footer.winfo_rooty():raise AssertionError("Studio action not visible above footer")
             settings_btn.invoke();root.update_idletasks()
             if not advanced.winfo_ismapped():raise AssertionError("Advanced settings not opened")
+            if not spectral_audition_btn.winfo_ismapped():raise AssertionError("Spectral preview action missing from advanced settings")
             settings_btn.invoke();root.update_idletasks()
             if advanced.winfo_ismapped():raise AssertionError("Advanced settings not collapsed")
             live_tab.invoke();root.update_idletasks()
@@ -847,10 +864,10 @@ def main(qa=None):
             check_footer()
         except Exception as e:qa_finish(e)
     def poll():
-        nonlocal busy,last_output,live_progress,qa_threads,comparison_step
+        nonlocal busy,last_output,live_progress,qa_threads,comparison_step,comparison_total
         try:ok,data=results.get_nowait()
         except queue.Empty:
-            if busy and comparison_step and not cancelled.is_set():status.set(f"Сравнение голосов: вариант {comparison_step}/3")
+            if busy and comparison_step and not cancelled.is_set():status.set(f"Сравнение голосов: вариант {comparison_step}/{comparison_total}")
             if busy and live_progress and not cancelled.is_set():
                 p=live_progress
                 if p['phase']=='calibration':status.set(f"Калибровка CPU: {p['threads']} потока, микрофон выключен")
@@ -863,7 +880,7 @@ def main(qa=None):
                     delay_label=f" • задержка ПО ≈ {delay} мс" if delay is not None else ""
                     status.set(f"{phase} • обработка {p['compute_ms']:.0f}/{p['budget_ms']} мс • очередь {p['queued_input_ms']} мс{delay_label}")
         else:
-            busy=False;live_progress=None;comparison_step=0
+            busy=False;live_progress=None;comparison_step=0;comparison_total=3
             for w in widgets:w.configure(state="normal")
             voice_choice.configure(state="readonly");category.configure(state="readonly");cpu_choice.configure(state="readonly");profile_choice.configure(state="readonly")
             stop.configure(state="disabled");set_strength(round(strength.get()));live_strength_scale.configure(state="normal")

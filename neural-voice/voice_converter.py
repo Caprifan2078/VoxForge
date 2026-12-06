@@ -11,7 +11,7 @@ import time
 import wave
 import numpy as np
 from scipy.signal import resample_poly
-from scipy.fft import rfft
+from scipy.fft import rfft,irfft
 import onnxruntime as ort
 from math import gcd
 from level import match_level
@@ -177,6 +177,47 @@ def mix_rendered(source,converted,wet_mix=1.):
     peak=float(np.max(np.abs(z)))
     if peak>.98:z*=np.float32(.98/peak)
     return z
+
+def mix_rendered_spectral(source,converted,wet_mix=.5):
+    """Experimental dry-phase / blended-magnitude mix for offline QA only.
+
+    Unlike waveform mixing, this keeps source STFT phase while blending the
+    converted spectral envelope. It is not a real-time path or identity claim.
+    """
+    mix=validate_wet_mix(wet_mix)
+    x=np.asarray(source,dtype=np.float32);y=np.asarray(converted,dtype=np.float32)
+    if x.ndim!=1 or x.shape!=y.shape or len(x)<2 or not np.isfinite(x).all() or not np.isfinite(y).all():
+        raise ValueError("Invalid spectral dry/wet signals")
+    if mix==0:return x.copy()
+    if mix==1:return y.copy()
+    pad=FFT//2
+    xp=np.pad(x,(pad,pad),mode="reflect")
+    yp=np.pad(y,(pad,pad),mode="reflect")
+    xf=np.lib.stride_tricks.sliding_window_view(xp,FFT)[::HOP]
+    yf=np.lib.stride_tricks.sliding_window_view(yp,FFT)[::HOP]
+    X=rfft(xf*_HANN,axis=-1,workers=1)
+    Y=rfft(yf*_HANN,axis=-1,workers=1)
+    ax=np.abs(X);ay=np.abs(Y)
+    phase=np.ones_like(X)
+    np.divide(X,ax,out=phase,where=ax>1e-8)
+    fallback=(ax<=1e-8)&(ay>1e-8)
+    np.divide(Y,ay,out=phase,where=fallback)
+    magnitude=(1-mix)*ax+mix*ay
+    frames=irfft(magnitude*phase,n=FFT,axis=-1,workers=1).astype(np.float32)
+    output=np.zeros_like(xp);weight=np.zeros_like(xp)
+    window_power=_HANN*_HANN
+    for i,frame in enumerate(frames):
+        start=i*HOP
+        output[start:start+FFT]+=frame*_HANN
+        weight[start:start+FFT]+=window_power
+    region=slice(pad,pad+len(x))
+    if np.any(weight[region]<1e-6):raise ValueError("Incomplete spectral overlap-add")
+    z=output[region]/weight[region]
+    if not np.isfinite(z).all():raise ValueError("Invalid spectral blend")
+    peak=float(np.max(np.abs(z)))
+    if peak>.98:z*=np.float32(.98/peak)
+    return z.astype(np.float32)
+
 
 def write_wav(path,x,max_seconds=MAX_SECONDS):
     if max_seconds not in (MAX_SECONDS,120):raise ValueError('Invalid WAV duration limit')
