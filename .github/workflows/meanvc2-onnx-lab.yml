@@ -14,7 +14,7 @@ permissions:
 jobs:
   synthetic-inference:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
       - uses: actions/checkout@v6
@@ -116,7 +116,7 @@ jobs:
           fi
           test -s vosk-model-small-ru-0.22/am/final.mdl
       - name: Paired actual model inference on human Russian speech
-        run: python neural-voice/meanvc2_human_qa.py --models meanvc2-models --host meanvc2-upstream/tool --openvoice model-cache --asr vosk-model-small-ru-0.22 --references /tmp/ref1-16.wav /tmp/ref2-16.wav --output meanvc2-results/human-qa.json
+        run: python neural-voice/meanvc2_human_qa.py --models meanvc2-models --host meanvc2-upstream/tool --openvoice model-cache --asr vosk-model-small-ru-0.22 --references /tmp/ref1-16.wav /tmp/ref2-16.wav --output meanvc2-results/human-qa.json --ablation input-level
       - uses: actions/upload-artifact@v4
         if: always()
         with:
