@@ -87,6 +87,30 @@ jobs:
           assert all((Path("meanvc2-results/batch")/x["output"]).is_file() and x["input_seconds"]==x["output_seconds"] for x in r["files"])
           print("MEANVC2 BATCH PASS")
           PY
+          python neural-voice/meanvc2_batch.py --models meanvc2-models --host meanvc2-upstream/tool --reference /tmp/ref1-16.wav --sources /tmp/source-16.wav /tmp/ref2-16.wav --output meanvc2-results/batch --consent --prepare-speech > meanvc2-results/batch-level-report.json
+          python - <<'PY'
+          import json, math, sys
+          from pathlib import Path
+          sys.path.insert(0,"neural-voice")
+          from meanvc2_onnx_smoke import read_wav, RATE
+          from speech_conditioning import condition_speech
+          root=Path("meanvc2-results")
+          classic=json.loads((root/"batch-report.json").read_text())
+          level=json.loads((root/"batch-level-report.json").read_text())
+          assert classic["prepare_speech"] is False and level["prepare_speech"] is True
+          assert level["reference_encodes"]==level["target_preparations"]==1 and len(level["files"])==2
+          for a,b in zip(classic["files"],level["files"]):
+              assert a["input"]==b["input"] and a["input_gain_db"]==0
+              assert a["output"]!=b["output"] and b["output"].endswith("-meanvc2-level.wav")
+              x=read_wav(Path("/tmp")/b["input"],30)
+              _,gain=condition_speech(x,RATE)
+              assert math.isclose(b["input_gain_db"],20*math.log10(gain),abs_tol=1e-8)
+              assert b["input_preparation_seconds"]>=0
+              y=read_wav(root/"batch"/b["output"],30)
+              assert y.shape==x.shape and b["input_seconds"]==b["output_seconds"]
+              assert (root/"batch"/a["output"]).is_file()
+          print("MEANVC2 CONDITIONED BATCH PASS")
+          PY
       - name: Install paired speech evaluation dependencies
         run: python -m pip install --disable-pip-version-check -r neural-voice/requirements.txt praat-parselmouth==0.4.6 vosk==0.3.45 pyarrow==19.0.1
       - uses: actions/cache@v4
