@@ -10,7 +10,7 @@ import os
 import sys
 import subprocess
 import tempfile
-from clone_audition import audition,audition_mix,dispose_audition
+from clone_audition import audition,audition_mix,audition_spectral_mix,dispose_audition
 from preview_audio import play_preview,stop_preview
 from long_render import run_extended
 from voice_converter import run, VoiceConverter, read_wav
@@ -343,6 +343,9 @@ def main(qa=None):
         b=ttk.Button(wet_row,text=label,command=action);b.pack(side="left",expand=True,fill="x",padx=2);widgets.append(b)
     mix_audition_btn=ttk.Button(advanced,text="Сравнить смеси · 50 / 75 / 100%",command=lambda:begin_audition("mix"));mix_audition_btn.pack(fill="x",pady=3);widgets.append(mix_audition_btn)
     ttk.Label(advanced,text="Только WAV-обработка. Подмешивание исходника может ослабить сходство или дать фазовые призвуки.",wraplength=480).pack(anchor="w")
+    spectral_audition_btn=ttk.Button(advanced,text="Эксперимент: спектральные смеси · 25 / 50 / 75 / 100%",command=lambda:begin_audition("spectral"))
+    spectral_audition_btn.pack(fill="x",pady=3);widgets.append(spectral_audition_btn)
+    ttk.Label(advanced,text="Сохраняет фазу исходной записи. Только предпрослушивание: не меняет обычную обработку и LIVE.",wraplength=480).pack(anchor="w")
     live_clarity_btn=ttk.Checkbutton(advanced,text="LIVE · подготовка уровня речи (эксперимент)",variable=live_clarity_mode)
     live_clarity_btn.pack(anchor="w");widgets.append(live_clarity_btn)
     ttk.Label(advanced,text="Проверяется перед открытием микрофона; может повлиять на задержку. Смесь WAV на LIVE не действует.",wraplength=480).pack(anchor="w")
@@ -484,10 +487,11 @@ def main(qa=None):
         if busy:return
         if not consent.get() or not all(vals[k].get() for k in ("models","source","reference")):
             status.set("Для сравнения выберите исходную речь, образец и подтвердите разрешение.");return
-        if kind not in ("strength","mix","clarity"):raise ValueError("Unknown comparison")
+        if kind not in ("strength","mix","clarity","spectral"):raise ValueError("Unknown comparison")
         args={k:vals[k].get() for k in ("models","source","reference")};args["comparison"]=kind
         threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;amount=round(strength.get())/100
         if kind=="clarity":speech_mode=True;wet=1.;level=True
+        if kind=="spectral":speech_mode=True;level=True
         busy=True;cancelled.clear();comparison_step=1;stop_audio()
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled");stop.configure(state="normal")
@@ -501,6 +505,7 @@ def main(qa=None):
                 temp=tempfile.TemporaryDirectory(prefix="vox-audition-")
                 model=get_model(args["models"],threads,pooled,speech_mode)
                 if kind=="mix":rows=audition_mix(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level)
+                elif kind=="spectral":rows=audition_spectral_mix(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level)
                 else:rows=audition(model,args["source"],args["reference"],temp.name,cancelled.is_set,progress,trim,level,wet_mix=wet,strengths=(.25,.65,1.) if kind=="clarity" else (.45,.65,1.))
                 if cancelled.is_set():raise InterruptedError("Сравнение отменено")
                 results.put((True,("audition",temp,rows,args)))
@@ -510,13 +515,20 @@ def main(qa=None):
         threading.Thread(target=work,daemon=False).start()
     def show_audition(temp,rows,args):
         mix_comparison=args.get("comparison")=="mix"
+        spectral_comparison=args.get("comparison")=="spectral"
         dialog=tk.Toplevel(root)
         try:
-            dialog.title("VoxForge • Сравнение смеси" if mix_comparison else "VoxForge • Сравнение тембра");dialog.transient(root);dialog.grab_set()
+            title=("VoxForge • Спектральное сравнение" if spectral_comparison else "VoxForge • Сравнение смеси" if mix_comparison else "VoxForge • Сравнение тембра")
+            dialog.title(title);dialog.transient(root);dialog.grab_set()
             dialog.geometry("520x390");dialog.minsize(420,330)
             panel=ttk.Frame(dialog,padding=16);panel.pack(fill="both",expand=True)
             ttk.Label(panel,text="Выберите голос на слух",font=("Segoe UI",16,"bold")).pack(anchor="w")
-            description=(f"Один результат модели, три смеси с исходной речью. Тембр: {rows[0]['strength']}%. Только для WAV." if mix_comparison else f"Одна фраза, три силы преобразования. Смесь: {rows[0]['wet_mix']*100:.0f}% нейросеть.")
+            if spectral_comparison:
+                description=(f"Спектральное смешивание с сохранением фазы исходника. Сила: {rows[0]['strength']}%. Только предпрослушивание; обычная обработка и LIVE не меняются.")
+            elif mix_comparison:
+                description=f"Один результат модели, три смеси с исходной речью. Тембр: {rows[0]['strength']}%. Только для WAV."
+            else:
+                description=f"Одна фраза, три силы преобразования. Смесь: {rows[0]['wet_mix']*100:.0f}% нейросеть."
             if args.get("comparison")=="clarity":description+=" Подготовка речи включена, исходник не подмешивается."
             ttk.Label(panel,text=description+" Сходство не оценивается автоматически.",wraplength=440).pack(anchor="w",pady=6)
             controls=ttk.Frame(panel);controls.pack(fill="x")
@@ -540,7 +552,10 @@ def main(qa=None):
                 bar=ttk.Frame(panel);bar.pack(fill="x",pady=5)
                 percent=round(row["wet_mix"]*100) if mix_comparison else row["strength"]
                 ttk.Label(bar,text=f"{percent}% · {row['seconds']:.1f} с").pack(side="left")
-                ttk.Button(bar,text="Применить",command=lambda r=row:apply(r)).pack(side="right")
+                if not spectral_comparison:
+                    ttk.Button(bar,text="Применить",command=lambda r=row:apply(r)).pack(side="right")
+                else:
+                    ttk.Label(bar,text="только тест").pack(side="right")
                 ttk.Button(bar,text="▶ Слушать",command=lambda p=row["path"]:play_file(p)).pack(side="right",padx=4)
             bottom=ttk.Frame(panel);bottom.pack(fill="x",pady=6)
             ttk.Button(bottom,text="Стоп звука",command=stop_audio_action).pack(side="left")
