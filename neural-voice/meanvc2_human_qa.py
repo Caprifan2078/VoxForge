@@ -88,7 +88,7 @@ def main():
     level_experiment=a.ablation in ("input-level","stream-level")
     if level_experiment:
         baseline=OnnxStreamingVC(a.models,suffix=PRECISION_VARIANTS["meanvc2"],threads=2,steps=3)
-        names=("meanvc2","meanvc2_level","meanvc2_causal") if a.ablation=="stream-level" else ("meanvc2","meanvc2_level")
+        names=("meanvc2","meanvc2_level","meanvc2_causal","meanvc2_slow") if a.ablation=="stream-level" else ("meanvc2","meanvc2_level")
         conditions={name:(baseline,embeddings) for name in names}
     elif a.ablation=="precision":
         converters={name:OnnxStreamingVC(a.models,suffix=suffix,threads=2,steps=3)
@@ -134,9 +134,9 @@ def main():
                 for name in order[offset:]+order[:offset]:
                     converter,targets=conditions[name]
                     conditioned,input_gain=condition_speech(x,RATE) if name=="meanvc2_level" else (x,1.)
-                    y,timing=render(converter,conditioned,targets[i][0],causal_gain=name=="meanvc2_causal")
+                    y,timing=render(converter,conditioned,targets[i][0],causal_gain=name=="meanvc2_causal",slow_gain=name=="meanvc2_slow")
                     # No output normalization beyond the existing peak guard: isolate input gain.
-                    timing["input_gain_db"]=None if name=="meanvc2_causal" else float(20*np.log10(input_gain))
+                    timing["input_gain_db"]=None if name in ("meanvc2_causal","meanvc2_slow") else float(20*np.log10(input_gain))
                     y,gain=peak_safe(y)
                     variants.append((name,y,RATE,timing,float(gain)))
                 for name,strength,condition in (("openvoice_full",1.,False),("openvoice_clarity",.45,True)):
@@ -180,7 +180,7 @@ def main():
             precision.append({"target":target,"engine":engine,"minus_int8_wer":sum(deltas)/total if total else None,"clips_better":sum(v<0 for v in deltas),"clips_worse":sum(v>0 for v in deltas),"clips_equal":sum(v==0 for v in deltas)})
     report={"dataset":"google/fleurs ru_ru/test","license":"CC BY 4.0","revision":REVISION,"source":URL,"sha256":source_hash,
             "rows":rows,"aggregate":aggregate,"precision_ablation":precision,
-            "ablation":a.ablation,"input_level_experiment":{"target_active_rms":.075,"max_gain_db":12,"row_range":[256,512],"per_gender":6,"causal_block_ms":160 if a.ablation=="stream-level" else None} if level_experiment else None,"precision_variants":PRECISION_VARIANTS if a.ablation=="precision" else None,
+            "ablation":a.ablation,"input_level_experiment":{"target_active_rms":.075,"max_gain_db":12,"row_range":[256,512],"per_gender":6,"causal_block_ms":160 if a.ablation=="stream-level" else None,"slow_max_boost_db":6 if a.ablation=="stream-level" else None} if level_experiment else None,"precision_variants":PRECISION_VARIANTS if a.ablation=="precision" else None,
             "avx2_options":AVX2_VARIANTS if a.ablation=="avx2" else None,
             "avx2_precision_key":PRECISION_KEY if protected is not None else None,
             "synthetic_embedding_delta":[{"target":i+1,"max_abs":float(np.max(np.abs(base[0]-alt[0]))),

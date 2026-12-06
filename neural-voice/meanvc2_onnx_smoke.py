@@ -88,10 +88,10 @@ def encode(root,references):
         rows.append((z,time.perf_counter()-started))
     return load,rows
 
-def render(vc,x,embedding=None,*,causal_gain=False):
-    if type(causal_gain)!=bool:raise ValueError("Invalid causal gain flag")
-    from meanvc2_gain import CausalSpeechGain
-    conditioner=CausalSpeechGain() if causal_gain else None
+def render(vc,x,embedding=None,*,causal_gain=False,slow_gain=False):
+    if type(causal_gain)!=bool or type(slow_gain)!=bool or (causal_gain and slow_gain):raise ValueError("Invalid gain flags")
+    from meanvc2_gain import CausalSpeechGain, SlowSpeechGain
+    conditioner=SlowSpeechGain() if slow_gain else CausalSpeechGain() if causal_gain else None
     gains=[];gain_times=[]
     if embedding is not None:vc.set_target(embedding)
     else:
@@ -124,7 +124,7 @@ def render(vc,x,embedding=None,*,causal_gain=False):
         "first_output_buffer_plus_compute_ms":first,"p50_ms":float(np.percentile(times,50)),
         "p95_ms":float(np.percentile(times,95)),"max_ms":max(times),"deadline_misses":sum(v>160 for v in times),
         "chunks":len(times),"peak":float(np.max(np.abs(y))),"rms":float(np.sqrt(np.mean(y*y))),
-        "causal_gain":causal_gain,"gain_db_range":[min(gains),max(gains)] if gains else None,
+        "causal_gain":causal_gain,"slow_gain":slow_gain,"gain_db_range":[min(gains),max(gains)] if gains else None,
         "gain_p95_ms":float(np.percentile(gain_times,95)) if gain_times else None}
 
 def main():
