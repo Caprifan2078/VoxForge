@@ -11,6 +11,7 @@ from scipy.signal import resample_poly
 
 from voice_converter import VoiceConverter,read_wav,write_wav,spectrogram,RATE
 from cpu_calibration import calibrate
+from buffer_replay import replay_startup
 from streaming import (
     Stitcher,STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID,LiveStrength,
     preflight_model_profile,auto_profile,SilentActiveOutput,
@@ -76,6 +77,18 @@ def auto_transport_soak(model, x, ref, config, seconds=30):
         "misses_margin": sum(t > config.hop_ms * .8 for t in times),
         "misses_hop": sum(t > config.hop_ms for t in times),
         "nominal_startup_buffer_ms": 2 * config.hop_ms + config.overlap_ms,
+        "buffer_policy_replay": {
+            name: {
+                f"{n}_hop_guard_{guard}ms": replay_startup(
+                    trace, config.hop_ms, config.overlap_ms, n, guard)
+                for n, guard in ((1, 0), (1, 40), (1, 80), (1, 160), (2, 0))
+            }
+            for name, trace in (
+                ("measured", times),
+                ("synthetic_periodic_80ms_spike",
+                 [t + (80 if i % 10 == 5 else 0) for i, t in enumerate(times)]),
+            )
+        },
         "note": "Synthetic repeated source; stereo PCM capture decode, stitch and publication; no audio callback scheduling, physical I/O or subjective speech assessment.",
     }
 
