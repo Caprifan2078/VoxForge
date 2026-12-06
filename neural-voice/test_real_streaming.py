@@ -7,13 +7,77 @@ import time
 from pathlib import Path
 
 import numpy as np
+from scipy.signal import resample_poly
 
 from voice_converter import VoiceConverter,read_wav,write_wav,spectrogram,RATE
 from cpu_calibration import calibrate
 from streaming import (
     Stitcher,STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID,LiveStrength,
     preflight_model_profile,auto_profile,SilentActiveOutput,
+    AudioBuffers,OutputLevel,_decode_capture,_LIVE_FILTER,has_active_frame,peak_frame_power,
 )
+
+
+def auto_transport_soak(model, x, ref, config, seconds=30):
+    """Measure selected profile's actual model + PCM transport, not hardware latency."""
+    count = (seconds * 1000 + config.hop_ms - 1) // config.hop_ms
+    source = np.resize(x, count * config.hop + config.overlap).astype(np.float32)
+    captured = resample_poly(source, 320, 147, window=_LIVE_FILTER)
+    pcm = np.clip(np.rint(captured * 32768), -32768, 32767).astype("<i2")
+    pcm = np.pad(pcm, (config.device_context, 0))
+    control = LiveStrength(.45)
+    model_calls = 0
+
+    def convert(window, seed):
+        nonlocal model_calls
+        model_calls += 1
+        return model.convert(window, ref, seed=seed, strength=control.advance(),
+                             match_volume=True)[0]
+
+    stitch = Stitcher(convert, config)
+    buffers = AudioBuffers(2, config, OutputLevel())
+    times = []
+    active_hops = lost_active_hops = consecutive_lost = longest_loss = 0
+    for i in range(count):
+        control.set((.45, .65, .8, 1.)[min(3, 4 * i // count)])
+        start = i * config.device_hop
+        raw = pcm[start:start + config.device_window].tobytes()
+        before = time.perf_counter()
+        window = _decode_capture(raw, config)
+        emitted = stitch.push(window)
+        buffers.publish(emitted, 1.)
+        elapsed = (time.perf_counter() - before) * 1000
+        # Drain immediately: this is compute/transport QA, not device scheduling.
+        output = buffers.output.get_nowait()
+        assert len(output) == config.device_hop * 4
+        stereo = np.frombuffer(output, dtype="<i2").reshape(-1, 2)
+        assert np.array_equal(stereo[:, 0], stereo[:, 1])
+        times.append(elapsed)
+        active = has_active_frame(window[config.context:config.context + config.hop])
+        if active:
+            active_hops += 1
+        lost = active and peak_frame_power(emitted) < .0001 ** 2
+        if lost:
+            lost_active_hops += 1
+            consecutive_lost += 1
+            longest_loss = max(longest_loss, consecutive_lost)
+        else:
+            consecutive_lost = 0
+    assert len(times) == count and model_calls > 0 and active_hops > 0
+    assert np.isfinite(times).all() and min(times) >= 0
+    return {
+        "audio_seconds": count * config.hop_ms / 1000,
+        "hops": count, "actual_model_calls": model_calls,
+        "active_hops": active_hops, "lost_active_hops": lost_active_hops,
+        "longest_consecutive_loss": longest_loss,
+        "watchdog_would_stop": longest_loss >= 3,
+        "p95_compute_ms": float(np.percentile(times, 95)),
+        "max_compute_ms": max(times),
+        "misses_margin": sum(t > config.hop_ms * .8 for t in times),
+        "misses_hop": sum(t > config.hop_ms for t in times),
+        "nominal_startup_buffer_ms": 2 * config.hop_ms + config.overlap_ms,
+        "note": "Synthetic repeated source; stereo PCM capture decode, stitch and publication; no audio callback scheduling, physical I/O or subjective speech assessment.",
+    }
 
 
 def main():
@@ -179,7 +243,10 @@ def main():
         "peak":max(short_peaks),"zero_output_hops":short_silent,
         "strength_min":min(amounts),"strength_max":max(amounts),
     }
+    selected_soak = (auto_transport_soak(model, x, ref, auto_selected)
+                     if auto_selected is not None else None)
     report={
+        "auto_selected_transport_soak": selected_soak,
         "cpu_calibration":{"logical_cpus":logical,"candidates":candidates,
                            "selected_threads":threads,"measurements":calibration["profiles"]},
         "auto_profile":{"selected":auto_selected_name,"error":auto_error},
