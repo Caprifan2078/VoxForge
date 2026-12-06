@@ -1,4 +1,18 @@
 # Experimental neural voice studio (OpenVoice V2)
+
+## Current Windows test build — 2026-12-06
+
+**[VoxForge Neural Windows x64 (Actions artifact)](https://github.com/Caprifan2078/VoxForge/actions/runs/47699638344/artifacts/16008941784)** — tested code commit `c0a082398e0efd591223a9ee39e63b9daab12ace`, unsigned experimental package. GitHub sign-in may be required; Actions artifacts expire. Extract the archive and the inner portable package before starting VoxForge-Neural.exe. This is not a release from main.
+
+- Outer Actions ZIP: 107,304,765 bytes; SHA-256 `3aacdd94fe0dba2d08de09086def57b42ab1522a986c93b0082754c7aa7b60be` (GitHub artifact metadata and upload log agree). On Windows, verify the outer ZIP with `Get-FileHash <downloaded-zip> -Algorithm SHA256`. This is a digest of the archive, not of the executable or a signature.
+- [CI run 47699638344](https://github.com/Caprifan2078/VoxForge/actions/runs/47699638344): real-model, Windows portable, independent audio QA and Piper QA passed; human Russian QA still running at the time of this note. Packaged GUI returned PASS, 14 gallery entries, 650x500 and 800x620, both A/B Apply paths exercised, no physical playback in that A/B fixture. No driver or microphone validation.
+- For WAV comparison, open Studio advanced settings and select “A/B · обычный / подготовленный голос”. Use a nonzero strength and the same consented reference. Both candidates use the same seed and strength, no dry audio mixture. Applying a candidate changes WAV speech preparation only; LIVE preparation remains independent.
+- LIVE uses the stable two-hop startup by default. The opt-in smaller buffer stops rather than sending dry audio on underrun. [Run 47668574983](https://github.com/Caprifan2078/VoxForge/actions/runs/47668574983) replayed 1,500 actual converted blocks with a virtual callback clock: FAST startup 1740 vs 1300 ms; both completed at +80 ms periodic spikes, guarded mode stopped at +200 ms. Not physical latency.
+- OpenVoice half-noise ablation did not generalize: [fresh-row confirmation](https://github.com/Caprifan2078/VoxForge/actions/runs/47695408752) added six ASR errors across 732 repeated word opportunities (12 clips, two voices, two seeds; clip-clustered sign-flip p=0.3046875). Default noise is unchanged.
+- MeanVC2 is a separate research branch, not enabled by this Windows package. [Offline level experiment](https://github.com/Caprifan2078/VoxForge/actions/runs/47697776116) reduced 113 to 103 word errors on 366 repeated word opportunities; [initial causal gain trial](https://github.com/Caprifan2078/VoxForge/actions/runs/47698973496) increased 113 to 120 errors. Do not equate offline normalization with streaming quality. [Slow gain follow-up](https://github.com/Caprifan2078/VoxForge/actions/runs/47700011919) was pending at publication.
+
+The remaining README is a chronological research log; older pending status statements and voice counts describe earlier revisions, not this build. No claim of superiority over a commercial voice changer, independent speaker similarity, human listening quality or release readiness.
+
 This is actual audio-to-audio tone conversion using the Moonbox int8 ONNX export of MyShell OpenVoice V2, not pitch shift or TTS. Separate from LIVE. No cloud inference.
 1. Python 3.12: `python -m pip install -r requirements.txt`.
 2. Run `python install_models.py models/openvoice` once. The installer downloads only the model graphs and license, validates published SHA256 and size, and records the exact repository revision. Model graphs are about 34 MB total. No downloaded Python is executed.
