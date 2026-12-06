@@ -327,7 +327,7 @@ def main(qa=None):
     match_volume=tk.BooleanVar(value=True)
     volume_btn=ttk.Checkbutton(advanced,text="Согласовать громкость результата с исходником",variable=match_volume);volume_btn.pack(anchor="w");widgets.append(volume_btn)
     clarity_btn=ttk.Checkbutton(recording,text="WAV · подготовка уровня речи",variable=clarity_mode);clarity_btn.pack(anchor="w");widgets.append(clarity_btn)
-    ttk.Label(recording,text="Профили WAV: 25% — меньше ошибок речи, 100% — сильнее тембр. LIVE использует отдельную настройку подготовки речи. Сравните на слух.",foreground="#9fb4cb",wraplength=500).pack(anchor="w")
+    ttk.Label(recording,text="Профили WAV: 25% — мягкое изменение тембра, 100% — сильнее выражен целевой тембр. Результат зависит от записи и эталона; сравните на слух. LIVE использует отдельную подготовку речи.",foreground="#9fb4cb",wraplength=500).pack(anchor="w")
     ttk.Label(advanced,textvariable=wet_label).pack(anchor="w",pady=(6,0))
     def set_wet(value):
         n=max(0,min(100,round(float(value))));wet_mix.set(n)
@@ -382,6 +382,7 @@ def main(qa=None):
     cancelled=threading.Event()
     live_progress=None
     comparison_step=0
+    comparison_total=3
     def publish_progress(value):
         nonlocal live_progress
         live_progress=value
@@ -483,7 +484,7 @@ def main(qa=None):
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
     def begin_audition(kind="strength"):
-        nonlocal busy,comparison_step
+        nonlocal busy,comparison_step,comparison_total
         if busy:return
         if not consent.get() or not all(vals[k].get() for k in ("models","source","reference")):
             status.set("Для сравнения выберите исходную речь, образец и подтвердите разрешение.");return
@@ -492,7 +493,7 @@ def main(qa=None):
         threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;amount=round(strength.get())/100
         if kind=="clarity":speech_mode=True;wet=1.;level=True
         if kind=="spectral":speech_mode=True;level=True
-        busy=True;cancelled.clear();comparison_step=1;stop_audio()
+        busy=True;cancelled.clear();comparison_step=1;comparison_total=4 if kind=="spectral" else 3;stop_audio()
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled");stop.configure(state="normal")
         status.set("Сравнение: подготовка локальных вариантов…")
@@ -840,6 +841,7 @@ def main(qa=None):
             if convert_btn.winfo_rooty()+convert_btn.winfo_height()>footer.winfo_rooty():raise AssertionError("Studio action not visible above footer")
             settings_btn.invoke();root.update_idletasks()
             if not advanced.winfo_ismapped():raise AssertionError("Advanced settings not opened")
+            if not spectral_audition_btn.winfo_ismapped():raise AssertionError("Spectral preview action missing from advanced settings")
             settings_btn.invoke();root.update_idletasks()
             if advanced.winfo_ismapped():raise AssertionError("Advanced settings not collapsed")
             live_tab.invoke();root.update_idletasks()
@@ -862,10 +864,10 @@ def main(qa=None):
             check_footer()
         except Exception as e:qa_finish(e)
     def poll():
-        nonlocal busy,last_output,live_progress,qa_threads,comparison_step
+        nonlocal busy,last_output,live_progress,qa_threads,comparison_step,comparison_total
         try:ok,data=results.get_nowait()
         except queue.Empty:
-            if busy and comparison_step and not cancelled.is_set():status.set(f"Сравнение голосов: вариант {comparison_step}/3")
+            if busy and comparison_step and not cancelled.is_set():status.set(f"Сравнение голосов: вариант {comparison_step}/{comparison_total}")
             if busy and live_progress and not cancelled.is_set():
                 p=live_progress
                 if p['phase']=='calibration':status.set(f"Калибровка CPU: {p['threads']} потока, микрофон выключен")
@@ -878,7 +880,7 @@ def main(qa=None):
                     delay_label=f" • задержка ПО ≈ {delay} мс" if delay is not None else ""
                     status.set(f"{phase} • обработка {p['compute_ms']:.0f}/{p['budget_ms']} мс • очередь {p['queued_input_ms']} мс{delay_label}")
         else:
-            busy=False;live_progress=None;comparison_step=0
+            busy=False;live_progress=None;comparison_step=0;comparison_total=3
             for w in widgets:w.configure(state="normal")
             voice_choice.configure(state="readonly");category.configure(state="readonly");cpu_choice.configure(state="readonly");profile_choice.configure(state="readonly")
             stop.configure(state="disabled");set_strength(round(strength.get()));live_strength_scale.configure(state="normal")
