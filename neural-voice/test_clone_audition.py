@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 import numpy as np
-from clone_audition import audition
+from clone_audition import audition,audition_spectral_mix
 
 class FakeModel:
     def __init__(self):
@@ -33,6 +33,39 @@ class AuditionTests(unittest.TestCase):
                     audition(model,"missing","missing",tmp,strengths=values)
                 self.assertEqual(model.calls,[])
                 self.assertEqual(list(Path(tmp).iterdir()),[])
+    def test_spectral_mix_audition_reuses_one_conversion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model=FakeModel();progress=[]
+            samples=np.full(22050,.1,dtype=np.float32)
+            with patch("clone_audition.read_wav",return_value=samples):
+                rows=audition_spectral_mix(model,"source","reference",tmp,strength=.45,progress=progress.append)
+            self.assertEqual(model.calls,[(0,.45,True)])
+            self.assertEqual(progress,[1,2,3,4,5])
+            self.assertEqual([r["wet_mix"] for r in rows],[.25,.5,.75,1.])
+            self.assertTrue(all(r["mix_type"]=="spectral" and r["strength"]==45 for r in rows))
+            self.assertEqual({p.name for p in Path(tmp).iterdir()},
+                             {"spectral-25.wav","spectral-50.wav","spectral-75.wav","spectral-100.wav"})
+
+    def test_spectral_mix_invalid_strength_rejected_before_io(self):
+        for value in (0,-.1,1.01,float("nan"),float("inf"),True,"0.5"):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                model=FakeModel()
+                with patch("clone_audition.read_wav") as reader:
+                    with self.assertRaises(ValueError):
+                        audition_spectral_mix(model,"missing","missing",tmp,strength=value)
+                    reader.assert_not_called()
+                self.assertEqual(model.calls,[])
+                self.assertEqual(list(Path(tmp).iterdir()),[])
+
+    def test_spectral_mix_cancelled_before_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model=FakeModel()
+            with patch("clone_audition.read_wav",return_value=np.zeros(22050,dtype=np.float32)):
+                with self.assertRaises(InterruptedError):
+                    audition_spectral_mix(model,"source","reference",tmp,cancel=lambda:True)
+            self.assertEqual(model.calls,[])
+            self.assertEqual(list(Path(tmp).iterdir()),[])
+
     def test_dispose_attempts_all_steps(self):
         from clone_audition import dispose_audition
         from itertools import product
