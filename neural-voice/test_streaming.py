@@ -31,6 +31,45 @@ class StreamingTests(unittest.TestCase):
         self.assertFalse(np.any(s.push(np.zeros(WINDOW,dtype=np.float32))))
         with self.assertRaises(ValueError):s.push(np.ones(WINDOW,dtype=np.float32))
         with self.assertRaises(ValueError):s.push(np.zeros(10,dtype=np.float32))
+    def test_guarded_startup_and_fail_closed(self):
+        for config in (STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID):
+            for channels in (1,2):
+                with self.subTest(profile=config,channels=channels):
+                    b=AudioBuffers(channels,config,low_latency=True)
+                    inp=bytes([0x22,0x33])*BLOCK
+                    out=bytearray(BLOCK*channels*2)
+                    def tick():
+                        ok=b.exchange(inp,out,BLOCK)
+                        if ok:b.input.get_nowait()
+                        return ok
+                    # Guard begins only when a processed hop exists.
+                    for _ in range(12):
+                        self.assertTrue(tick())
+                        self.assertFalse(any(out))
+                        self.assertFalse(b.started)
+                    pcm=np.full((config.device_hop,channels),12000,dtype="<i2").tobytes()
+                    b.output.put_nowait(pcm)
+                    for _ in range(8):
+                        self.assertTrue(tick())
+                        self.assertFalse(any(out))
+                        self.assertFalse(b.started)
+                    self.assertTrue(tick())
+                    self.assertTrue(b.started)
+                    self.assertEqual(bytes(out),pcm[:len(out)])
+                    for _ in range(config.device_hop//BLOCK-1):
+                        self.assertTrue(tick())
+                    self.assertFalse(tick())
+                    self.assertFalse(any(out))
+                    self.assertIn("underrun",b.error)
+                    self.assertIsNone(b.software_delay_ms)
+                    # A second available hop permits the ordinary startup.
+                    b=AudioBuffers(channels,config,low_latency=True)
+                    b.output.put_nowait(pcm);b.output.put_nowait(pcm)
+                    self.assertTrue(tick());self.assertTrue(b.started)
+                    self.assertEqual(bytes(out),pcm[:len(out)])
+        for bad in (1,None,"yes"):
+            with self.assertRaises(ValueError):AudioBuffers(1,low_latency=bad)
+
     def test_transport(self):
         for channels in (1,2):
             b=AudioBuffers(channels);inp=bytes([1,0])*BLOCK;out=bytearray(BLOCK*channels*2)

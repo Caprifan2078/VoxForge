@@ -17,6 +17,7 @@ DEVICE_OVERLAP=DEVICE_RATE//5
 DEVICE_WINDOW=DEVICE_HOP+DEVICE_OVERLAP
 BLOCK=960
 BLOCKS_PER_HOP=DEVICE_HOP//BLOCK
+LOW_LATENCY_GUARD_MS=160
 # 147 samples at 22.05 kHz map to exactly 320 samples at 48 kHz.
 # Retain this FIR guard between hops rather than zero-padding every boundary.
 OUTPUT_RESAMPLE_CONTEXT=147
@@ -258,8 +259,11 @@ class LiveStrength:
 
 class AudioBuffers:
     """Bounded duplex transport; callback never runs inference or waits for worker."""
-    def __init__(self,channels,config=STABLE,output_level=None):
+    def __init__(self,channels,config=STABLE,output_level=None,*,low_latency=False):
         if channels not in (1,2):raise ValueError("Expected mono or stereo")
+        if type(low_latency)!=bool:raise ValueError("Invalid startup policy")
+        self.low_latency=low_latency
+        self.first_ready_block=None
         self.channels=channels;self.config=config;self.output_level=output_level
         self.output_resampler=OutputResampler()
         self.input=queue.Queue(maxsize=150)
@@ -290,8 +294,15 @@ class AudioBuffers:
         except queue.Full:
             self.error="Capture backlog; neural CPU too slow";return False
         if not self.started:
-            # Buffer two complete processed hops to absorb inference jitter.
-            if self.output.qsize()<2:return True
+            # Default: two processed hops. Experimental: one hop plus
+            # 160 ms of callback-clock guard; never publish dry input.
+            ready=self.output.qsize()
+            if ready<2:
+                if not self.low_latency or not ready:return True
+                if self.first_ready_block is None:
+                    self.first_ready_block=self.captured_blocks
+                if self.captured_blocks-self.first_ready_block<LOW_LATENCY_GUARD_MS//20:
+                    return True
             self.started=True
         if self.offset==len(self.current):
             try:self.current=self.output.get_nowait();self.offset=0
@@ -458,8 +469,9 @@ def _exchange_live_block(buffers,indata,outdata,frames,status,cancel):
     return True
 
 
-def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None,output_level=None,strength_control=None):
+def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,config=STABLE,match_volume=False,progress=None,output_level=None,strength_control=None,*,low_latency=False):
     """Actual mic -> selected output. Delayed prototype; requires physical testing."""
+    if type(low_latency)!=bool:raise ValueError("Invalid startup policy")
     import sounddevice as sd
     if not 0<strength<=1:raise ValueError("LIVE neural strength must be positive")
     if strength_control is not None and not isinstance(strength_control,LiveStrength):raise ValueError("Invalid live strength control")
@@ -488,7 +500,7 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     if cancel():return {"hops":0,"max_compute_seconds":0.}
     level=OutputLevel(gain) if output_level is None else output_level
     if not isinstance(level,OutputLevel):raise ValueError("Invalid output control")
-    buffers=AudioBuffers(channels,config,level)
+    buffers=AudioBuffers(channels,config,level,low_latency=low_latency)
     def convert_live(x,i):
         nonlocal stage_latest
         amount=strength if strength_control is None else strength_control.advance()
