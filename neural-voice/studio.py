@@ -400,7 +400,8 @@ def main(qa=None):
         if not path:status.set("Укажите папку моделей");return
         fixture=voices[0][2]
         candidates=sorted({1,min(2,os.cpu_count() or 1),default_threads})
-        busy=True;cancelled.clear();live_progress=None;stop_audio()
+        if not stop_audio_action():return
+        busy=True;cancelled.clear();live_progress=None
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled");stop.configure(state="normal")
         status.set("Калибровка CPU на встроенном образце, без микрофона…")
@@ -416,7 +417,8 @@ def main(qa=None):
         if busy:return
         path=vals["reference"].get()
         if not path:status.set("Выберите WAV-эталон");return
-        busy=True;cancelled.clear();stop_audio()
+        if not stop_audio_action():return
+        busy=True;cancelled.clear()
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled")
         status.set("Проверка локального WAV…")
@@ -442,7 +444,8 @@ def main(qa=None):
             if not dest:return
             if Path(dest).exists():raise ValueError("Выберите новое имя, существующая запись не заменяется")
         except Exception as e:status.set(str(e));return
-        busy=True;cancelled.clear();stop_audio()
+        if not stop_audio_action():return
+        busy=True;cancelled.clear()
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled");stop.configure(state="normal")
         status.set(f"● Запись {seconds} с…")
@@ -477,7 +480,8 @@ def main(qa=None):
         args={k:v.get() for k,v in vals.items()}
         amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();pooled=pooled_ref.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;method=selected_mix_method()
         if Path(args["output"]).exists() and not notice(root,"Сохранить","Заменить существующий выходной файл?",confirm=True):return
-        busy=True;cancelled.clear();stop_audio()
+        if not stop_audio_action():return
+        busy=True;cancelled.clear()
         for w in widgets:w.configure(state="disabled")
         stop.configure(state="normal");listen.configure(state="disabled")
         status.set("Модель преобразует голос на CPU…")
@@ -498,7 +502,8 @@ def main(qa=None):
         args={k:vals[k].get() for k in ("models","source","reference")};args["comparison"]=kind
         threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;amount=round(strength.get())/100;method=selected_mix_method()
         if kind=="clarity":speech_mode=True;wet=1.;level=True
-        busy=True;cancelled.clear();comparison_step=1;stop_audio()
+        if not stop_audio_action():return
+        busy=True;cancelled.clear();comparison_step=1
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled");stop.configure(state="normal")
         status.set("Сравнение: подготовка локальных вариантов…")
@@ -610,7 +615,8 @@ def main(qa=None):
             if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
             path=Path(vals["models"].get()).resolve();reference_path=vals["reference"].get()
         except Exception as e:status.set(str(e));return
-        busy=True;cancelled.clear();stop_audio()
+        if not stop_audio_action():return
+        busy=True;cancelled.clear()
         for w in widgets:w.configure(state="disabled")
         listen.configure(state="disabled");stop.configure(state="normal")
         live_progress=None
@@ -705,7 +711,10 @@ def main(qa=None):
     listen=ttk.Button(actions,text="Результат",command=lambda:play_file(last_output),state="disabled");listen.pack(side="left")
     def stop_audio_action():
         try:stop_audio()
-        except Exception as e:status.set("Не удалось остановить звук: "+str(e))
+        except Exception as e:
+            status.set("Не удалось остановить звук: "+str(e))
+            return False
+        return True
     def stop_audio():
         nonlocal playback_backend
         backend=playback_backend
@@ -763,7 +772,7 @@ def main(qa=None):
         # The prior 850x760 request was clamped by the window manager to 850x749.
         qa_resize(800,620,qa_large)
     def qa_start():
-        nonlocal busy
+        nonlocal busy,stop_audio
         try:
             capture=getattr(qa,"capture_default",None)
             if callable(capture):capture(root)
@@ -861,7 +870,27 @@ def main(qa=None):
             if selected_threads()!=1:raise AssertionError("CPU choice did not change")
             mix_method_choice.current(1);selected_mix_method();set_wet(50)
             clarity_mode.set(True)
-            consent.set(True);convert_btn.invoke()
+            consent.set(True)
+            # Inject a failure at the preview stop boundary, without opening
+            # any physical audio device. The real GUI must remain retryable.
+            original_stop=stop_audio
+            def unavailable_stop():
+                raise RuntimeError("QA preview backend stop failed")
+            stop_audio=unavailable_stop
+            try:
+                convert_btn.invoke()
+                if busy or convert_btn.instate(("disabled",)) or not stop.instate(("disabled",)):
+                    raise AssertionError("Preview stop failure stranded Studio")
+                if "QA preview backend stop failed" not in status.get():
+                    raise AssertionError("Preview stop failure was not displayed")
+                if Path(qa.output).exists() or not results.empty():
+                    raise AssertionError("Conversion started after failed preview stop")
+                check_reference()
+                if busy or convert_btn.instate(("disabled",)):
+                    raise AssertionError("Preview stop failure stranded reference inspection")
+            finally:
+                stop_audio=original_stop
+            convert_btn.invoke()
             if not busy or str(stop.cget("state"))!="normal":raise AssertionError("Conversion did not start")
             check_footer()
         except Exception as e:qa_finish(e)
@@ -954,14 +983,14 @@ def main(qa=None):
             status.set("Переключение доступно в полном Windows-комплекте.");return
         try:
             target=sibling_executable(sys.executable,"LIVE")
-            stop_audio()
+            if not stop_audio_action():return
             subprocess.Popen([str(target)],cwd=str(target.parent),shell=False)
         except (OSError,ValueError) as e:status.set(str(e));return
         root.destroy()
     def close():
         if busy:
             live_level.set(0);cancelled.set();status.set("Остановка запрошена; после завершения операции закройте окно");return
-        stop_audio();root.destroy()
+        if stop_audio_action():root.destroy()
     root.protocol("WM_DELETE_WINDOW",close)
     if qa is not None:
         root.after(100,lambda:qa_resize(650,500,qa_initial))
