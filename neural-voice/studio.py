@@ -21,7 +21,7 @@ from record_audio import microphone_wav
 from reference_quality import inspect_reference,trim_reference_edges
 from streaming import live_session, STABLE, FAST, RAPID, SHORT, CONTEXT_RAPID, OutputLevel, LiveStrength
 from cpu_calibration import calibrate,AutoThreads,live_calibration_key
-from audio_devices import list_devices,choices,choose_device,confirm_device,discord_pairs,cable_endpoint
+from audio_devices import list_devices,choices,choose_device,confirm_device,discord_pairs,cable_endpoint,confirm_live_route
 
 def sibling_executable(executable, target):
     from pathlib import Path
@@ -616,10 +616,9 @@ def main(qa=None):
         if route is None and not select_live_route():return
         try:
             devices=current_devices()
-            input_device,output_device=route
+            input_device,output_device=route;peer_device=discord_input
             try:
-                confirm_device(input_device,devices);confirm_device(output_device,devices)
-                if discord_input is not None:confirm_device(discord_input,devices)
+                confirm_live_route(input_device,output_device,devices,peer_device)
             except RuntimeError:
                 route=None;discord_input=None;route_status.set("Выход изменился — настройте заново");raise
             profile=(None,STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID)[profile_choice.current()]
@@ -654,7 +653,8 @@ def main(qa=None):
                 if cancelled.is_set():raise InterruptedError("LIVE cancelled before microphone opened")
                 model=get_model(path,chosen_threads,pooled,speech_mode)
                 devices=current_devices()
-                input_id=confirm_device(input_device,devices);output_id=confirm_device(output_device,devices)
+                input_id,output_id=confirm_live_route(input_device,output_device,devices,peer_device)
+                if cancelled.is_set():raise InterruptedError("LIVE cancelled before microphone opened")
                 stats=live_session(model,ref,input_id,output_id,cancelled.is_set,strength=amount,config=profile,gain=live_gain,match_volume=level_match,progress=publish_progress,output_level=live_level,strength_control=live_strength,low_latency=low_latency)
                 stats["cpu_threads"]=chosen_threads
                 stats["speech_mode"]=speech_mode

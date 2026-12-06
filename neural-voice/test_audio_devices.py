@@ -1,5 +1,5 @@
 import unittest
-from audio_devices import AudioDevice,list_devices,choices,confirm_device,discord_pairs,cable_endpoint,filter_devices
+from audio_devices import AudioDevice,list_devices,choices,confirm_device,discord_pairs,cable_endpoint,filter_devices,confirm_live_route
 class DeviceTests(unittest.TestCase):
     def setUp(self):
         self.hosts=[{"name":"WASAPI"},{"name":"MME"}]
@@ -40,6 +40,23 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual(cable_endpoint(' cable-c INPUT (VB-Audio)'),('CABLE-C','input'))
         self.assertIsNone(cable_endpoint('CABLE Inputs'))
         self.assertIsNone(cable_endpoint('Not CABLE Input'))
+    def test_route_revalidates_all_endpoints(self):
+        mic=AudioDevice(0,"Mic",0,"WASAPI",1,0)
+        out=AudioDevice(1,"CABLE Input",0,"WASAPI",0,2)
+        peer=AudioDevice(2,"CABLE Output",0,"WASAPI",2,0)
+        current=[mic,out,peer]
+        self.assertEqual(confirm_live_route(mic,out,current,peer),(0,1))
+        self.assertEqual(confirm_live_route(mic,out,current),(0,1))
+        for changed in ([mic,out],
+                        [mic,out,AudioDevice(2,"Other",0,"WASAPI",2,0)],
+                        [mic,out,peer,AudioDevice(3,"CABLE Output",0,"WASAPI",2,0)]):
+            with self.subTest(changed=changed):
+                with self.assertRaises(RuntimeError):confirm_live_route(mic,out,changed,peer)
+        for source,destination in ((out,peer),(mic,mic),(mic,self.devices[2])):
+            with self.subTest(source=source,destination=destination):
+                with self.assertRaises(RuntimeError):confirm_live_route(source,destination,current)
+        self.assertEqual(confirm_live_route(mic,out,current),(0,1))
+
     def test_empty(self):
         self.assertEqual(choices([],"input"),[])
         with self.assertRaises(ValueError):choices([],"wrong")
