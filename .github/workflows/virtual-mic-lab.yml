@@ -1,0 +1,56 @@
+name: VoxForge own virtual microphone WDK lab
+on:
+  push:
+    branches: ['lab/windows-capture-dsp-adapter-20261207']
+    paths: ['virtual-mic-lab/**', '.github/workflows/virtual-mic-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable-route:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_route_buffer.cpp -o /tmp/voxmic-test && /tmp/voxmic-test
+      - run: python3 -m py_compile virtual-mic-lab/stage_wdk.py
+  wdk-compile-only:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: microsoft/Windows-driver-samples
+          ref: bc620750290b6bd463a8168ade5e54255ab9cac7
+          path: upstream-wdk
+          persist-credentials: false
+      - name: Stage pinned source overlay
+        run: python virtual-mic-lab/stage_wdk.py upstream-wdk
+      - uses: microsoft/setup-msbuild@v2
+      - name: Restore upstream pinned x64 WDK and SDK
+        shell: pwsh
+        working-directory: upstream-wdk
+        run: |
+          [xml]$p = Get-Content packages.config
+          foreach ($n in @($p.packages.package | Where-Object {$_.id -like '*.arm64'})) { [void]$n.ParentNode.RemoveChild($n) }
+          $p.Save((Join-Path (Get-Location).Path 'packages.config'))
+          nuget restore .\packages.config -PackagesDirectory .\packages\
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile only, do not sign or install
+        shell: pwsh
+        working-directory: upstream-wdk
+        run: |
+          msbuild audio\simpleaudiosample\SimpleAudioSample.sln /m:2 /t:Main /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off /p:EnableInf2Cat=false /p:RunCodeAnalysis=false /verbosity:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $drivers = @(Get-ChildItem audio\simpleaudiosample -Recurse -Filter VoxForgeVirtualMicLab.sys)
+          if ($drivers.Count -lt 1) { throw 'No compiled VoxForge driver' }
+          New-Item -ItemType Directory -Path ..\wdk-report -Force | Out-Null
+          @("source=$env:GITHUB_SHA", "upstream=bc620750290b6bd463a8168ade5e54255ab9cac7", "status=COMPILE_ONLY_NOT_SIGNED_NOT_INSTALLED") | Set-Content ..\wdk-report\BUILD.txt
+          Get-FileHash $drivers[0].FullName -Algorithm SHA256 | Format-List | Out-File ..\wdk-report\SHA256.txt
+          Copy-Item LICENSE ..\wdk-report\LICENSE-Microsoft.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-VirtualMic-WDK-Compile-Report
+          path: wdk-report/
+          if-no-files-found: error

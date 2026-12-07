@@ -1,0 +1,37 @@
+#pragma once
+#include "vox_route_buffer.h"
+
+// Nonpaged state, one matching adapter pair. All operations serialized at
+// <= DISPATCH_LEVEL; no user pointers, allocation or file I/O here.
+static KSPIN_LOCK g_voxLock;
+static voxmic::RouteBuffer g_voxRoute{};
+void VoxInitializeRoute(){ KeInitializeSpinLock(&g_voxLock); }
+static bool VoxFormat(PWAVEFORMATEXTENSIBLE f,bool capture){
+    return f && f->Format.wFormatTag==WAVE_FORMAT_EXTENSIBLE &&
+        f->Format.cbSize>=sizeof(WAVEFORMATEXTENSIBLE)-sizeof(WAVEFORMATEX) &&
+        f->Format.nChannels==2 && f->Format.nSamplesPerSec==48000 &&
+        f->Format.wBitsPerSample==(capture?32:16) &&
+        f->Format.nBlockAlign==(capture?8:4) &&
+        f->Samples.wValidBitsPerSample==(capture?32:16) &&
+        IsEqualGUIDAligned(f->SubFormat,KSDATAFORMAT_SUBTYPE_PCM);
+}
+static void VoxStart(const void* adapter,const void* stream,bool capture,volatile LONG* blocked){
+    KIRQL old;KeAcquireSpinLock(&g_voxLock,&old);
+    if(!InterlockedCompareExchange(blocked,0,0))g_voxRoute.start(adapter,stream,capture);
+    KeReleaseSpinLock(&g_voxLock,old);
+}
+static void VoxStop(const void* stream){
+    KIRQL old;KeAcquireSpinLock(&g_voxLock,&old);g_voxRoute.stop(stream);KeReleaseSpinLock(&g_voxLock,old);
+}
+static void VoxDiscard(const void* adapter,const void* stream){
+    KIRQL old;KeAcquireSpinLock(&g_voxLock,&old);g_voxRoute.discard(adapter,stream);KeReleaseSpinLock(&g_voxLock,old);
+}
+static void VoxPush(const void* adapter,const void* stream,const unsigned char* src,ULONG bytes,volatile LONG* blocked){
+    KIRQL old;KeAcquireSpinLock(&g_voxLock,&old);
+    if(!InterlockedCompareExchange(blocked,0,0))g_voxRoute.push(adapter,stream,src,static_cast<unsigned>(bytes));
+    else g_voxRoute.stop(stream);
+    KeReleaseSpinLock(&g_voxLock,old);
+}
+static void VoxPull(const void* adapter,const void* stream,unsigned char* dst,ULONG bytes){
+    KIRQL old;KeAcquireSpinLock(&g_voxLock,&old);g_voxRoute.pull(adapter,stream,dst,static_cast<unsigned>(bytes));KeReleaseSpinLock(&g_voxLock,old);
+}

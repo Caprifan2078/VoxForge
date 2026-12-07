@@ -1,0 +1,136 @@
+"""Pinned WDK compile-only overlay; no installation or audio access.
+
+The original Microsoft sample is MS-PL. Retain its LICENSE and notices.
+"""
+import hashlib
+import pathlib
+import re
+import subprocess
+import sys
+
+REV = "bc620750290b6bd463a8168ade5e54255ab9cac7"
+BASE = "audio/simpleaudiosample/Source/Main/"
+PINS = {
+    "adapter.cpp": "a66ee5a29a74f39b8cfa38d920135c6f92f97d21",
+    "minwavertstream.h": "0124cab2d387349dabe8add64701fcbd86d5abdb",
+    "minwavertstream.cpp": "c189c9390838013b8b40183ecf874f5dacda82ae",
+    "SimpleAudioSample.inx": "db2b62c1e0c161b9562c838c14f74e58543d6c2d",
+    "Main.vcxproj": "b569da4df21ee8e4784d5260ad315cd5733a4631",
+}
+
+def replace_once(text, old, new):
+    if text.count(old) != 1:
+        raise ValueError("unexpected anchor: " + old[:100])
+    return text.replace(old, new, 1)
+
+def git(root, *args):
+    return subprocess.check_output(["git", "-C", str(root), *args])
+
+def original(root, name):
+    data = git(root, "show", REV + ":" + BASE + name)
+    actual = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+    if actual != PINS[name]:
+        raise ValueError("upstream blob changed: " + name)
+    return data.decode("utf-8").replace("\r\n", "\n")
+
+def body(part, new):
+    start = part.index("\n{")
+    end = part.index("\n}", start)
+    return part[:start] + "\n" + new + part[end+2:]
+
+def overlay(files):
+    files = dict(files)
+    inf = re.sub("SimpleAudioSample", "VoxForgeVirtualMicLab", files["SimpleAudioSample.inx"], flags=re.I)
+    for old,new in (
+        ('ProviderName = "TODO-Set-Provider"', 'ProviderName = "VoxForge Lab"'),
+        ('MfgName      = "TODO-Set-Manufacturer"', 'MfgName      = "VoxForge Lab"'),
+        ('MsCopyRight  = "TODO-Set-Copyright"', 'MsCopyRight  = "Microsoft sample; VoxForge lab modifications"'),
+        ("Virtual Audio Device (WDM) - Simple Audio Sample Driver", "VoxForge Virtual Audio Lab Driver"),
+        ("Virtual Audio Device (WDM) - Simple Audio Sample", "VoxForge Virtual Audio Lab"),
+        ("Simple Audio Sample Wave Speaker", "VoxForge Lab Input"),
+        ("Simple Audio Sample Topology Speaker", "VoxForge Lab Input"),
+        ("Simple Audio Sample Wave Microphone Array - Front", "VoxForge Lab Microphone"),
+        ("Simple Audio Sample Topology Microphone Array - Front", "VoxForge Lab Microphone"),
+    ):
+        inf = replace_once(inf,old,new)
+    # Never claim the original sample's DRM trust attributes.
+    inf = replace_once(inf, "[SignatureAttributes]\nVoxForgeVirtualMicLab.sys=SignatureAttributes.DRM\n\n[SignatureAttributes.DRM]\nDRMLevel=1300\n\n[SignatureAttributes.PETrust]\nPETrust=true\n\n", "")
+    if "ROOT\\VoxForgeVirtualMicLab" not in inf:
+        raise ValueError("missing isolated root ID")
+    files["SimpleAudioSample.inx"] = inf
+    project = files["Main.vcxproj"]
+    if project.count("<TargetName>SimpleAudioSample</TargetName>") != 4:
+        raise ValueError("unexpected target names")
+    files["Main.vcxproj"] = project.replace("<TargetName>SimpleAudioSample</TargetName>", "<TargetName>VoxForgeVirtualMicLab</TargetName>")
+    adapter = files["adapter.cpp"]
+    adapter = replace_once(adapter, '    DPF(D_VERBOSE, ("DoNotCreateDataFiles: %u", g_DoNotCreateDataFiles));', '    g_DoNotCreateDataFiles = 1; // lab never writes PCM files\n    DPF(D_VERBOSE, ("DoNotCreateDataFiles: %u", g_DoNotCreateDataFiles));')
+    adapter = replace_once(adapter, '    DPF(D_TERSE, ("[DriverEntry]"));', '    DPF(D_TERSE, ("[DriverEntry]"));\n    extern void VoxInitializeRoute();\n    VoxInitializeRoute();')
+    files["adapter.cpp"] = adapter
+    files["minwavertstream.h"] = replace_once(files["minwavertstream.h"], "    ULONG                       m_ulContentId;", "    ULONG                       m_ulContentId;\n    volatile LONG               m_voxBlocked;")
+    src = files["minwavertstream.cpp"]
+    src = replace_once(src, '#include "minwavertstream.h"', '#include "minwavertstream.h"\n#include "vox_wdk_route.h"')
+    src = replace_once(src, "    PAGED_CODE();\n    if (NULL != m_pMiniport)", "    PAGED_CODE();\n    VoxStop(this);\n    if (NULL != m_pMiniport)")
+    src = replace_once(src, "    m_ulContentId = 0;", "    m_ulContentId = 0;\n    m_voxBlocked = 0;")
+    src = replace_once(src, "    // Spew an event for a pin state change request from portcls", "    if (State_ != KSSTATE_RUN) VoxStop(this);\n    // Spew an event for a pin state change request from portcls")
+    src = replace_once(src, "        case KSSTATE_RUN:\n            // Start DMA", "        case KSSTATE_RUN:\n            if (VoxFormat(m_pWfExt,!!m_bCapture)) VoxStart(m_pMiniport->GetAdapterCommObj(),this,!!m_bCapture,&m_voxBlocked);\n            // Start DMA")
+    src = replace_once(src, "    // Convert ticks to 100ns units.\n    LONGLONG  hnsCurrentTime", "    if (!m_pDmaBuffer || !m_ulDmaBufferSize) return;\n    // Convert ticks to 100ns units.\n    LONGLONG  hnsCurrentTime")
+    src = replace_once(src, "        if (!g_DoNotCreateDataFiles)\n        {\n            // Read from buffer and write to a file.\n            ReadBytes(ByteDisplacement);\n        }", "        ReadBytes(ByteDisplacement); // bounded lab route only")
+    a = src.index("VOID CMiniportWaveRTStream::WriteBytes")
+    b = src.index("VOID CMiniportWaveRTStream::ReadBytes", a)
+    c = src.index('#pragma code_seg("PAGE")', b)
+    write_body = """{
+    if(!m_pDmaBuffer||!m_ulDmaBufferSize)return;
+    auto adapter=m_pMiniport->GetAdapterCommObj();
+    ULONG offset=static_cast<ULONG>(m_ullLinearPosition%m_ulDmaBufferSize);
+    if(!VoxFormat(m_pWfExt,true)||m_ulDmaBufferSize%8||offset%8||ByteDisplacement%8||
+       ByteDisplacement>m_ulDmaBufferSize||ByteDisplacement>2880u*8u){
+        VoxDiscard(adapter,this);RtlZeroMemory(m_pDmaBuffer,m_ulDmaBufferSize);return;
+    }
+    while(ByteDisplacement){
+        ULONG bytes=min(ByteDisplacement,m_ulDmaBufferSize-offset);
+        VoxPull(adapter,this,m_pDmaBuffer+offset,bytes);
+        offset=(offset+bytes)%m_ulDmaBufferSize;ByteDisplacement-=bytes;
+    }
+}"""
+    read_body = """{
+    if(!m_pDmaBuffer||!m_ulDmaBufferSize)return;
+    auto adapter=m_pMiniport->GetAdapterCommObj();
+    ULONG offset=static_cast<ULONG>(m_ullLinearPosition%m_ulDmaBufferSize);
+    if(!VoxFormat(m_pWfExt,false)||m_ulDmaBufferSize%4||offset%4||ByteDisplacement%4||
+       ByteDisplacement>m_ulDmaBufferSize||ByteDisplacement>2880u*4u){
+        VoxDiscard(adapter,this);return;
+    }
+    while(ByteDisplacement){
+        ULONG bytes=min(ByteDisplacement,m_ulDmaBufferSize-offset);
+        VoxPush(adapter,this,m_pDmaBuffer+offset,bytes,&m_voxBlocked);
+        offset=(offset+bytes)%m_ulDmaBufferSize;ByteDisplacement-=bytes;
+    }
+}"""
+    src = src[:a]+body(src[a:b],write_body)+body(src[b:c],read_body)+src[c:]
+    # Conservative permanent block on any nonzero content ID or restriction.
+    # This is not DRM compliance certification.
+    src = replace_once(src, '    DPF_ENTER(("[CMiniportWaveRTStream::SetContentId]"));',
+        '    DPF_ENTER(("[CMiniportWaveRTStream::SetContentId]"));\n'
+        '    if(!drmRights || contentId || drmRights->CopyProtect || drmRights->DigitalOutputDisable){\n'
+        '        InterlockedExchange(&m_voxBlocked,1);VoxStop(this);\n'
+        '    }\n'
+        '    if(!drmRights)return STATUS_INVALID_PARAMETER;')
+    files["minwavertstream.cpp"] = src
+    return files
+
+def stage(root):
+    if git(root, "rev-parse", "HEAD").decode().strip() != REV:
+        raise ValueError("wrong upstream checkout")
+    files = overlay({name: original(root, name) for name in PINS})
+    # All pins and transformation anchors must pass before writing anything.
+    for name, content in files.items():
+        (root/BASE/name).write_bytes(content.encode("utf-8"))
+    local = pathlib.Path(__file__).parent
+    for source,target in (("route_buffer.h","vox_route_buffer.h"),("wdk_route.h","vox_wdk_route.h")):
+        (root/BASE/target).write_bytes((local/source).read_bytes())
+    print("VOXMIC_STAGED", REV)
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: stage_wdk.py CHECKOUT")
+    stage(pathlib.Path(sys.argv[1]).resolve())
