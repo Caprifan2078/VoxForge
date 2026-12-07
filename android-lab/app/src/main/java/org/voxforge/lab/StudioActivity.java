@@ -253,8 +253,8 @@ public final class StudioActivity extends Activity {
                     if(!visible||cancel){VoiceShareProvider.discard(this,ready);return;}
                     Intent send=new Intent(Intent.ACTION_SEND).setType("audio/wav")
                         .putExtra(Intent.EXTRA_STREAM,ready)
-                        .setClipData(android.content.ClipData.newRawUri("VoxForge.wav",ready))
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    send.setClipData(android.content.ClipData.newRawUri("VoxForge.wav",ready));
                     try{startActivity(Intent.createChooser(send,"Поделиться голосом"));}
                     catch(android.content.ActivityNotFoundException ex){VoiceShareProvider.discard(this,ready);status.setText("Нет приложения для отправки WAV.");}
                 });

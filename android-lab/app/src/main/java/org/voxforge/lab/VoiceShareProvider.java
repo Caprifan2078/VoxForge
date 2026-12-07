@@ -24,7 +24,9 @@ public final class VoiceShareProvider extends ContentProvider {
         if(name==null||!name.matches("[a-f0-9]{32}\\.wav"))throw new FileNotFoundException("Invalid share name");
         File file=new File(folder(c),name);
         try{
-            if(!file.getCanonicalFile().equals(file.getAbsoluteFile())||!file.isFile()||
+            File canonical=file.getCanonicalFile();
+            File expected=new File(folder(c).getCanonicalFile(),name);
+            if(!canonical.equals(expected)||!file.isFile()||
                 file.length()<44||file.length()>LIMIT||System.currentTimeMillis()-file.lastModified()>TTL)
                 throw new FileNotFoundException("Share expired or unavailable");
         }catch(IOException ex){throw new FileNotFoundException("Share unavailable");}
