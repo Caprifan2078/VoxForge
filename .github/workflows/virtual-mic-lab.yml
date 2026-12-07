@@ -109,6 +109,17 @@ jobs:
           path: wdk-signing-input/
           retention-days: 7
           if-no-files-found: error
+      - name: Build unsigned attestation CAB and verify exact members
+        shell: pwsh
+        run: |
+          & virtual-mic-lab/prepare_attestation.ps1 -Package wdk-unsigned-stage -Pdb upstream-wdk/audio/simpleaudiosample/Source/Main/x64/Release/VoxForgeVirtualMicLab.pdb -Output wdk-attestation
+          Copy-Item wdk-report/LICENSE-Microsoft.txt wdk-attestation/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-UNSIGNED-attestation-CAB-NOT-FOR-INSTALLATION
+          path: wdk-attestation/
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always() && hashFiles('wdk-report/BUILD.txt') != ''
         with:
