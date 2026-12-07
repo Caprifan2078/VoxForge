@@ -12,8 +12,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 18
     env:
-      CLASSIC_RUN: '47743678809'
-      CLASSIC_SHA: a3fa54f1b20d4f8e0e02c63a6d1f4fe43c7f7a2b
+      CLASSIC_RUN: '47820526668'
+      CLASSIC_SHA: cf9469975e64cb61fcc3ddc8f8c21452cfabb97d
       NEURAL_RUN: '47720531677'
       NEURAL_SHA: 2fa745eba62f545ac31c1da9b7c772fb119a6cb4
     steps:
@@ -86,6 +86,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           function Check-Window($name) {
             $dir=(Resolve-Path "kit/VoxForge-$name").Path
+            $timer=[System.Diagnostics.Stopwatch]::StartNew()
             $process=Start-Process -FilePath "$dir/VoxForge-$name.exe" -WorkingDirectory $dir -PassThru
             try {
               $deadline=(Get-Date).AddSeconds(90)
@@ -96,7 +97,9 @@ jobs:
                 if ((Get-Date) -ge $deadline) { throw "$name window not detected" }
                 Start-Sleep -Milliseconds 250
               } while ($true)
+              $timer.Stop()
               Write-Host "PACKAGED_WINDOW_PASS $name : $($process.MainWindowTitle)"
+              Write-Host "PACKAGED_STARTUP_MS $name $($timer.ElapsedMilliseconds)"
               if (-not $process.CloseMainWindow()) { throw "$name did not accept close" }
               if (-not $process.WaitForExit(20000)) { throw "$name did not exit" }
               if ($process.ExitCode -ne 0) { throw "$name exit code $($process.ExitCode)" }
