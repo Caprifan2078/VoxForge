@@ -91,8 +91,11 @@ class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjec
     }
     std::mutex controlMutex_; // Non-RT methods only; never acquired in APOProcess.
     bool armed_=false;
-    HANDLE effectsEvent_=nullptr; // Owned duplicate, control thread only.
-    void notifyEffects() noexcept {if(effectsEvent_)SetEvent(effectsEvent_);}
+    HANDLE effectsEvent_=nullptr,controllableEvent_=nullptr; // Separate owned subscriptions.
+    void notifyEffects() noexcept {
+        if(effectsEvent_)SetEvent(effectsEvent_);
+        if(controllableEvent_)SetEvent(controllableEvent_);
+    }
     std::atomic<bool> faulted_{false};
     void fault() noexcept {faulted_.store(true,std::memory_order_release);if(host_)api_.stop(host_);}
     int pitch_=-50,formant_=-30,mix_=0,effect_=0;
@@ -115,6 +118,7 @@ class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjec
     ~Prototype(){
         if(endpoint_)endpoint_->Release();
         if(effectsEvent_)CloseHandle(effectsEvent_);
+        if(controllableEvent_)CloseHandle(controllableEvent_);
         if(host_)api_.destroy(host_);
         if(ownedModule_)FreeLibrary(ownedModule_);
         --serverObjects;
@@ -186,8 +190,8 @@ public:
             list->state=systemState()==3&&allowed?
                 AUDIO_SYSTEMEFFECT_STATE_ON:AUDIO_SYSTEMEFFECT_STATE_OFF;
         }
-        if(effectsEvent_)CloseHandle(effectsEvent_);
-        effectsEvent_=copy;*effects=list;*count=list?1:0;return S_OK;
+        if(controllableEvent_)CloseHandle(controllableEvent_);
+        controllableEvent_=copy;*effects=list;*count=list?1:0;return S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetAudioSystemEffectState(GUID id,AUDIO_SYSTEMEFFECT_STATE state) override {
         std::lock_guard<std::mutex> guard(controlMutex_);
@@ -243,6 +247,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE StopVoice() override {
         std::lock_guard<std::mutex> guard(controlMutex_);
+        if(endpoint_||rawMode_||discoveryOnly_||!initialized_)return E_UNEXPECTED;
         const bool changed=armed_;armed_=false;
         if(systemMode_){publishState(0);lease_.off();}
         else if(host_)api_.stop(host_);
@@ -256,39 +261,52 @@ public:
         APOInitBaseStruct header{};
         std::memcpy(&header,data,sizeof(header));
         if(header.cbSize!=size||!IsEqualGUID(header.clsid,labClsid))return E_INVALIDARG;
-        // Validate the SDK payload without retaining or dereferencing host pointers.
-        // Endpoint identity, property-store settings and service activation
-        // are not implemented yet; this is only an isolated initialization gate.
-        bool discovery=false;
+        // Validate before publishing state. An unsuccessful Initialize can
+        // be retried without retaining endpoint references or RAW flags.
+        bool discovery=false,system=false,passthrough=false;
+        IMMDeviceCollection* collection=nullptr;
         if(size==sizeof(APOInitSystemEffects3)){
             APOInitSystemEffects3 payload{};
             std::memcpy(&payload,data,sizeof(payload));
             if(payload.InitializeForDiscoveryOnly!=TRUE&&payload.InitializeForDiscoveryOnly!=FALSE)return E_INVALIDARG;
             discovery=payload.InitializeForDiscoveryOnly==TRUE;
-            systemMode_=true;rawMode_=IsEqualGUID(payload.AudioProcessingMode,rawModeId);
-            if(payload.pDeviceCollection&&!discovery&&!rawMode_){
-                // The system owns the collection; retain only the last capture endpoint.
-                IMMDevice* endpoint=nullptr;auto hr=voxlease::lastCapture(payload.pDeviceCollection,&endpoint);
-                if(FAILED(hr))return hr;
-                endpoint_=endpoint;
-                IPropertyStore* store=nullptr;
-                if(SUCCEEDED(voxlease::openReadOnly(endpoint_,&store))&&store){
-                    voxlease::Command cmd;auto now=GetTickCount64();
-                    if(voxlease::read(store,now,cmd)==S_OK)applyLease(cmd,now);
-                    store->Release();
-                }
-            }
+            system=true;passthrough=IsEqualGUID(payload.AudioProcessingMode,rawModeId);
+            collection=payload.pDeviceCollection;
+            if(payload.pServiceProvider&&!collection)return E_INVALIDARG;
         }else if(size==sizeof(APOInitSystemEffects2)){
             APOInitSystemEffects2 payload{};
             std::memcpy(&payload,data,sizeof(payload));
             if(payload.pReserved!=nullptr||
                (payload.InitializeForDiscoveryOnly!=TRUE&&payload.InitializeForDiscoveryOnly!=FALSE))return E_INVALIDARG;
             discovery=payload.InitializeForDiscoveryOnly==TRUE;
+            collection=payload.pDeviceCollection;
+            // Windows 8.1/10 endpoint: no supported CAPX control channel.
+            // Never install a default-silent filter on a live microphone.
+            if(collection||payload.pAPOEndpointProperties||payload.pAPOSystemEffectsProperties)
+                system=passthrough=true;
         }else{
             APOInitSystemEffects payload{};
             std::memcpy(&payload,data,sizeof(payload));
             if(payload.pReserved!=nullptr)return E_INVALIDARG;
+            collection=payload.pDeviceCollection;
+            if(collection||payload.pAPOEndpointProperties||payload.pAPOSystemEffectsProperties)
+                system=passthrough=true;
         }
+        IMMDevice* bound=nullptr;
+        if(collection){
+            auto hr=voxlease::lastCapture(collection,&bound);
+            if(FAILED(hr))return hr;
+        }
+        systemMode_=system;rawMode_=passthrough;
+        if(bound&&!discovery&&!passthrough){
+            endpoint_=bound;
+            IPropertyStore* store=nullptr;
+            if(SUCCEEDED(voxlease::openReadOnly(endpoint_,&store))&&store){
+                voxlease::Command cmd;auto now=GetTickCount64();
+                if(voxlease::read(store,now,cmd)==S_OK)applyLease(cmd,now);
+                store->Release();
+            }
+        }else if(bound)bound->Release();
         discoveryOnly_=discovery;initialized_=true;return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Reset() override {
@@ -674,7 +692,10 @@ bool runCapx(IAudioProcessingObject* p,IAudioMediaType* fmt,bool raw){
     if(FAILED(p->GetLatency(&latency))||latency!=(raw?0:600000))return fail(__LINE__);
     struct CloseEvent{void operator()(void* h)const noexcept{if(h)CloseHandle(h);}};
     std::unique_ptr<void,CloseEvent> event(CreateEventW(nullptr,FALSE,FALSE,nullptr));
-    if(!event)return fail(__LINE__);
+    std::unique_ptr<void,CloseEvent> legacyEvent(CreateEventW(nullptr,FALSE,FALSE,nullptr));
+    if(!event||!legacyEvent)return fail(__LINE__);
+    LPGUID active=nullptr;UINT activeCount=99;
+    if(FAILED(fx->GetEffectsList(&active,&activeCount,legacyEvent.get()))||active||activeCount)return fail(__LINE__);
     auto list=[&](bool on,bool controllable){
         AUDIO_SYSTEMEFFECT* items=nullptr;UINT count=99;
         auto hr=fx->GetControllableSystemEffectsList(&items,&count,event.get());
@@ -703,15 +724,15 @@ bool runCapx(IAudioProcessingObject* p,IAudioMediaType* fmt,bool raw){
         std::puts("APO_CAPX_RAW_PASS");return true;
     }
     if(FAILED(cfg->UnlockForProcess())||FAILED(voice->Arm(-50,-30,0,0))||
-       WaitForSingleObject(event.get(),0)!=WAIT_OBJECT_0||!list(true,true)||
+       WaitForSingleObject(event.get(),0)!=WAIT_OBJECT_0||WaitForSingleObject(legacyEvent.get(),0)!=WAIT_OBJECT_0||!list(true,true)||
        FAILED(cfg->LockForProcess(1,&ptr,1,&ptr)))return fail(__LINE__);
     for(int i=0;i<40;++i)if(!process())return fail(__LINE__);
     if(zeros()||dry())return fail(__LINE__);
     if(fx->SetAudioSystemEffectState(GUID{},AUDIO_SYSTEMEFFECT_STATE_OFF)!=HRESULT_FROM_WIN32(ERROR_NOT_FOUND))return fail(__LINE__);
     if(FAILED(fx->SetAudioSystemEffectState(voiceEffectId,AUDIO_SYSTEMEFFECT_STATE_OFF))||
-       WaitForSingleObject(event.get(),0)!=WAIT_OBJECT_0||!list(false,true)||!process()||!dry())return fail(__LINE__);
+       WaitForSingleObject(event.get(),0)!=WAIT_OBJECT_0||WaitForSingleObject(legacyEvent.get(),0)!=WAIT_OBJECT_0||!list(false,true)||!process()||!dry())return fail(__LINE__);
     if(FAILED(fx->SetAudioSystemEffectState(voiceEffectId,AUDIO_SYSTEMEFFECT_STATE_ON))||
-       WaitForSingleObject(event.get(),0)!=WAIT_OBJECT_0||!list(true,true)||!process()||dry()||zeros())return fail(__LINE__);
+       WaitForSingleObject(event.get(),0)!=WAIT_OBJECT_0||WaitForSingleObject(legacyEvent.get(),0)!=WAIT_OBJECT_0||!list(true,true)||!process()||dry()||zeros())return fail(__LINE__);
     if(FAILED(voice->StopVoice())||!list(false,false)||!process()||!dry()||
        fx->SetAudioSystemEffectState(voiceEffectId,AUDIO_SYSTEMEFFECT_STATE_ON)!=E_UNEXPECTED)return fail(__LINE__);
     // Fault must remain silent, even on dry path, until explicit rearm.
@@ -825,7 +846,15 @@ bool runLeaseEndpoint(IAudioProcessingObject* p,IAudioMediaType* fmt){
     ComPtr<IAudioProcessingObjectRT> rt(rt0);
     APOInitSystemEffects3 init{};init.APOInit.cbSize=sizeof(init);init.APOInit.clsid=labClsid;
     init.pDeviceCollection=collection.get();
-    if(FAILED(p->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init)))||voice->Arm(-50,-30,0,0)!=E_UNEXPECTED)return fail(__LINE__);
+    // Failed render binding must not poison later capture initialization.
+    ComPtr<IMMDeviceCollection> renderCollection(new(std::nothrow) MemoryCollection(render.get()));
+    if(!renderCollection)return fail(__LINE__);
+    init.pDeviceCollection=renderCollection.get();
+    init.AudioProcessingMode=rawModeId;
+    if(p->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init))!=E_INVALIDARG)return fail(__LINE__);
+    init.pDeviceCollection=collection.get();init.AudioProcessingMode=GUID{};
+    if(FAILED(p->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init)))||
+       voice->Arm(-50,-30,0,0)!=E_UNEXPECTED||voice->StopVoice()!=E_UNEXPECTED)return fail(__LINE__);
     APO_NOTIFICATION_DESCRIPTOR* descs=nullptr;DWORD count=0;
     if(FAILED(notify->GetApoNotificationRegistrationInfo(&descs,&count))||!descs||count!=1)return fail(__LINE__);
     const bool registered=descs->type==APO_NOTIFICATION_TYPE_SYSTEM_EFFECTS_PROPERTY_CHANGE&&
@@ -881,6 +910,48 @@ bool runLeaseEndpoint(IAudioProcessingObject* p,IAudioMediaType* fmt){
     if(!write(false,0))return fail(__LINE__);notify->HandleNotification(&notification);
     if(!process(8)||!dry()||FAILED(cfg->UnlockForProcess()))return fail(__LINE__);
     std::puts("APO_LEASE_ENDPOINT_PASS");return true;
+}
+bool runLegacyEndpoint(IAudioProcessingObject* p,IAudioMediaType* fmt,bool v2){
+    if(!p)return false;ComPtr<IAudioProcessingObject> owner(p);
+    auto fail=[](int line){std::printf("LEGACY_ENDPOINT_FAIL %d\n",line);return false;};
+    IPropertyStore* s=nullptr;
+    if(FAILED(PSCreateMemoryPropertyStore(__uuidof(IPropertyStore),reinterpret_cast<void**>(&s))))return fail(__LINE__);
+    ComPtr<IPropertyStore> store(s);
+    ComPtr<IMMDevice> endpoint(new(std::nothrow) MemoryEndpoint(s,L"legacy-capture"));
+    if(!endpoint)return fail(__LINE__);
+    ComPtr<IMMDeviceCollection> collection(new(std::nothrow) MemoryCollection(endpoint.get()));
+    if(!collection)return fail(__LINE__);
+    HRESULT hr;
+    if(v2){
+        APOInitSystemEffects2 init{};init.APOInit.cbSize=sizeof(init);init.APOInit.clsid=labClsid;init.pDeviceCollection=collection.get();
+        hr=p->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init));
+    }else{
+        APOInitSystemEffects init{};init.APOInit.cbSize=sizeof(init);init.APOInit.clsid=labClsid;init.pDeviceCollection=collection.get();
+        hr=p->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init));
+    }
+    HNSTIME latency=-1;
+    if(FAILED(hr)||FAILED(p->GetLatency(&latency))||latency!=0)return fail(__LINE__);
+    IVoxLabVoiceControl* v=nullptr;IAudioProcessingObjectConfiguration* c=nullptr;IAudioProcessingObjectRT* r=nullptr;
+    if(FAILED(p->QueryInterface(__uuidof(IVoxLabVoiceControl),reinterpret_cast<void**>(&v))))return fail(__LINE__);
+    ComPtr<IVoxLabVoiceControl> voice(v);
+    if(v->Arm(-50,-30,0,0)!=E_UNEXPECTED||v->StopVoice()!=E_UNEXPECTED)return fail(__LINE__);
+    if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObjectConfiguration),reinterpret_cast<void**>(&c))))return fail(__LINE__);
+    ComPtr<IAudioProcessingObjectConfiguration> cfg(c);
+    if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObjectRT),reinterpret_cast<void**>(&r))))return fail(__LINE__);
+    ComPtr<IAudioProcessingObjectRT> rt(r);
+    APO_CONNECTION_DESCRIPTOR desc{};desc.pFormat=fmt;desc.u32MaxFrameCount=480;
+    APO_CONNECTION_DESCRIPTOR* ptr=&desc;
+    if(FAILED(c->LockForProcess(1,&ptr,1,&ptr)))return fail(__LINE__);
+    const auto samples=480*supportedChannels(fmt);
+    std::array<float,960> x{},y{};for(UINT32 i=0;i<samples;++i)x[i]=.25f*std::sin(float(i+1)*.063f);
+    APO_CONNECTION_PROPERTY src{},dst{};src.pBuffer=reinterpret_cast<UINT_PTR>(x.data());dst.pBuffer=reinterpret_cast<UINT_PTR>(y.data());
+    src.u32ValidFrameCount=480;src.u32BufferFlags=BUFFER_VALID;
+    APO_CONNECTION_PROPERTY *sp=&src,*dp=&dst;r->APOProcess(1,&sp,1,&dp);
+    if(dst.u32ValidFrameCount!=480||dst.u32BufferFlags!=BUFFER_VALID||!std::equal(x.begin(),x.begin()+samples,y.begin()))return fail(__LINE__);
+    src.u32BufferFlags=BUFFER_SILENT;src.pBuffer=0;r->APOProcess(1,&sp,1,&dp);
+    if(dst.u32BufferFlags!=BUFFER_SILENT||!std::all_of(y.begin(),y.begin()+samples,[](float a){return a==0.f;}))return fail(__LINE__);
+    if(FAILED(c->UnlockForProcess()))return fail(__LINE__);
+    std::puts(v2?"APO_LEGACY2_PASSTHROUGH_PASS":"APO_LEGACY1_PASSTHROUGH_PASS");return true;
 }
 bool runFactory(const wchar_t* path,IAudioMediaType* good,IAudioMediaType* bad){
     HMODULE m=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -993,7 +1064,9 @@ int wmain(int argc,wchar_t** argv){
     if(ok)ok=runCapx(new(std::nothrow) Prototype(api),good,false)&&
         runCapx(new(std::nothrow) Prototype(api),stereo,false)&&
         runCapx(new(std::nothrow) Prototype(api),good,true)&&
-        runLeaseEndpoint(new(std::nothrow) Prototype(api),stereo);
+        runLeaseEndpoint(new(std::nothrow) Prototype(api),stereo)&&
+        runLegacyEndpoint(new(std::nothrow) Prototype(api),good,false)&&
+        runLegacyEndpoint(new(std::nothrow) Prototype(api),stereo,true);
     FreeLibrary(m);
     if(ok){
         wchar_t dll[32768]{};
