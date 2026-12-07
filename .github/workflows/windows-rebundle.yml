@@ -1,0 +1,138 @@
+name: VoxForge verified Windows re-bundle
+on:
+  push:
+    branches: ['lab/windows-capture-dsp-adapter-20261207']
+    paths: ['.github/workflows/windows-rebundle.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bundle:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      CLASSIC_RUN: '47742295824'
+      CLASSIC_SHA: ac857cd87b5eb0018ba3426c90c3dc91fe426039
+      NEURAL_RUN: '47720531677'
+      NEURAL_SHA: 2fa745eba62f545ac31c1da9b7c772fb119a6cb4
+    steps:
+      - name: Require exact successful source runs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($src in @(@{id=$env:CLASSIC_RUN;sha=$env:CLASSIC_SHA},@{id=$env:NEURAL_RUN;sha=$env:NEURAL_SHA})) {
+            $deadline = (Get-Date).AddMinutes(8)
+            do {
+              $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$($src.id)" | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or $run.head_sha -ne $src.sha) { throw "Source run identity mismatch" }
+              if ($run.status -eq 'completed') { break }
+              if ((Get-Date) -ge $deadline) { throw "Source CI incomplete" }
+              Start-Sleep -Seconds 15
+            } while ($true)
+            if ($run.conclusion -ne 'success') { throw "Source CI failed: $($src.id)" }
+            Write-Host "Verified run $($src.id) at $($src.sha)"
+          }
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-LIVE-Windows-x64
+          path: classic
+          run-id: ${{ env.CLASSIC_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Neural-Windows-x64
+          path: neural
+          run-id: ${{ env.NEURAL_RUN }}
+          github-token: ${{ github.token }}
+      - name: Verify hashes and package layout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Verify-Zip($zip,$record) {
+            $m = [regex]::Match((Get-Content $record -Raw),'(?im)^\s*Hash\s*:\s*([0-9a-f]{64})\s*$')
+            if (-not $m.Success) { throw "Missing SHA256 record: $record" }
+            $actual = (Get-FileHash $zip -Algorithm SHA256).Hash
+            if ($actual -ne $m.Groups[1].Value) { throw "SHA256 mismatch: $zip" }
+            return $actual
+          }
+          $classicHash = Verify-Zip classic/VoxForge-LIVE-Windows-x64.zip classic/SHA256-Windows.txt
+          $neuralHash = Verify-Zip neural/VoxForge-Neural-Windows-x64.zip neural/SHA256-Neural.txt
+          New-Item -ItemType Directory -Path kit | Out-Null
+          Expand-Archive classic/VoxForge-LIVE-Windows-x64.zip kit
+          Expand-Archive neural/VoxForge-Neural-Windows-x64.zip kit
+          foreach ($name in @('LIVE','Neural')) {
+            if (-not (Test-Path "kit/VoxForge-$name/VoxForge-$name.exe")) { throw "Missing $name executable" }
+            if (-not (Test-Path "kit/VoxForge-$name/_internal")) { throw "Missing $name runtime" }
+          }
+          foreach ($file in @('test-voice.wav')) {
+            if (-not (Test-Path "kit/VoxForge-LIVE/$file")) { throw "Missing Classic test speech" }
+          }
+          foreach ($file in @('ref_encoder.onnx','converter.onnx')) {
+            if (-not (Test-Path "kit/VoxForge-Neural/models/$file")) { throw "Missing neural model" }
+          }
+          if ((Get-ChildItem kit/VoxForge-Neural/voice-gallery/*-reference.wav).Count -ne 14 -or (Get-ChildItem kit/VoxForge-Neural/voice-gallery/*-preview.wav).Count -ne 14) { throw "Missing voice gallery" }
+          $manifest = @{
+            classic = @{run=$env:CLASSIC_RUN;commit=$env:CLASSIC_SHA;sha256=$classicHash}
+            neural = @{run=$env:NEURAL_RUN;commit=$env:NEURAL_SHA;sha256=$neuralHash}
+            limitations = @('Unsigned preview','No physical microphone/Discord verification','No system APO included')
+          }
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content kit/BUILD.json -Encoding utf8
+      - name: Launch both actual packaged applications
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Check-Window($name) {
+            $dir=(Resolve-Path "kit/VoxForge-$name").Path
+            $process=Start-Process -FilePath "$dir/VoxForge-$name.exe" -WorkingDirectory $dir -PassThru
+            try {
+              $deadline=(Get-Date).AddSeconds(90)
+              do {
+                $process.Refresh()
+                if ($process.HasExited) { throw "$name exited before window: $($process.ExitCode)" }
+                if ($process.MainWindowHandle -ne 0 -and $process.MainWindowTitle -like '*VoxForge*') { break }
+                if ((Get-Date) -ge $deadline) { throw "$name window not detected" }
+                Start-Sleep -Milliseconds 250
+              } while ($true)
+              Write-Host "PACKAGED_WINDOW_PASS $name : $($process.MainWindowTitle)"
+              if (-not $process.CloseMainWindow()) { throw "$name did not accept close" }
+              if (-not $process.WaitForExit(20000)) { throw "$name did not exit" }
+              if ($process.ExitCode -ne 0) { throw "$name exit code $($process.ExitCode)" }
+            } finally {
+              if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
+            }
+          }
+          Check-Window LIVE
+          Check-Window Neural
+      - name: Create complete portable preview
+        shell: pwsh
+        run: |
+          @'
+          @echo off
+          cd /d "%~dp0VoxForge-LIVE"
+          start "" "VoxForge-LIVE.exe"
+          '@ | Set-Content kit/Start-VoxForge.cmd -Encoding ascii
+          @'
+          @echo off
+          cd /d "%~dp0VoxForge-Neural"
+          start "" "VoxForge-Neural.exe"
+          '@ | Set-Content kit/Start-Neural.cmd -Encoding ascii
+          @'
+          Распакуйте весь архив. Start-VoxForge.cmd — Classic, Start-Neural.cmd — ИИ-студия.
+          Для теста голоса в Classic аудиокабель не нужен. Для Discord пока нужен совместимый виртуальный кабель, установленный отдельно.
+          Обе папки должны оставаться рядом. Системный APO в комплект не входит.
+          BUILD.json содержит точные исходные коммиты и контрольные суммы двух компонентов.
+          Экспериментальная неподписанная сборка. Физические аудиоустройства не проверены.
+          '@ | Set-Content kit/START.txt -Encoding utf8
+          Compress-Archive -Path kit/* -DestinationPath VoxForge-Complete-Preview-Windows-x64.zip
+          Get-FileHash VoxForge-Complete-Preview-Windows-x64.zip -Algorithm SHA256 | Format-List | Out-File SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Complete-Preview-Windows-x64
+          path: |
+            VoxForge-Complete-Preview-Windows-x64.zip
+            SHA256.txt
+            kit/BUILD.json
+          if-no-files-found: error
