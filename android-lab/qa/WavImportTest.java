@@ -52,6 +52,23 @@ public final class WavImportTest {
         }catch(InterruptedIOException expected){
             req(extended.length-source.available()<131072,"metadata cancellation too late");
         }
+        // A real file stream can seek beyond EOF; skipBytes alone cannot prove chunk integrity.
+        File disk=Files.createTempFile("vox-riff-tail",".wav").toFile();
+        try{
+            Files.write(disk.toPath(),extended);
+            try(InputStream in=new FileInputStream(disk)){
+                req(WavImport.convert(in,raw,()->false)==1,"valid trailing chunk");
+            }
+            for(int length:new int[]{small.length+8+1,extended.length-1}){
+                Files.write(disk.toPath(),java.util.Arrays.copyOf(extended,length));
+                Files.write(raw.toPath(),new byte[]{1,2,3});
+                try(InputStream in=new FileInputStream(disk)){
+                    try{WavImport.convert(in,raw,()->false);throw new AssertionError("truncated disk metadata accepted");}
+                    catch(EOFException expected){}
+                }
+                req(java.util.Arrays.equals(Files.readAllBytes(raw.toPath()),new byte[]{1,2,3}),"invalid input overwrote raw");
+            }
+        }finally{disk.delete();}
         // Direct 48 kHz PCM copying is cancellable too.
         java.util.concurrent.atomic.AtomicInteger checks=new java.util.concurrent.atomic.AtomicInteger();
         try{
