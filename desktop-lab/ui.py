@@ -78,27 +78,31 @@ class Choice(ttk.Button):
         parent=self.winfo_toplevel()
         d=tk.Toplevel(parent,background="#141e2b")
         self._dialog=d;d.title(self._title);d.transient(parent)
-        d.resizable(True,True);d.geometry("600x420");d.minsize(360,270)
+        d.resizable(True,True);d.geometry("600x460");d.minsize(440,360)
         panel=ttk.Frame(d,padding=16);panel.pack(fill="both",expand=True)
-        ttk.Label(panel,text=self._title,font=("Segoe UI",18,"bold")).pack(anchor="w")
-        ttk.Label(panel,text="Найдите нужный вариант и подтвердите выбор.",foreground="#a4b7ca").pack(anchor="w",pady=(4,8))
-        query=tk.StringVar(master=d);entry=ttk.Entry(panel,textvariable=query);entry.pack(fill="x",pady=(0,8))
-        area=ttk.Frame(panel);area.pack(fill="both",expand=True)
+        panel.columnconfigure(0,weight=1);panel.rowconfigure(3,weight=1)
+        ttk.Label(panel,text=self._title,font=("Segoe UI",18,"bold")).grid(row=0,column=0,sticky="w")
+        ttk.Label(panel,text="Найдите нужный вариант и подтвердите выбор.",foreground="#a4b7ca").grid(row=1,column=0,sticky="w",pady=(4,8))
+        query=tk.StringVar(master=d);entry=ttk.Entry(panel,textvariable=query);entry.grid(row=2,column=0,sticky="ew",pady=(0,8))
+        area=ttk.Frame(panel);area.grid(row=3,column=0,sticky="nsew")
         devices=bool(self._values) and all(device_parts(v) is not None for v in self._values)
         if devices:
             rows=ttk.Treeview(area,style="VoxDevices.Treeview",columns=("name","api","id"),show="headings",selectmode="browse",height=6)
             for column,label,width,stretch in (("name","Устройство",320,True),("api","Аудио API",120,False),("id","ID",52,False)):
                 rows.heading(column,text=label);rows.column(column,width=width,minwidth=width//2,stretch=stretch)
         else:
-            rows=tk.Listbox(area,exportselection=False,background="#202b3b",foreground="#edf5fb",selectbackground="#147c70",selectforeground="#ffffff",font=("Segoe UI",11),borderwidth=0,highlightthickness=0,activestyle="none",width=1)
+            rows=tk.Listbox(area,exportselection=False,background="#202b3b",foreground="#edf5fb",selectbackground="#147c70",selectforeground="#ffffff",font=("Segoe UI",11),borderwidth=0,highlightthickness=0,activestyle="none",width=1,height=4)
         vertical=ttk.Scrollbar(area,command=rows.yview);horizontal=ttk.Scrollbar(area,orient="horizontal",command=rows.xview)
         rows.configure(yscrollcommand=vertical.set,xscrollcommand=horizontal.set)
         area.columnconfigure(0,weight=1);area.rowconfigure(0,weight=1)
-        rows.grid(row=0,column=0,sticky="nsew");vertical.grid(row=0,column=1,sticky="ns");horizontal.grid(row=1,column=0,sticky="ew")
-        count=tk.StringVar(master=d);ttk.Label(panel,textvariable=count,foreground="#a4b7ca").pack(anchor="w",pady=4)
+        rows.grid(row=0,column=0,sticky="nsew");vertical.grid(row=0,column=1,sticky="ns");
+        if devices:horizontal.grid(row=1,column=0,sticky="ew")
+        count=tk.StringVar(master=d);ttk.Label(panel,textvariable=count,foreground="#a4b7ca").grid(row=4,column=0,sticky="w",pady=4)
         indices=[]
         detail=tk.StringVar(master=d)
-        ttk.Label(panel,textvariable=detail,foreground="#b7c8d8",wraplength=530).pack(anchor="w",fill="x",pady=(0,8))
+        detail_label=ttk.Label(panel,textvariable=detail,foreground="#b7c8d8",wraplength=530)
+        detail_label.grid(row=5,column=0,sticky="ew",pady=(0,8))
+        panel.bind("<Configure>",lambda event:detail_label.configure(wraplength=max(200,event.width-8)))
         previous_grab=parent.grab_current()
         def dismiss():
             self._dialog=None;self._dismiss=None
@@ -114,7 +118,7 @@ class Choice(ttk.Button):
             index=selected_index()
             if index is None:return
             dismiss();self.select(index)
-        actions=ttk.Frame(panel);actions.pack(fill="x")
+        actions=ttk.Frame(panel);actions.grid(row=6,column=0,sticky="ew")
         ttk.Button(actions,text="Отмена",command=dismiss).pack(side="right")
         ok=ttk.Button(actions,text="Выбрать",style="Live.TButton",command=apply);ok.pack(side="right",padx=8)
         def selected_index():
@@ -155,8 +159,8 @@ class Choice(ttk.Button):
         self._dismiss=dismiss
         d.bind("<Escape>",lambda _:dismiss());d.protocol("WM_DELETE_WINDOW",dismiss)
         d.update_idletasks()
-        x=max(0,parent.winfo_rootx()+(parent.winfo_width()-d.winfo_width())//2)
-        y=max(0,parent.winfo_rooty()+(parent.winfo_height()-d.winfo_height())//2)
+        x=max(0,min(parent.winfo_rootx()+(parent.winfo_width()-d.winfo_width())//2,d.winfo_screenwidth()-d.winfo_width()-20))
+        y=max(0,min(parent.winfo_rooty()+(parent.winfo_height()-d.winfo_height())//2,d.winfo_screenheight()-d.winfo_height()-60))
         d.geometry(f"+{x}+{y}");d.grab_set();entry.focus_set()
 
 class Sheet:

@@ -21,7 +21,7 @@ from record_audio import microphone_wav
 from reference_quality import inspect_reference,trim_reference_edges
 from streaming import live_session, STABLE, FAST, RAPID, SHORT, CONTEXT_RAPID, OutputLevel, LiveStrength
 from cpu_calibration import calibrate,AutoThreads,live_calibration_key
-from audio_devices import list_devices,choices,choose_device,confirm_device,discord_pairs,cable_endpoint,confirm_live_route
+from audio_devices import list_devices,choices,choose_device,confirm_device,discord_pairs,cable_endpoint,confirm_live_route,discord_sources,discord_diagnostic
 
 def sibling_executable(executable, target):
     from pathlib import Path
@@ -89,7 +89,7 @@ def main(qa=None):
     root.bind_all("<MouseWheel>",lambda e:canvas.yview_scroll(-int(e.delta/120),"units"))
     header=ttk.Frame(frame);header.pack(fill="x")
     ttk.Label(header,text="VoxForge",font=("Segoe UI",22,"bold")).pack(side="left")
-    ttk.Button(header,text="← Быстрые эффекты",command=lambda:open_live()).pack(side="right")
+    ttk.Button(header,text="← Classic · 50 голосов без ИИ",command=lambda:open_live()).pack(side="right")
     ttk.Label(frame,text="Локальная студия голоса  ·  OpenVoice V2",foreground="#9fb4cb").pack(anchor="w")
     nav=ttk.Frame(frame);nav.pack(fill="x",pady=(8,6))
     voice_panel=ttk.LabelFrame(frame,text="ГОЛОС",padding=10);voice_panel.pack(fill="x",pady=(0,8))
@@ -590,13 +590,15 @@ def main(qa=None):
         try:
             devices=current_devices()
             sources=choices(devices,"input")
-            if discord:sources=[d for d in sources if not cable_endpoint(d.name)]
+            if discord:
+                sources=discord_sources(devices)
+                if not sources:
+                    notice(root,"Настройка Discord",discord_diagnostic(devices));return False
             source=choose_device(root,"1 / 2 · Ваш микрофон",sources)
             if source is None:return False
             pairs=discord_pairs(devices,source) if discord else []
             if discord and not pairs:
-                notice(root,"Discord","Не найдена полная пара CABLE Input / CABLE Output в том же аудио API. Установите VB-CABLE с vb-audio.com/Cable/, перезагрузите ПК или выберите микрофон из другого аудио API. Запуск отменён.")
-                return False
+                notice(root,"Настройка Discord",discord_diagnostic(devices));return False
             candidates=[p[0] for p in pairs] if discord else choices(devices,"output",source)
             destination=choose_device(root,"2 / 2 · Выход (виртуальный кабель)" if discord else "2 / 2 · Выход (CABLE Input или наушники)",candidates)
             if destination is None:return False
@@ -876,6 +878,15 @@ def main(qa=None):
                 if not isinstance(picker,Choice):raise AssertionError("Native dropdown remains")
                 before=picker.current();picker.open();root.update_idletasks()
                 if picker._dialog is None or picker._dialog.cget("background")!="#141e2b":raise AssertionError("Dark popup missing")
+                popup=picker._dialog
+                popup.geometry("440x360");root.update()
+                def buttons(widget):
+                    for child in widget.winfo_children():
+                        if isinstance(child,ttk.Button):yield child
+                        yield from buttons(child)
+                for b in buttons(popup):
+                    y=b.winfo_rooty()-popup.winfo_rooty()
+                    if not b.winfo_ismapped() or y<0 or y+b.winfo_height()>popup.winfo_height():raise AssertionError("Picker action clipped")
                 picker._dismiss()
                 if picker.current()!=before:raise AssertionError("Cancel changed selection")
                 picker.configure(state="disabled");picker.open()

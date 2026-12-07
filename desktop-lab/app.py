@@ -104,7 +104,7 @@ class App:
         frame=ttk.Frame(root,padding=(18,14));frame.pack(fill="both",expand=True)
         header=ttk.Frame(frame);header.pack(fill="x",pady=(0,12))
         ttk.Label(header,text="VoxForge",font=("Segoe UI",24,"bold")).pack(side="left")
-        ttk.Button(header,text="AI Studio →",command=self.open_neural).pack(side="right")
+        ttk.Button(header,text="Нейросеть →",command=self.open_neural).pack(side="right")
         self.wav_test_btn=ttk.Button(header,text="WAV-тест",command=self.wav_test);self.wav_test_btn.pack(side="right",padx=5)
         self.profile_labels={"Быстрый · 50 мс":"fast","F0 · 50 мс":"tracked","Студия · 140 мс":"studio","Баланс · 90 мс":"balanced"}
         self.profile_choice=Choice(header,values=list(self.profile_labels),title="Профиль DSP · задержка алгоритма",width=20)
@@ -666,6 +666,14 @@ def main():
             if app.input.get()!="Микрофон XLR · WASAPI · #0":raise AssertionError("Device picker selection")
             app.input.open();root.update()
             if app.input._dialog is None or not app.input._dialog.winfo_ismapped():raise AssertionError("Device picker popup")
+            popup=app.input._dialog;popup.geometry("440x360");root.update()
+            def buttons(widget):
+                for child in widget.winfo_children():
+                    if isinstance(child,ttk.Button):yield child
+                    yield from buttons(child)
+            for b in buttons(popup):
+                y=b.winfo_rooty()-popup.winfo_rooty()
+                if not b.winfo_ismapped() or y<0 or y+b.winfo_height()>popup.winfo_height():raise AssertionError("Picker action clipped")
             app.input._dismiss();root.update()
             if app.input._dialog is not None:raise AssertionError("Device picker dismissal")
             app.input.configure(state="disabled");app.input.select(1)

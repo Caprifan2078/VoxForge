@@ -1,5 +1,5 @@
 import unittest
-from audio_devices import AudioDevice,list_devices,choices,confirm_device,discord_pairs,cable_endpoint,filter_devices,confirm_live_route
+from audio_devices import AudioDevice,list_devices,choices,confirm_device,discord_pairs,cable_endpoint,filter_devices,confirm_live_route,discord_sources,discord_diagnostic
 class DeviceTests(unittest.TestCase):
     def setUp(self):
         self.hosts=[{"name":"WASAPI"},{"name":"MME"}]
@@ -56,6 +56,16 @@ class DeviceTests(unittest.TestCase):
             with self.subTest(source=source,destination=destination):
                 with self.assertRaises(RuntimeError):confirm_live_route(source,destination,current)
         self.assertEqual(confirm_live_route(mic,out,current),(0,1))
+
+    def test_discord_filters_incompatible_mics_and_reports_missing_pair(self):
+        mic=AudioDevice(0,"USB Mic",0,"WASAPI",1,0)
+        other=AudioDevice(1,"USB Mic",1,"MME",1,0)
+        out=AudioDevice(2,"CABLE Input",1,"MME",0,2)
+        peer=AudioDevice(3,"CABLE Output",1,"MME",2,0)
+        self.assertEqual(discord_sources([mic,other,out,peer]),[other])
+        self.assertEqual(discord_sources([mic,out,peer]),[])
+        self.assertIn("не обнаружен",discord_diagnostic([mic]))
+        self.assertIn("MME",discord_diagnostic([mic,out,peer]))
 
     def test_empty(self):
         self.assertEqual(choices([],"input"),[])

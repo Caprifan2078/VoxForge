@@ -42,6 +42,19 @@ def discord_pairs(devices,source):
             result.append((destination,peers[0]))
     return result
 
+def discord_sources(devices):
+    """Only offer microphones with a recognized complete cable on their API."""
+    return [d for d in choices(devices,"input") if discord_pairs(devices,d)]
+
+
+def discord_diagnostic(devices):
+    endpoints=[d for d in devices if cable_endpoint(d.name)]
+    if not endpoints:
+        return "VB-CABLE не обнаружен. Для Discord нужен установленный виртуальный аудиокабель (vb-audio.com/Cable/). После установки перезапустите VoxForge. Без кабеля можно выбрать наушники через «Аудио»."
+    names="\n".join(d.label for d in endpoints[:12])
+    return "Обнаружены устройства кабеля, но нет однозначной пары с микрофоном в одном API. Проверьте, что CABLE Input и CABLE Output включены в Windows. Для ручного выбора используйте «Аудио».\n"+names
+
+
 def confirm_device(snapshot,current):
     if snapshot.index>=len(current) or snapshot.index<0 or current[snapshot.index]!=snapshot:
         raise RuntimeError("Аудиоустройство изменилось. Выберите его заново.")

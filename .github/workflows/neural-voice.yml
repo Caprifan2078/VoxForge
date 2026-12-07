@@ -11,6 +11,7 @@ on:
       - '!neural-voice/README.md'
       - '.github/workflows/neural-voice.yml'
   workflow_dispatch:
+  workflow_call:
 concurrency:
   group: neural-voice-${{ github.ref }}
   cancel-in-progress: true
