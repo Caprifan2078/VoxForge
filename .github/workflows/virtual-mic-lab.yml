@@ -24,6 +24,7 @@ jobs:
           repository: microsoft/Windows-driver-samples
           ref: bc620750290b6bd463a8168ade5e54255ab9cac7
           path: upstream-wdk
+          sparse-checkout: audio/simpleaudiosample
           persist-credentials: false
       - name: Stage pinned source overlay
         run: python virtual-mic-lab/stage_wdk.py upstream-wdk

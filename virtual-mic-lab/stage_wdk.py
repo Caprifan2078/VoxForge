@@ -109,8 +109,8 @@ def overlay(files):
     src = src[:a]+body(src[a:b],write_body)+body(src[b:c],read_body)+src[c:]
     # Conservative permanent block on any nonzero content ID or restriction.
     # This is not DRM compliance certification.
-    src = replace_once(src, '    DPF_ENTER(("[CMiniportWaveRTStream::SetContentId]"));',
-        '    DPF_ENTER(("[CMiniportWaveRTStream::SetContentId]"));\n'
+    src = replace_once(src, '    DPF_ENTER(("[CMiniportWaveRT::SetContentId]"));',
+        '    DPF_ENTER(("[CMiniportWaveRT::SetContentId]"));\n'
         '    if(!drmRights || contentId || drmRights->CopyProtect || drmRights->DigitalOutputDisable){\n'
         '        InterlockedExchange(&m_voxBlocked,1);VoxStop(this);\n'
         '    }\n'
