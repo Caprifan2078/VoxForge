@@ -14,6 +14,7 @@
 #include <memory>
 #include <array>
 #include "identity_policy.h"
+#include "native_route.h"
 
 namespace {
 template<class T> struct Release {void operator()(T* p)const{if(p)p->Release();}};
@@ -72,7 +73,7 @@ Match ancestor(IMMDevice* device,DEVINST& adapter){
     }
     return Match::unknown;
 }
-bool enumerate(IMMDeviceEnumerator* en,EDataFlow flow,voxid::Side& side){
+bool enumerate(IMMDeviceEnumerator* en,EDataFlow flow,voxid::Side& side,ComPtr<IMMDevice>& selected){
     IMMDeviceCollection* raw=nullptr;
     auto hr=en->EnumAudioEndpoints(flow,DEVICE_STATE_ACTIVE,&raw);
     ComPtr<IMMDeviceCollection> collection(raw);
@@ -83,31 +84,38 @@ bool enumerate(IMMDeviceEnumerator* en,EDataFlow flow,voxid::Side& side){
         IMMDevice* item=nullptr;hr=collection->Item(i,&item);ComPtr<IMMDevice> device(item);
         if(FAILED(hr)||!device){++unknown;continue;}
         DEVINST adapter=0;auto m=ancestor(device.get(),adapter);
-        if(m==Match::yes){++side.count;side.adapter=adapter;}
+        if(m==Match::yes){++side.count;side.adapter=adapter;selected=std::move(device);}
         else if(m==Match::unknown)++unknown;
     }
     std::printf("PNP_%s active=%u known_lab=%u unresolved=%u\n",flow==eCapture?"CAPTURE":"RENDER",
         count,side.count,unknown);
     return true;
 }
-int run(){
+int run(bool verify){
     IMMDeviceEnumerator* raw=nullptr;
     auto hr=CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_INPROC_SERVER,
         __uuidof(IMMDeviceEnumerator),reinterpret_cast<void**>(&raw));
     ComPtr<IMMDeviceEnumerator> en(raw);
     if(FAILED(hr)||!en){std::puts("PNP_ENUMERATOR_UNAVAILABLE");return 3;}
     voxid::Side capture,render;
-    if(!enumerate(en.get(),eCapture,capture)||!enumerate(en.get(),eRender,render)){
+    ComPtr<IMMDevice> input,output;
+    if(!enumerate(en.get(),eCapture,capture,input)||!enumerate(en.get(),eRender,render,output)){
         std::puts("PNP_ENUMERATION_UNAVAILABLE");return 3;
     }
     bool pair=voxid::onePair(render,capture);
     std::puts(pair?"PNP_ONE_KNOWN_LAB_PAIR: signature and audio not verified":"PNP_NO_UNIQUE_KNOWN_LAB_PAIR");
-    return pair?0:4;
+    if(!pair)return 4;
+    if(!verify)return 0;
+    DEVINST a=0,b=0;DWORD is=0,os=0;
+    if(!input||!output||ancestor(input.get(),a)!=Match::yes||ancestor(output.get(),b)!=Match::yes||a!=b||
+       FAILED(input->GetState(&is))||FAILED(output->GetState(&os))||is!=DEVICE_STATE_ACTIVE||os!=DEVICE_STATE_ACTIVE)return 4;
+    return native_route::run(input.get(),output.get());
 }
 }
 int wmain(int argc,wchar_t** argv){
-    if(argc!=2||std::wstring_view(argv[1])!=L"--probe")return 2;
+    const bool verify=argc==3&&std::wstring_view(argv[1])==L"--verify-synthetic"&&std::wstring_view(argv[2])==L"--confirm-virtual-only";
+    if(!verify&&(argc!=2||std::wstring_view(argv[1])!=L"--probe"))return 2;
     auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
     if(FAILED(hr))return 3;
-    int result=run();CoUninitialize();return result;
+    int result=run(verify);CoUninitialize();return result;
 }

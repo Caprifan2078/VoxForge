@@ -7,3 +7,7 @@ add_executable(test_identity_policy test_identity_policy.cpp)
 target_compile_features(test_identity_policy PRIVATE cxx_std_17)
 enable_testing()
 add_test(NAME identity_policy COMMAND test_identity_policy)
+
+add_executable(test_route_signal test_route_signal.cpp)
+target_compile_features(test_route_signal PRIVATE cxx_std_17)
+add_test(NAME route_signal COMMAND test_route_signal)
