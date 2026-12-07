@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <cmath>
 #include <array>
+#include <cstring>
+#include <cwchar>
 #include "../capture_host.h"
 
 namespace {
@@ -37,17 +39,21 @@ bool supported(IAudioMediaType* type) {
         IsEqualGUID(f.guidFormatType,floatFormat)&&f.dwSamplesPerFrame==1&&
         f.dwBytesPerSampleContainer==4&&f.dwValidBitsPerSample==32&&f.fFramesPerSecond==48000.f;
 }
-class Prototype final:public IAudioProcessingObjectRT,public IAudioProcessingObjectConfiguration {
+constexpr GUID labClsid={0x9a2b8541,0x1637,0x47d3,{0x96,0x42,0x27,0x13,0x9c,0x43,0x8e,0xc2}};
+class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjectRT,public IAudioProcessingObjectConfiguration {
     const Api api_;
     std::atomic<ULONG> refs_{1};
     void* host_=nullptr;
     UINT32 maximum_=0;
+    bool initialized_=false;
     ~Prototype(){if(host_)api_.destroy(host_);}
 public:
     explicit Prototype(Api api):api_(api){}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void** out) override {
         if(!out)return E_POINTER;*out=nullptr;
-        if(iid==__uuidof(IUnknown)||iid==__uuidof(IAudioProcessingObjectRT))
+        if(iid==__uuidof(IUnknown)||iid==__uuidof(IAudioProcessingObject))
+            *out=static_cast<IAudioProcessingObject*>(this);
+        else if(iid==__uuidof(IAudioProcessingObjectRT))
             *out=static_cast<IAudioProcessingObjectRT*>(this);
         else if(iid==__uuidof(IAudioProcessingObjectConfiguration))
             *out=static_cast<IAudioProcessingObjectConfiguration*>(this);
@@ -56,9 +62,62 @@ public:
     }
     ULONG STDMETHODCALLTYPE AddRef() override{return ++refs_;}
     ULONG STDMETHODCALLTYPE Release() override {auto n=--refs_;if(!n)delete this;return n;}
+    HRESULT STDMETHODCALLTYPE Initialize(UINT32 size,BYTE* data) override {
+        // Research-only initialization contract; do not accept system init payloads.
+        if(initialized_||host_)return E_UNEXPECTED;
+        if(size!=0||data!=nullptr)return E_INVALIDARG;
+        initialized_=true;return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Reset() override {
+        if(!initialized_)return E_UNEXPECTED;
+        if(!host_)return S_OK;
+        // Non-real-time lifecycle call. Allocate replacement first, preserve old on failure.
+        auto h=api_.create(4,48000,1,maximum_);
+        if(!h)return E_OUTOFMEMORY;
+        if(!api_.configure(h,-50,-30,0,0)){api_.destroy(h);return E_FAIL;}
+        api_.destroy(host_);host_=h;return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetLatency(HNSTIME* time) override {
+        if(!time)return E_POINTER;
+        // Fast mode (2400 samples) plus adapter (480); 100 ns units.
+        *time=600000;return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetInputChannelCount(UINT32* channels) override {
+        if(!channels)return E_POINTER;
+        *channels=1;return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetRegistrationProperties(APO_REG_PROPERTIES** props) override {
+        if(!props)return E_POINTER;
+        *props=nullptr;
+        auto* p=static_cast<APO_REG_PROPERTIES*>(CoTaskMemAlloc(sizeof(APO_REG_PROPERTIES)));
+        if(!p)return E_OUTOFMEMORY;
+        std::memset(p,0,sizeof(*p));
+        p->clsid=labClsid;
+        p->Flags=static_cast<APO_FLAG>(APO_FLAG_DEFAULT);
+        wcscpy_s(p->szFriendlyName,256,L"VoxForge capture lab (unregistered)");
+        wcscpy_s(p->szCopyrightInfo,256,L"VoxForge research prototype");
+        p->u32MajorVersion=1;
+        p->u32MinInputConnections=p->u32MaxInputConnections=1;
+        p->u32MinOutputConnections=p->u32MaxOutputConnections=1;
+        p->u32MaxInstances=1;
+        p->u32NumAPOInterfaces=1;
+        p->iidAPOInterfaceList[0]=__uuidof(IAudioProcessingObject);
+        *props=p;return S_OK;
+    }
+    HRESULT format(IAudioMediaType* opposite,IAudioMediaType* requested,IAudioMediaType** result) {
+        if(!requested||!result)return E_POINTER;
+        if(!supported(requested)||(opposite&&!supported(opposite)))return APOERR_FORMAT_NOT_SUPPORTED;
+        requested->AddRef();*result=requested;return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE IsInputFormatSupported(IAudioMediaType* opposite,IAudioMediaType* requested,IAudioMediaType** result) override {
+        return format(opposite,requested,result);
+    }
+    HRESULT STDMETHODCALLTYPE IsOutputFormatSupported(IAudioMediaType* opposite,IAudioMediaType* requested,IAudioMediaType** result) override {
+        return format(opposite,requested,result);
+    }
     HRESULT STDMETHODCALLTYPE LockForProcess(UINT32 ni,APO_CONNECTION_DESCRIPTOR** in,
                                           UINT32 no,APO_CONNECTION_DESCRIPTOR** out) override {
-        if(host_)return E_UNEXPECTED;
+        if(!initialized_||host_)return E_UNEXPECTED;
         if(ni!=1||no!=1||!in||!out||!in[0]||!out[0])return E_INVALIDARG;
         const auto& a=*in[0];const auto& b=*out[0];
         if(!supported(a.pFormat)||!supported(b.pFormat))return E_INVALIDARG;
@@ -105,6 +164,20 @@ bool run(const Api& api,IAudioMediaType* good,IAudioMediaType* bad){
         IAudioProcessingObjectConfiguration* config=nullptr;
         if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObjectConfiguration),reinterpret_cast<void**>(&config))))return false;
         config->Release();
+        IAudioProcessingObject* main=nullptr;
+        if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObject),reinterpret_cast<void**>(&main))))return false;
+        main->Release();
+        HNSTIME delay=0;UINT32 channels=0;
+        if(FAILED(p->GetLatency(&delay))||delay!=600000||FAILED(p->GetInputChannelCount(&channels))||channels!=1)return false;
+        APO_REG_PROPERTIES* props=nullptr;
+        if(FAILED(p->GetRegistrationProperties(&props))||!props)return false;
+        bool metadata=IsEqualGUID(props->clsid,labClsid)&&props->u32MinInputConnections==1&&props->u32MaxOutputConnections==1;
+        CoTaskMemFree(props);if(!metadata)return false;
+        IAudioMediaType* selected=nullptr;
+        if(p->IsInputFormatSupported(nullptr,good,&selected)!=S_OK||selected!=good)return false;
+        selected->Release();selected=nullptr;
+        if(p->IsOutputFormatSupported(good,bad,&selected)!=APOERR_FORMAT_NOT_SUPPORTED||selected)return false;
+        if(FAILED(p->Initialize(0,nullptr))||SUCCEEDED(p->Initialize(0,nullptr)))return false;
         APO_CONNECTION_DESCRIPTOR a{},b{};
         a.pFormat=good;b.pFormat=bad;a.u32MaxFrameCount=b.u32MaxFrameCount=480;
         APO_CONNECTION_DESCRIPTOR* ap=&a;APO_CONNECTION_DESCRIPTOR* bp=&b;
@@ -128,6 +201,9 @@ bool run(const Api& api,IAudioMediaType* good,IAudioMediaType* bad){
             nonzero|=dst.u32BufferFlags==BUFFER_VALID;
         }
         if(!nonzero)return false;
+        if(FAILED(p->Reset()))return false;
+        p->APOProcess(1,&sp,1,&dp);
+        if(dst.u32BufferFlags!=BUFFER_SILENT)return false;
         src.pBuffer=0;src.u32BufferFlags=BUFFER_SILENT;
         p->APOProcess(1,&sp,1,&dp);
         if(dst.u32ValidFrameCount!=480)return false;
