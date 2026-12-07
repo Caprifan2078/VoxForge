@@ -7,3 +7,5 @@ References:
 - https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/audio-processing-object-architecture
 - https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/implementing-audio-processing-objects
 - https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings
+
+Audit: all 12 modes, explicit silence/tails, missing buffers and 1,200 ten-millisecond callbacks per mode. Counts replaceable global C++ allocation calls on the processing thread (not C malloc, library-private allocation or OS calls); reports p95, max and 10 ms overruns, without claiming hard realtime scheduling on shared CI. Passing is necessary but not sufficient for an APO.

@@ -17,8 +17,19 @@ public:
     int delaySamples() const { return frame+dsp_.delaySamples(); }
     bool process(const float* in,float* out,std::size_t count,
                  float pitch=0,float formant=0,float mix=0,int effect=0) noexcept {
+        return processPacket(in,out,count,false,pitch,formant,mix,effect);
+    }
+    // Explicit silent host packet advances DSP, including effect tails.
+    bool processSilence(float* out,std::size_t count,float pitch=0,float formant=0,
+                        float mix=0,int effect=0) noexcept {
+        return processPacket(nullptr,out,count,true,pitch,formant,mix,effect);
+    }
+private:
+    bool processPacket(const float* in,float* out,std::size_t count,bool silent,
+                       float pitch,float formant,float mix,int effect) noexcept {
         if (!count) return true;
-        if (!in || !out) return false;
+        if (!out) {failed_=true;return false;}
+        if (!silent && !in) {failed_=true;std::fill_n(out,count,0.f);return false;}
         if (failed_) { std::fill_n(out,count,0.f); return false; }
         if (!std::isfinite(pitch)||!std::isfinite(formant)||!std::isfinite(mix)||
             pitch< -12||pitch>12||formant< -6||formant>6||mix<0||mix>1||effect<0||effect>12) {
@@ -27,7 +38,7 @@ public:
         try {
             for(std::size_t i=0;i<count;++i) {
                 // Read before write to support identical input/output buffers.
-                const float x=std::isfinite(in[i])?std::clamp(in[i],-1.f,1.f):0.f;
+                const float x=!silent && std::isfinite(in[i])?std::clamp(in[i],-1.f,1.f):0.f;
                 input_[pos_]=static_cast<int16_t>(std::lrint(std::clamp(x*32768.f,-32768.f,32767.f)));
                 out[i]=static_cast<float>(output_[pos_])/32768.f;
                 if(++pos_==frame) {
@@ -41,7 +52,6 @@ public:
             failed_=true;std::fill_n(out,count,0.f);return false;
         }
     }
-private:
     Processor dsp_;
     std::array<int16_t,frame> input_{},output_{};
     std::size_t pos_=0;
