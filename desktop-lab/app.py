@@ -8,7 +8,7 @@ import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
 from live import Live, export_clip, start_render_task, monitor_format, quick_audition
 from ui import Choice, Sheet, install_theme, device_parts, notice, edit_preset, preset_values
-from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label, tested_profile_hint
+from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, discord_diagnostic, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label, tested_profile_hint
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
@@ -571,11 +571,21 @@ class App:
                 elif saved is not None:self.status.set("Сохранённые устройства изменились или неоднозначны. Выберите заново.")
         except Exception as e:self.status.set(str(e))
     def setup_discord(self):
-        if self.live:return
+        if self.live or self.wav_job is not None:return
         try:
             if self.input.get() not in self.inputs:raise ValueError("Сначала выберите ваш микрофон / XLR-интерфейс.")
-            pair=discord_output(self.device_rows,self.inputs[self.input.get()],self.outputs.get(self.output.get()))
-            if pair is None:raise ValueError("Не найдена единственная пара VB-CABLE на том же аудио API. Если кабелей несколько, сначала выберите нужный CABLE Input в поле «Выход». Если кабеля нет — установите драйвер или выберите Loopback вашего интерфейса вручную.")
+            current,_,_=device_catalog(sd.query_devices(),sd.query_hostapis())
+            if current!=self.device_rows:
+                self.reset_monitor()
+                raise ValueError("Список устройств изменился. Нажмите «Обновить» и выберите микрофон заново.")
+            input_id=self.inputs[self.input.get()]
+            pair=discord_output(current,input_id,self.outputs.get(self.output.get()))
+            if pair is None:
+                self.reset_monitor()
+                message=discord_diagnostic(current,input_id)
+                self.status.set(message.split("\n",1)[0])
+                notice(self.root,"Настройка Discord",message)
+                return
             output_id,peer=pair
             self.output.set(next(k for k,v in self.outputs.items() if v==output_id))
             self.reset_monitor()

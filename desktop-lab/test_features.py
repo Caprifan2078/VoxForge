@@ -297,6 +297,24 @@ class FeatureTests(unittest.TestCase):
             self.assertEqual(p[4],0,p[0])
             self.assertEqual(p[1],8 if p[0]=="Мягкий бас · F0" else 4,p[0])
         self.assertIn(("Мягкий бас · F0",8,-3.75,-2.25,0,0),catalog)
+    def test_discord_actionable_diagnostics(self):
+        mic=(0,"USB Mic",0,"WASAPI",1,0)
+        self.assertIn("не обнаружен",discord_diagnostic([mic],0))
+        pair=[(1,"CABLE Input",1,"MME",0,2),(2,"CABLE Output",1,"MME",2,0)]
+        alt=(3,"USB Mic",1,"MME",1,0)
+        rows=[mic,*pair,alt]
+        self.assertIn("USB Mic · MME · #3",discord_diagnostic(rows,0))
+        self.assertIsNone(discord_output(rows,0))
+        self.assertEqual(discord_output(rows,3),(1,"CABLE Output"))
+        self.assertIn("полной однозначной",discord_diagnostic([mic,*pair],0))
+        self.assertIn("физический",discord_diagnostic(rows,2))
+        virtual=(4,"Virtual Microphone",1,"MME",1,0)
+        self.assertIsNone(discord_output(rows+[virtual],4))
+        self.assertIn("физический",discord_diagnostic(rows+[virtual],4))
+        rows += [(5,"CABLE-A Input",1,"MME",0,2),(6,"CABLE-A Output",1,"MME",2,0)]
+        self.assertIn("несколько пар",discord_diagnostic(rows,3))
+        self.assertEqual(discord_output(rows,3,5),(5,"CABLE-A Output"))
+
     def test_multiple_cables_explicit_selection(self):
         rows=[(0,"XLR Interface",0,"WASAPI",2,0),(1,"CABLE Input",0,"WASAPI",0,2),(2,"CABLE Output",0,"WASAPI",2,0),(3,"CABLE-A Input",0,"WASAPI",0,2),(4,"CABLE-A Output",0,"WASAPI",2,0)]
         self.assertIsNone(discord_output(rows,0))

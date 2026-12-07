@@ -271,24 +271,57 @@ def device_catalog(devices,hosts,defaults=(-1,-1)):
         if out>0:outputs[("Системный · " if i==defaults[1] else "")+label]=i
     return rows,inputs,outputs
 
-def discord_output(rows,input_id,preferred_output=None):
-    """Offer exactly one matched VB-CABLE pair on the selected input API."""
+def cable_endpoint(name):
     import re
-    def endpoint(name):
-        m=re.match(r"^\s*(CABLE(?:-[A-D])?)\s+(Input|Output)(?:\s|\(|$)",name,re.I)
-        return (m.group(1).upper(),m.group(2).lower()) if m else None
-    source=next((x for x in rows if x[0]==input_id and x[4]>0),None)
-    if source is None or endpoint(source[1]):return None
+    m=re.match(r"^\s*(CABLE(?:-[A-D])?)\s+(Input|Output)(?:\s|\(|$)",name,re.I)
+    return (m.group(1).upper(),m.group(2).lower()) if m else None
+
+def physical_discord_source(row):
+    import re
+    return row[4]>0 and not cable_endpoint(row[1]) and not re.search(
+        r"loopback|virtual|виртуаль|stereo mix|стерео.?микшер|voicemeeter",row[1],re.I)
+
+def discord_pairs(rows,input_id):
+    """Return pairs on one API; never automatically substitute another mic."""
+    source=next((x for x in rows if x[0]==input_id and physical_discord_source(x)),None)
+    if source is None:return []
     pairs=[]
     for row in rows:
-        match=endpoint(row[1])
+        match=cable_endpoint(row[1])
         if row[0]==input_id or row[2]!=source[2] or row[5]<=0 or not match or match[1]!="input":continue
-        peers=[x for x in rows if x[2]==row[2] and x[4]>0 and x[0]!=row[0] and endpoint(x[1])==(match[0],"output")]
+        peers=[x for x in rows if x[2]==row[2] and x[4]>0 and x[0]!=row[0] and cable_endpoint(x[1])==(match[0],"output")]
         if len(peers)==1:pairs.append((row[0],peers[0][1]))
+    return pairs
+
+def discord_output(rows,input_id,preferred_output=None):
+    """Offer exactly one matched VB-CABLE pair on the selected input API."""
+    pairs=discord_pairs(rows,input_id)
     if preferred_output is not None:
         preferred=[p for p in pairs if p[0]==preferred_output]
         if len(preferred)==1:return preferred[0]
     return pairs[0] if len(pairs)==1 else None
+
+def discord_diagnostic(rows,input_id):
+    """Bounded, actionable explanation. Names are hints, not hardware identity."""
+    source=next((x for x in rows if x[0]==input_id),None)
+    if source is None or not physical_discord_source(source):
+        return "Выберите физический микрофон, а не виртуальный вход."
+    endpoints=[r for r in rows if cable_endpoint(r[1])]
+    if not endpoints:
+        return ("VB-CABLE не обнаружен. Для Discord нужен установленный виртуальный кабель "
+                "(vb-audio.com/Cable/). Для проверки голоса без кабеля нажмите «Тест голоса».")
+    pairs=discord_pairs(rows,input_id)
+    if len(pairs)>1:
+        return "Найдено несколько пар кабеля. Выберите нужный CABLE Input в поле «Выход» и повторите настройку."
+    alternatives=[r for r in rows if r[0]!=input_id and discord_pairs(rows,r[0])]
+    if alternatives:
+        names="\n".join(f"• {r[1][:100]} · {r[3][:50]} · #{r[0]}" for r in alternatives[:5])
+        return ("На выбранном API нет полной однозначной пары кабеля. "
+                "Совместимые входы (выберите вручную):\n"+names+
+                ("\n…" if len(alternatives)>5 else ""))
+    names="\n".join(f"• {r[1][:100]} · {r[3][:50]}" for r in endpoints[:6])
+    return ("Обнаружены устройства кабеля, но полной однозначной пары с микрофоном нет. "
+            "Проверьте, что CABLE Input и CABLE Output включены в Windows, затем обновите список.\n"+names)
 
 
 DSP_PROFILES={"fast":{}, "tracked":{4:8,5:9}, "studio":{4:2,5:3}, "balanced":{4:10,5:11}}
