@@ -14,6 +14,7 @@ jobs:
       - uses: actions/checkout@v6
       - run: python3 windows-capture/test_chain_plan.py
       - run: c++ -std=c++17 -O2 -pthread windows-capture/test_voice_lease.cpp -o /tmp/vox-lease-test && /tmp/vox-lease-test
+      - run: c++ -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer windows-capture/test_host_slot.cpp -o /tmp/vox-host-slot && /tmp/vox-host-slot
       - run: python3 windows-capture/test_control_client.py
       - run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb
       - run: xvfb-run -a /usr/bin/python3 windows-capture/test_control_panel.py
@@ -35,6 +36,7 @@ jobs:
           VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
           cmake -S windows-capture -B build-adapter -G Ninja -DCMAKE_BUILD_TYPE=Release
           c++ -std=c++17 -O2 -pthread windows-capture/test_voice_lease.cpp -o /tmp/vox-lease-test.exe && /tmp/vox-lease-test.exe
+          c++ -std=c++17 -O2 -pthread windows-capture/test_host_slot.cpp -o /tmp/vox-host-slot.exe && /tmp/vox-host-slot.exe
           cmake --build build-adapter --target vox_capture_adapter_test vox_capture_host_test --parallel 2
           ctest --test-dir build-adapter -R '^capture_(adapter|host)$' --verbose
           # The separate MSVC host deliberately does not search the MSYS2 PATH.

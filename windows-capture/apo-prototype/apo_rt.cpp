@@ -16,6 +16,7 @@
 #include <memory>
 #include <objbase.h>
 #include "../capture_host.h"
+#include "../host_slot.h"
 #include "voice_control.h"
 #include "endpoint_lease.h"
 #include <mutex>
@@ -59,7 +60,11 @@ class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjec
     const Api api_;
     HMODULE ownedModule_=nullptr;
     std::atomic<ULONG> refs_{1};
-    void* host_=nullptr;
+    void* host_=nullptr; // control thread only, serialized by controlMutex_
+    voxlab::HostSlot hosts_;
+    void publishHost(void* next)noexcept{
+        hosts_.replace(next,[this](void* old){api_.destroy(old);});host_=next;
+    }
     UINT32 maximum_=0,channels_=0;
     bool initialized_=false;
     bool discoveryOnly_=false,systemMode_=false,rawMode_=false;
@@ -97,7 +102,7 @@ class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjec
         if(controllableEvent_)SetEvent(controllableEvent_);
     }
     std::atomic<bool> faulted_{false};
-    void fault() noexcept {faulted_.store(true,std::memory_order_release);if(host_)api_.stop(host_);}
+    void fault() noexcept {faulted_.store(true,std::memory_order_release);}
     int pitch_=-50,formant_=-30,mix_=0,effect_=0;
     static bool validVoice(int p,int f,int m,int e){return p>=-120&&p<=120&&f>=-60&&f<=60&&m>=0&&m<=100&&e>=0&&e<=12;}
     bool configureNew(void* h){
@@ -110,7 +115,16 @@ class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjec
             const bool changed=armed_;armed_=false;publishState(0);lease_.off();if(changed)notifyEffects();return;
         }
         if(faulted_.load(std::memory_order_acquire)||!lease_.renew(now,cmd.deadline))return;
-        if(host_&&!api_.configure(host_,cmd.pitch,cmd.formant,cmd.mix,cmd.effect)){fault();return;}
+        if(host_&&!armed_){
+            // Explicit new session: never resume samples/effect tails from an
+            // earlier authorization. Build off RT, publish fresh host atomically.
+            auto fresh=api_.create(4,48000,channels_,maximum_);
+            if(!fresh){lease_.invalidate();fault();return;}
+            if(!api_.configure(fresh,cmd.pitch,cmd.formant,cmd.mix,cmd.effect)){
+                api_.destroy(fresh);lease_.invalidate();fault();return;
+            }
+            publishHost(fresh);
+        }else if(host_&&!api_.configure(host_,cmd.pitch,cmd.formant,cmd.mix,cmd.effect)){fault();return;}
         pitch_=cmd.pitch;formant_=cmd.formant;mix_=cmd.mix;effect_=cmd.effect;
         // Refreshing a lease must not override a system/user OFF toggle.
         if(!armed_){armed_=true;publishState(3);notifyEffects();}
@@ -119,7 +133,7 @@ class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjec
         if(endpoint_)endpoint_->Release();
         if(effectsEvent_)CloseHandle(effectsEvent_);
         if(controllableEvent_)CloseHandle(controllableEvent_);
-        if(host_)api_.destroy(host_);
+        publishHost(nullptr);
         if(ownedModule_)FreeLibrary(ownedModule_);
         --serverObjects;
     }
@@ -317,7 +331,7 @@ public:
         auto h=api_.create(4,48000,channels_,maximum_);
         if(!h)return E_OUTOFMEMORY;
         if(!configureNew(h)){api_.destroy(h);return E_FAIL;}
-        api_.destroy(host_);host_=h;clearDry();return S_OK;
+        publishHost(h);clearDry();return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetLatency(HNSTIME* time) override {
         if(!time)return E_POINTER;
@@ -374,12 +388,12 @@ public:
         if(!h)return E_OUTOFMEMORY;
         // Legacy lab is silent; CAPX experiment uses aligned dry bypass.
         if(!configureNew(h)){api_.destroy(h);return E_FAIL;}
-        host_=h;maximum_=a.u32MaxFrameCount;channels_=channels;clearDry();return S_OK;
+        maximum_=a.u32MaxFrameCount;channels_=channels;clearDry();publishHost(h);return S_OK;
     }
     HRESULT STDMETHODCALLTYPE UnlockForProcess() override {
         std::lock_guard<std::mutex> guard(controlMutex_);
         if(!host_)return E_UNEXPECTED;
-        api_.destroy(host_);host_=nullptr;maximum_=0;channels_=0;clearDry();return S_OK;
+        publishHost(nullptr);maximum_=0;channels_=0;clearDry();return S_OK;
     }
     UINT32 STDMETHODCALLTYPE CalcInputFrames(UINT32 output) override{return output;}
     UINT32 STDMETHODCALLTYPE CalcOutputFrames(UINT32 input) override{return input;}
@@ -389,7 +403,7 @@ public:
         auto& dst=*out[0];
         // Snapshot source metadata before mutating output, even if the host
         // passes the same connection property for an in-place buffer.
-        if(!host_||ni!=1||!in||!in[0]){
+        if(!maximum_||ni!=1||!in||!in[0]){
             dst.u32ValidFrameCount=0;dst.u32BufferFlags=BUFFER_INVALID;
             fault();
             return;
@@ -405,6 +419,14 @@ public:
         auto* input=reinterpret_cast<const float*>(src.pBuffer);
         if(!output){fault();return;}
         const bool silent=src.u32BufferFlags==BUFFER_SILENT;
+        voxlab::HostSlot::Read reader(hosts_);
+        auto h=reader.get();
+        if(!h){
+            // A concurrent fresh session swapped the engine. A single silent
+            // packet is safe; never wait, allocate, or reuse old speech.
+            std::fill_n(output,n*channels_,0.f);
+            dst.u32ValidFrameCount=n;dst.u32BufferFlags=BUFFER_SILENT;return;
+        }
         if(systemMode_){
             const auto count=n*channels_;
             if(!silent&&!input)fault();
@@ -422,7 +444,7 @@ public:
                 delayDry(input,n,silent);
                 // Keep an explicitly armed DSP warm during OFF, but do not
                 // run DSP on unarmed microphone audio.
-                if(allowed&&!api_.process(host_,input,output,n,silent?1:0))fault();
+                if(allowed&&!api_.process(h,input,output,n,silent?1:0))fault();
                 if(!on)std::copy_n(dryPacket_.data(),count,output);
                 else if(!allowed)std::fill_n(output,count,0.f);
                 // A concurrent state change is silent for this packet, not
@@ -433,9 +455,10 @@ public:
                     std::fill_n(output,count,0.f);
             }
         }else{
-            const bool ok=api_.process(host_,input,output,n,silent?1:0)!=0;
+            const bool ok=!faulted_.load(std::memory_order_acquire)&&api_.process(h,input,output,n,silent?1:0)!=0;
             if(!ok){fault();std::fill_n(output,n*channels_,0.f);}
         }
+        if(!reader.current()||faulted_.load(std::memory_order_acquire))std::fill_n(output,n*channels_,0.f);
         dst.u32ValidFrameCount=n;
         dst.u32BufferFlags=std::all_of(output,output+n*channels_,[](float v){return v==0.f;})?BUFFER_SILENT:BUFFER_VALID;
     }
@@ -903,6 +926,11 @@ bool runLeaseEndpoint(IAudioProcessingObject* p,IAudioMediaType* fmt){
     if(!write(false,0))return fail(__LINE__);notify->HandleNotification(&notification);
     if(!process(8)||!dry())return fail(__LINE__);
     if(!write(true,2))return fail(__LINE__);notify->HandleNotification(&notification);
+    // Previous session ended with nonzero input. New session begins silent;
+    // not one sample of the old DSP history may emerge.
+    src.u32BufferFlags=BUFFER_SILENT;src.pBuffer=0;
+    for(int i=0;i<30;++i)if(!process(1)||!zeros())return fail(__LINE__);
+    src.u32BufferFlags=BUFFER_VALID;src.pBuffer=reinterpret_cast<UINT_PTR>(x.data());
     if(!process(40)||!wet())return fail(__LINE__);
     Sleep(2100);if(!process(8)||!zeros())return fail(__LINE__);
     if(!write(true,8))return fail(__LINE__);notify->HandleNotification(&notification);
