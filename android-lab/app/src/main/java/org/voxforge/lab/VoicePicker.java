@@ -10,6 +10,9 @@ import android.widget.*;
 final class VoicePicker extends LinearLayout {
     interface Change { void selected(int index); }
     private final Button[] buttons=new Button[VoiceCatalog.ALL.length];
+    private final int[] painted=new int[buttons.length];
+    private int paintCount;
+    int paintCount(){return paintCount;}
     private final LinearLayout[] rows=new LinearLayout[(buttons.length+1)/2];
     private final Change change;
     private final SharedPreferences prefs;
@@ -23,6 +26,7 @@ final class VoicePicker extends LinearLayout {
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
     VoicePicker(Context c,Change change){
         super(c);this.change=change;setOrientation(VERTICAL);
+        java.util.Arrays.fill(painted,-1);
         prefs=c.getSharedPreferences("voice-favorites",Context.MODE_PRIVATE);
         count=new TextView(c);count.setTextColor(0xffb7c8d8);count.setPadding(dp(8),dp(4),dp(8),dp(4));addView(count);
         empty=new TextView(c);empty.setText("Нет подходящих голосов");empty.setTextColor(Color.WHITE);
@@ -48,18 +52,26 @@ final class VoicePicker extends LinearLayout {
         String[] terms=VoiceCatalog.queryTerms(query);
         for(int i=0;i<buttons.length;i++){
             boolean match=(!favorites||favorite(i))&&VoiceCatalog.matches(i,terms)&&VoiceCatalog.inCategory(i,category);
-            buttons[i].setVisibility(match?VISIBLE:GONE);if(match)found++;
+            int visibility=match?VISIBLE:GONE;
+            if(buttons[i].getVisibility()!=visibility)buttons[i].setVisibility(visibility);
+            if(match)found++;
         }
-        for(int i=0;i<rows.length;i++){boolean any=false;for(int j=i*2;j<Math.min(i*2+2,buttons.length);j++)any|=buttons[j].getVisibility()==VISIBLE;rows[i].setVisibility(any?VISIBLE:GONE);}
-        count.setText("Найдено: "+found+" / "+buttons.length);
-        empty.setText(favorites?"Нет подходящих избранных голосов":"Нет подходящих голосов");
+        for(int i=0;i<rows.length;i++){boolean any=false;for(int j=i*2;j<Math.min(i*2+2,buttons.length);j++)any|=buttons[j].getVisibility()==VISIBLE;int visibility=any?VISIBLE:GONE;if(rows[i].getVisibility()!=visibility)rows[i].setVisibility(visibility);}
+        String summary="Найдено: "+found+" / "+buttons.length;
+        if(!summary.contentEquals(count.getText()))count.setText(summary);
+        String message=favorites?"Нет подходящих избранных голосов":"Нет подходящих голосов";
+        if(!message.contentEquals(empty.getText()))empty.setText(message);
         empty.setVisibility(found==0?VISIBLE:GONE);
     }
     void paint(){for(int i=0;i<buttons.length;i++){
         Button b=buttons[i];boolean chosen=i==selected;
         VoiceCatalog.Voice v=VoiceCatalog.ALL[i];
-        boolean enabled=isEnabled()&&VoiceCatalog.canSwitch(liveMode,i);b.setEnabled(enabled);
-        String heading=(favorite(i)?"★ ":"")+v.name;
+        boolean enabled=isEnabled()&&VoiceCatalog.canSwitch(liveMode,i),fav=favorite(i);
+        int key=(chosen?1:0)|(enabled?2:0)|(fav?4:0);
+        if(painted[i]==key)continue;
+        painted[i]=key;paintCount++;
+        b.setEnabled(enabled);
+        String heading=(fav?"★ ":"")+v.name;
         android.text.SpannableString caption=new android.text.SpannableString(heading+"\n"+v.description);
         caption.setSpan(new android.text.style.StyleSpan(Typeface.BOLD),0,heading.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         caption.setSpan(new android.text.style.RelativeSizeSpan(.84f),heading.length()+1,caption.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -68,7 +80,7 @@ final class VoicePicker extends LinearLayout {
         GradientDrawable bg=new GradientDrawable();bg.setCornerRadius(dp(14));bg.setColor(chosen?0xff20504f:0xff202d3b);
         bg.setStroke(dp(chosen?2:1),chosen?0xff69e4d7:0xff344657);
         b.setBackground(bg);b.setTextColor(!enabled?0xff81919e:chosen?0xffa6fff5:Color.WHITE);b.setTypeface(null,Typeface.NORMAL);
-        b.setContentDescription(v.name+(chosen?", выбран":"")+(favorite(i)?", в избранном":"")+(!enabled?", остановите LIVE для смены движка":""));
+        b.setContentDescription(v.name+(chosen?", выбран":"")+(fav?", в избранном":"")+(!enabled?", остановите LIVE для смены движка":""));
     }}
-    @Override public void setEnabled(boolean enabled){super.setEnabled(enabled);for(int i=0;i<buttons.length;i++)if(buttons[i]!=null)buttons[i].setEnabled(enabled&&VoiceCatalog.canSwitch(liveMode,i));}
+    @Override public void setEnabled(boolean enabled){super.setEnabled(enabled);if(buttons!=null&&buttons.length>0&&buttons[buttons.length-1]!=null)paint();}
 }

@@ -111,6 +111,15 @@ public final class DspInstrumentation extends Instrumentation {
                 req(d.readInt()==0x52494646,"RIFF signature");d.skipBytes(40);
                 for(int i=0;i<count;i++)req(StudioWav.readSample(d)==(short)(i%20000-10000),"PCM exact");
             }
+            runOnMainSync(()->{
+                VoicePicker picker=new VoicePicker(ctx,ignored->{});
+                int initial=picker.paintCount();req(initial==VoiceCatalog.ALL.length,"initial catalog paint");
+                picker.select(2);req(picker.paintCount()==initial+2,"only two changed voice cards");
+                picker.select(2);req(picker.paintCount()==initial+2,"repeat selection no repaint");
+                picker.setEnabled(false);req(picker.paintCount()==initial+2+VoiceCatalog.ALL.length,"disabled catalog refresh");
+                picker.setEnabled(false);req(picker.paintCount()==initial+2+VoiceCatalog.ALL.length,"repeat disable no repaint");
+            });
+            result.putString("catalog_perf","46 initial cards, 2 changed, 0 unchanged PASS");
             byte[] model;
             try(InputStream source=getTargetContext().getAssets().open("models/silero_vad.onnx")){model=NeuralSpeech.readModel(source);}
             int nSpeech;

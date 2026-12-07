@@ -185,12 +185,13 @@ public final class StudioActivity extends Activity {
     }
     private void neuralRender(){
         if(worker!=null||samples<=0||player!=null||!visible)return;
-        final int count=samples,depth=neuralDepth.getProgress();cancel=false;status.setText("ИИ анализирует речь…");
+        final int count=samples,depth=neuralDepth.getProgress();cancel=false;status.setText("Подготовка локальной модели…");
         worker=new Thread(()->{
             File tmp=new File(directory,"neural.tmp");String message;String details="";
             try{
                 byte[] model;
-                try(InputStream in=getAssets().open("models/silero_vad.onnx")){model=NeuralSpeech.readModel(in);}
+                try(InputStream in=getAssets().open("models/silero_vad.onnx")){model=NeuralSpeech.readModel(in,()->cancel||dead);}
+                runOnUiThread(()->{if(!dead&&!cancel)status.setText("ИИ анализирует речь…");});
                 SpeechMask.Result stats=NeuralSpeech.render(model,raw,tmp,count,depth,()->cancel||dead);
                 details=String.format(java.util.Locale.ROOT,"Silero • речь %.1f с • паузы %.1f с • −%d дБ",stats.speechSeconds(),stats.pauseSeconds(),depth);
                 if(cancel||dead)throw new InterruptedIOException("Отменено");
