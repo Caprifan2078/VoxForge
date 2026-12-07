@@ -93,6 +93,20 @@ public final class DspInstrumentation extends Instrumentation {
                 catch(FileNotFoundException expected){}
             }finally{VoiceShareProvider.discard(ctx,uri);}
             result.putString("share","read-only WAV snapshot and traversal guard PASS");
+            java.util.ArrayList<android.net.Uri> shares=new java.util.ArrayList<>();
+            for(int j=0;j<8;j++)shares.add(VoiceShareProvider.snapshot(ctx,wav));
+            try{VoiceShareProvider.snapshot(ctx,wav);throw new AssertionError("share cache limit");}
+            catch(IOException expected){}
+            req(VoiceShareProvider.purge(ctx)==8,"share purge count");
+            for(android.net.Uri removed:shares){
+                try{ctx.getContentResolver().openFileDescriptor(removed,"r").close();throw new AssertionError("share survived purge");}
+                catch(FileNotFoundException expected){}
+            }
+            req(wav.isFile()&&wav.length()==44L+count*2,"purge removed original");
+            try{VoiceShareProvider.snapshot(ctx,wav,()->true);throw new AssertionError("cancelled share accepted");}
+            catch(InterruptedIOException expected){}
+            req(VoiceShareProvider.purge(ctx)==0,"cancel left share file");
+            result.putString("share_cleanup","8-file cap, cleanup, source preservation, cancelled snapshot PASS");
             try(DataInputStream d=new DataInputStream(new BufferedInputStream(new FileInputStream(wav)))){
                 req(d.readInt()==0x52494646,"RIFF signature");d.skipBytes(40);
                 for(int i=0;i<count;i++)req(StudioWav.readSample(d)==(short)(i%20000-10000),"PCM exact");

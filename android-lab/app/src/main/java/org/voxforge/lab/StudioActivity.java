@@ -18,7 +18,7 @@ public final class StudioActivity extends Activity {
     private MediaPlayer player;
     private boolean visible;
     private TextView status;
-    private Button record,stop,render,neural,playDry,playWet,export,share,erase,importWav,tryDemo;
+    private Button record,stop,render,neural,playDry,playWet,export,share,clearShares,erase,importWav,tryDemo;
     private TextView resultInfo;
     private String renderedVoice="";
     private UiStyle.Choice mode, voice;
@@ -47,7 +47,7 @@ public final class StudioActivity extends Activity {
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         try{
-            directory=java.nio.file.Files.createTempDirectory(getCacheDir().toPath(),"vox-studio-").toFile();
+            directory=StudioCache.open(getCacheDir());
             raw=new File(directory,"capture.pcm");original=new File(directory,"original.wav");processed=new File(directory,"processed.wav");
         }catch(IOException e){Toast.makeText(this,"Нет доступа к кэшу",Toast.LENGTH_LONG).show();finish();return;}
         ScrollView scroll=new ScrollView(this);LinearLayout root=new LinearLayout(this);
@@ -84,11 +84,12 @@ public final class StudioActivity extends Activity {
         LinearLayout.LayoutParams wetLp=new LinearLayout.LayoutParams(0,-2,1);wetLp.setMargins(dp(6),0,0,0);playWet.setLayoutParams(wetLp);
         export=button(result,"Сохранить WAV",this::requestExport);
         share=button(result,"Поделиться обработанным голосом",this::shareResult);share.setId(R.id.studio_share);
+        clearShares=button(result,"Очистить временные отправки",this::confirmClearShares);
         erase=button(result,"Удалить запись",()->{if(worker==null){stopPlayback();clear();status.setText("Запись удалена");refresh();}});
         LinearLayout ai=section(root,"04  Очистка пауз","Silero VAD · локальная модель, не клонирует голос.");
         neural=button(ai,"ИИ: приглушить шум в паузах",this::neuralRender);neural.setId(R.id.studio_neural);
         neuralDepth=slider(ai,"Приглушение пауз, дБ",0,30,18);neuralDepth.setId(R.id.studio_neural_depth);
-        root.addView(label("Локальная обработка. Временная запись удаляется при закрытии студии; экспорт — только по твоей команде.",14));
+        root.addView(label("Записи хранятся локально. При закрытии Студии временная запись удаляется. Копии для отправки доступны до 24 ч; их можно удалить вручную. Экспортированные файлы не затрагиваются.",14));
         refresh();
     }
     @Override protected void onStart(){super.onStart();visible=true;}
@@ -98,12 +99,12 @@ public final class StudioActivity extends Activity {
         if(dead||record==null)return;
         boolean idle=worker==null&&player==null, has=samples>0&&original.isFile(),wet=processed.isFile();
         record.setEnabled(idle);importWav.setEnabled(idle);tryDemo.setEnabled(idle);stop.setEnabled(!idle);render.setEnabled(idle&&has);neural.setEnabled(idle&&has);neuralDepth.setEnabled(idle);
-        playDry.setEnabled(idle&&has);playWet.setEnabled(idle&&wet);export.setEnabled(idle&&wet);share.setEnabled(idle&&wet);erase.setEnabled(idle&&has);
+        playDry.setEnabled(idle&&has);playWet.setEnabled(idle&&wet);export.setEnabled(idle&&wet);share.setEnabled(idle&&wet);clearShares.setEnabled(idle);erase.setEnabled(idle&&has);
         voice.setEnabled(idle);mode.setEnabled(idle);pitch.setEnabled(idle);formant.setEnabled(idle);mix.setEnabled(idle);
         if(resultInfo!=null)resultInfo.setText(wet?"Сохранённый результат: "+renderedVoice:"Результат ещё не создан");
     }
     private void clear(){samples=0;renderedVoice="";raw.delete();original.delete();processed.delete();}
-    private void cleanup(){if(directory==null)return;clear();File[] files=directory.listFiles();if(files!=null)for(File file:files)file.delete();directory.delete();}
+    private void cleanup(){if(directory==null)return;clear();StudioCache.release(directory);directory=null;}
     private void askRecord(){
         if(worker!=null||player!=null||!visible)return;
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},MIC);return;}
@@ -242,13 +243,28 @@ public final class StudioActivity extends Activity {
             }catch(Exception e){finishWorker("Импорт не завершён: "+e.getMessage(),()->{});}
         },"VoxStudioImport");refresh();worker.start();
     }
+    private void confirmClearShares(){
+        if(worker!=null||player!=null||!visible)return;
+        UiStyle.sheet(this,"Очистить временные отправки",
+            "Удалить локальные копии и отозвать доступ к ним? Уже сохранённые другими приложениями файлы не удаляются.",
+            null,"Отмена","Очистить",()->{
+                if(worker!=null||player!=null||!visible)return;
+                status.setText("Очистка временных отправок…");
+                worker=new Thread(()->{
+                    String message;
+                    try{message="Удалено временных копий: "+VoiceShareProvider.purge(this);}
+                    catch(IOException ex){message="Не все временные копии удалось удалить";}
+                    finishWorker(message,()->{});
+                },"VoxShareCleanup");refresh();worker.start();
+            });
+    }
     private void shareResult(){
         if(worker!=null||player!=null||!visible||!processed.isFile())return;
         cancel=false;status.setText("Подготовка WAV для отправки…");
         worker=new Thread(()->{
             android.net.Uri uri=null;
             try{
-                uri=VoiceShareProvider.snapshot(this,processed);
+                uri=VoiceShareProvider.snapshot(this,processed,()->cancel||dead);
                 if(cancel||dead)throw new InterruptedIOException("Отменено");
                 final android.net.Uri ready=uri;
                 runOnUiThread(()->{
@@ -286,10 +302,16 @@ public final class StudioActivity extends Activity {
         final android.net.Uri uri=data.getData();cancel=false;status.setText("Сохранение…");
         worker=new Thread(()->{
             String msg="WAV сохранён";
-            try(InputStream in=new FileInputStream(processed);OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
-                if(out==null)throw new IOException("Недоступный файл");
-                byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(dead)throw new InterruptedIOException();out.write(b,0,n);}
-            }catch(Exception e){msg="Не удалось сохранить: "+e.getMessage();}
+            try{
+                StudioTransfer.check(()->cancel||dead);
+                long expected=processed.length();
+                if(expected<44||expected>StudioTransfer.MAX_BYTES)throw new IOException("Некорректный размер WAV");
+                try(InputStream in=new FileInputStream(processed);OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                    if(out==null)throw new IOException("Недоступный файл");
+                    StudioTransfer.copyExact(in,out,expected,()->cancel||dead);
+                }
+            }catch(InterruptedIOException e){msg="Экспорт отменён. Созданный файл может быть неполным.";
+            }catch(Exception e){msg="Не удалось сохранить; созданный файл может быть неполным: "+e.getMessage();}
             finishWorker(msg,()->{});
         },"VoxStudioExport");refresh();worker.start();
     }
