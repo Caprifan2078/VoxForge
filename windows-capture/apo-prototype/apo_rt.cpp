@@ -15,6 +15,8 @@
 #include <memory>
 #include <objbase.h>
 #include "../capture_host.h"
+#include "voice_control.h"
+#include <mutex>
 
 namespace {
 std::atomic<ULONG> serverObjects{0},serverLocks{0};
@@ -47,7 +49,7 @@ UINT32 supportedChannels(IAudioMediaType* type) {
     return f.dwSamplesPerFrame;
 }
 constexpr GUID labClsid={0x9a2b8541,0x1637,0x47d3,{0x96,0x42,0x27,0x13,0x9c,0x43,0x8e,0xc2}};
-class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjectRT,public IAudioProcessingObjectConfiguration {
+class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjectRT,public IAudioProcessingObjectConfiguration,public IVoxLabVoiceControl {
     const Api api_;
     HMODULE ownedModule_=nullptr;
     std::atomic<ULONG> refs_{1};
@@ -55,6 +57,15 @@ class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjec
     UINT32 maximum_=0,channels_=0;
     bool initialized_=false;
     bool discoveryOnly_=false;
+    std::mutex controlMutex_; // Non-RT methods only; never acquired in APOProcess.
+    bool armed_=false;
+    int pitch_=-50,formant_=-30,mix_=0,effect_=0;
+    static bool validVoice(int p,int f,int m,int e){return p>=-120&&p<=120&&f>=-60&&f<=60&&m>=0&&m<=100&&e>=0&&e<=12;}
+    bool configureNew(void* h){
+        if(!api_.configure(h,pitch_,formant_,mix_,effect_))return false;
+        if(!armed_)api_.stop(h);
+        return true;
+    }
     ~Prototype(){
         if(host_)api_.destroy(host_);
         if(ownedModule_)FreeLibrary(ownedModule_);
@@ -70,12 +81,32 @@ public:
             *out=static_cast<IAudioProcessingObjectRT*>(this);
         else if(iid==__uuidof(IAudioProcessingObjectConfiguration))
             *out=static_cast<IAudioProcessingObjectConfiguration*>(this);
+        else if(iid==__uuidof(IVoxLabVoiceControl))
+            *out=static_cast<IVoxLabVoiceControl*>(this);
         else return E_NOINTERFACE;
         AddRef();return S_OK;
     }
     ULONG STDMETHODCALLTYPE AddRef() override{return ++refs_;}
     ULONG STDMETHODCALLTYPE Release() override {auto n=--refs_;if(!n)delete this;return n;}
+    HRESULT STDMETHODCALLTYPE Arm(INT p,INT f,INT m,INT e) override {
+        std::lock_guard<std::mutex> guard(controlMutex_);
+        if(!initialized_||discoveryOnly_||host_)return E_UNEXPECTED;
+        if(!validVoice(p,f,m,e))return E_INVALIDARG;
+        pitch_=p;formant_=f;mix_=m;effect_=e;armed_=true;return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetVoice(INT p,INT f,INT m,INT e) override {
+        std::lock_guard<std::mutex> guard(controlMutex_);
+        if(!initialized_||discoveryOnly_||!armed_)return E_UNEXPECTED;
+        if(!validVoice(p,f,m,e))return E_INVALIDARG;
+        if(host_&&!api_.configure(host_,p,f,m,e))return E_FAIL;
+        pitch_=p;formant_=f;mix_=m;effect_=e;return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE StopVoice() override {
+        std::lock_guard<std::mutex> guard(controlMutex_);
+        armed_=false;if(host_)api_.stop(host_);return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE Initialize(UINT32 size,BYTE* data) override {
+        std::lock_guard<std::mutex> guard(controlMutex_);
         if(initialized_||host_)return E_UNEXPECTED;
         if(size==0&&data==nullptr){initialized_=true;return S_OK;} // direct lab
         if(!data||(size!=sizeof(APOInitSystemEffects)&&size!=sizeof(APOInitSystemEffects2)))return E_INVALIDARG;
@@ -100,12 +131,13 @@ public:
         discoveryOnly_=discovery;initialized_=true;return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Reset() override {
+        std::lock_guard<std::mutex> guard(controlMutex_);
         if(!initialized_)return E_UNEXPECTED;
         if(!host_)return S_OK;
         // Non-real-time lifecycle call. Allocate replacement first, preserve old on failure.
         auto h=api_.create(4,48000,channels_,maximum_);
         if(!h)return E_OUTOFMEMORY;
-        if(!api_.configure(h,-50,-30,0,0)){api_.destroy(h);return E_FAIL;}
+        if(!configureNew(h)){api_.destroy(h);return E_FAIL;}
         api_.destroy(host_);host_=h;return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetLatency(HNSTIME* time) override {
@@ -151,6 +183,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE LockForProcess(UINT32 ni,APO_CONNECTION_DESCRIPTOR** in,
                                           UINT32 no,APO_CONNECTION_DESCRIPTOR** out) override {
+        std::lock_guard<std::mutex> guard(controlMutex_);
         if(!initialized_||host_||discoveryOnly_)return E_UNEXPECTED;
         if(ni!=1||no!=1||!in||!out||!in[0]||!out[0])return E_INVALIDARG;
         const auto& a=*in[0];const auto& b=*out[0];
@@ -160,11 +193,12 @@ public:
            b.u32MaxFrameCount<a.u32MaxFrameCount||b.u32MaxFrameCount>4096)return E_INVALIDARG;
         auto h=api_.create(4,48000,channels,a.u32MaxFrameCount);
         if(!h)return E_OUTOFMEMORY;
-        // Fixed bass preset for the isolated test; no user settings or IPC yet.
-        if(!api_.configure(h,-50,-30,0,0)){api_.destroy(h);return E_FAIL;}
+        // Unarmed instances are deliberately silent in this isolated lab.
+        if(!configureNew(h)){api_.destroy(h);return E_FAIL;}
         host_=h;maximum_=a.u32MaxFrameCount;channels_=channels;return S_OK;
     }
     HRESULT STDMETHODCALLTYPE UnlockForProcess() override {
+        std::lock_guard<std::mutex> guard(controlMutex_);
         if(!host_)return E_UNEXPECTED;
         api_.destroy(host_);host_=nullptr;maximum_=0;channels_=0;return S_OK;
     }
@@ -229,7 +263,7 @@ public:
         if(!out)return E_POINTER;*out=nullptr;
         if(outer)return CLASS_E_NOAGGREGATION;
         if(iid!=__uuidof(IUnknown)&&iid!=__uuidof(IAudioProcessingObject)&&
-           iid!=__uuidof(IAudioProcessingObjectRT)&&iid!=__uuidof(IAudioProcessingObjectConfiguration))return E_NOINTERFACE;
+           iid!=__uuidof(IAudioProcessingObjectRT)&&iid!=__uuidof(IAudioProcessingObjectConfiguration)&&iid!=__uuidof(IVoxLabVoiceControl))return E_NOINTERFACE;
         HMODULE m=loadSibling();
         if(!m){auto err=GetLastError();return HRESULT_FROM_WIN32(err?err:ERROR_MOD_NOT_FOUND);}
         Api api;
@@ -276,6 +310,10 @@ bool run(IAudioProcessingObject* p,IAudioMediaType* good,IAudioMediaType* bad){
         IAudioProcessingObjectRT* rawRt=nullptr;
         if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObjectRT),reinterpret_cast<void**>(&rawRt))))return fail(__LINE__);
         ComPtr<IAudioProcessingObjectRT> rt(rawRt);
+        IVoxLabVoiceControl* rawVoice=nullptr;
+        if(FAILED(p->QueryInterface(__uuidof(IVoxLabVoiceControl),reinterpret_cast<void**>(&rawVoice))))return fail(__LINE__);
+        ComPtr<IVoxLabVoiceControl> voice(rawVoice);
+        if(voice->Arm(-50,-30,0,0)!=E_UNEXPECTED)return fail(__LINE__);
         IUnknown *id1=nullptr,*id2=nullptr;
         if(FAILED(p->QueryInterface(__uuidof(IUnknown),reinterpret_cast<void**>(&id1))))return fail(__LINE__);
         ComPtr<IUnknown> aId(id1);
@@ -322,6 +360,15 @@ bool run(IAudioProcessingObject* p,IAudioMediaType* good,IAudioMediaType* bad){
         dst.pBuffer=reinterpret_cast<UINT_PTR>(y.data());
         src.u32ValidFrameCount=480;src.u32BufferFlags=BUFFER_VALID;
         APO_CONNECTION_PROPERTY* sp=&src;APO_CONNECTION_PROPERTY* dp=&dst;
+        // Default state must remain silent, even with live input.
+        for(int i=0;i<20;++i){
+            y.fill(1);rt->APOProcess(1,&sp,1,&dp);
+            if(dst.u32BufferFlags!=BUFFER_SILENT||dst.u32ValidFrameCount!=480||
+               !std::all_of(y.begin(),y.begin()+480*channelCount,[](float v){return v==0.f;}))return fail(__LINE__);
+        }
+        if(voice->Arm(-50,-30,0,0)!=E_UNEXPECTED||FAILED(cfg->UnlockForProcess()))return fail(__LINE__);
+        if(voice->Arm(121,0,0,0)!=E_INVALIDARG||FAILED(voice->Arm(-50,-30,0,0))||
+           FAILED(cfg->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
         bool nonzero=false;
         for(int i=0;i<100;++i){
             rt->APOProcess(1,&sp,1,&dp);
@@ -332,6 +379,26 @@ bool run(IAudioProcessingObject* p,IAudioMediaType* good,IAudioMediaType* bad){
             nonzero|=dst.u32BufferFlags==BUFFER_VALID;
         }
         if(!nonzero)return fail(__LINE__);
+        const auto bass=y;
+        if(voice->SetVoice(0,0,0,99)!=E_INVALIDARG||FAILED(voice->SetVoice(70,30,0,1)))return fail(__LINE__);
+        for(int i=0;i<100;++i)rt->APOProcess(1,&sp,1,&dp);
+        if(y==bass||dst.u32BufferFlags!=BUFFER_VALID)return fail(__LINE__);
+        if(FAILED(p->Reset()))return fail(__LINE__);
+        for(int i=0;i<100;++i)rt->APOProcess(1,&sp,1,&dp);
+        if(y==bass||dst.u32BufferFlags!=BUFFER_VALID)return fail(__LINE__);
+        if(FAILED(voice->StopVoice())||voice->SetVoice(-50,-30,0,0)!=E_UNEXPECTED)return fail(__LINE__);
+        for(int phase=0;phase<3;++phase){
+            if(phase==1&&FAILED(p->Reset()))return fail(__LINE__);
+            if(phase==2&&(FAILED(cfg->UnlockForProcess())||FAILED(cfg->LockForProcess(1,&ap,1,&bp))))return fail(__LINE__);
+            for(int i=0;i<10;++i){
+                y.fill(1);rt->APOProcess(1,&sp,1,&dp);
+                if(dst.u32BufferFlags!=BUFFER_SILENT||
+                   !std::all_of(y.begin(),y.begin()+480*channelCount,[](float v){return v==0.f;}))return fail(__LINE__);
+            }
+        }
+        if(FAILED(cfg->UnlockForProcess())||FAILED(voice->Arm(-50,-30,0,0))||
+           FAILED(cfg->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
+        std::puts("APO_VOICE_CONTROL_PASS");
         // Exercise in-place packets with separate and aliased metadata.
         if(FAILED(p->Reset()))return fail(__LINE__);
         y=x;dst.pBuffer=reinterpret_cast<UINT_PTR>(y.data());
