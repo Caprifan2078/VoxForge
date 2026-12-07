@@ -234,3 +234,43 @@ def export_clip(lib,source,output,preset,blend=None,gain=.25):
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
     return len(data)//2
+
+
+def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=lambda:None):
+    """Bounded in-memory sample or 3 s capture, then processed playback.
+    Never open input and output concurrently. No recording saved to disk.
+    """
+    if cancel():raise InterruptedError("Тест отменён")
+    if source is None:
+        check()
+        audio.check_input_settings(device=mic,channels=1,dtype="int16",samplerate=RATE)
+        parts=[]
+        with audio.RawInputStream(device=mic,channels=1,dtype="int16",samplerate=RATE,blocksize=FRAME) as stream:
+            for _ in range(300):
+                if cancel():stream.abort();raise InterruptedError("Тест отменён")
+                data,overflow=stream.read(FRAME)
+                if overflow or len(data)!=FRAME*2:raise RuntimeError("Сбой записи микрофона")
+                parts.append(bytes(data))
+        pcm=b"".join(parts)
+        peak=max(abs(v) for v in array.array("h",pcm))
+        if peak<100:raise ValueError("Микрофон почти не слышен. Проверьте разрешение и уровень входа.")
+    else:
+        pcm=load_clip(source);peak=None
+    if cancel():raise InterruptedError("Тест отменён")
+    result=render_clip(lib,pcm,preset,blend,min(.25,gain))
+    if cancel():raise InterruptedError("Тест отменён")
+    check()
+    channels=1
+    try:audio.check_output_settings(device=output,channels=1,dtype="int16",samplerate=RATE)
+    except audio.PortAudioError:
+        channels=2;audio.check_output_settings(device=output,channels=2,dtype="int16",samplerate=RATE)
+    if cancel():raise InterruptedError("Тест отменён")
+    with audio.RawOutputStream(device=output,channels=channels,dtype="int16",samplerate=RATE,blocksize=FRAME) as stream:
+        for i in range(0,len(result),FRAME*2):
+            if cancel():stream.abort();raise InterruptedError("Тест отменён")
+            block=result[i:i+FRAME*2]
+            if channels==2:
+                mono=array.array("h",block)
+                block=array.array("h",(v for v in mono for _ in range(2))).tobytes()
+            if stream.write(block):raise RuntimeError("Сбой воспроизведения")
+    return {"seconds":len(pcm)/2/RATE,"input_peak":peak}
