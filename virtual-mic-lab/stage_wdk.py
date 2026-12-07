@@ -70,7 +70,34 @@ def overlay(files):
     files["minwavertstream.h"] = replace_once(files["minwavertstream.h"], "    ULONG                       m_ulContentId;", "    ULONG                       m_ulContentId;\n    volatile LONG               m_voxBlocked;")
     src = files["minwavertstream.cpp"]
     src = replace_once(src, '#include "minwavertstream.h"', '#include "minwavertstream.h"\n#include "vox_wdk_route.h"')
-    src = replace_once(src, "    PAGED_CODE();\n    if (NULL != m_pMiniport)", "    PAGED_CODE();\n    VoxStop(this);\n    if (NULL != m_pMiniport)")
+    # Quiesce the sample's timer before freeing resources accessed by its
+    # callback. The upstream destructor frees m_pMiniport/m_pWfExt first.
+    start = src.index("CMiniportWaveRTStream::~CMiniportWaveRTStream")
+    end = src.index("} // ~CMiniportWaveRTStream",start)
+    destructor = src[start:end]
+    timer_start = destructor.index("    if (m_pNotificationTimer)")
+    flush = "    KeFlushQueuedDpcs();"
+    timer_end = destructor.index(flush,timer_start)+len(flush)
+    destructor = destructor[:timer_start]+destructor[timer_end:]
+    quiesce = """    PAGED_CODE();
+    VoxStop(this);
+    if (m_pNotificationTimer)
+    {
+        ExDeleteTimer(m_pNotificationTimer,TRUE,TRUE,NULL);
+        m_pNotificationTimer=NULL;
+    }
+    KeFlushQueuedDpcs();
+    if (NULL != m_pMiniport)"""
+    destructor = replace_once(destructor, "    PAGED_CODE();\n    if (NULL != m_pMiniport)", quiesce)
+    if not destructor.index("ExDeleteTimer") < destructor.index("KeFlushQueuedDpcs") < destructor.index("m_pMiniport->Release()") < destructor.index("ExFreePoolWithTag( m_pWfExt"):
+        raise ValueError("unexpected destructor resource order")
+    src = src[:start]+destructor+src[end:]
+    # A late timer invocation for a stopped/unallocated stream has no work.
+    src = replace_once(src, "    KeAcquireSpinLock(&_this->m_PositionSpinLock, &oldIrql);\n\n    qpc = KeQueryPerformanceCounter(&qpcFrequency);",
+        "    KeAcquireSpinLock(&_this->m_PositionSpinLock, &oldIrql);\n"
+        "    if(_this->m_KsState!=KSSTATE_RUN||!_this->m_pDmaBuffer||!_this->m_ulDmaBufferSize){\n"
+        "        KeReleaseSpinLock(&_this->m_PositionSpinLock,oldIrql);return;\n"
+        "    }\n\n    qpc = KeQueryPerformanceCounter(&qpcFrequency);")
     src = replace_once(src, "    m_ulContentId = 0;", "    m_ulContentId = 0;\n    m_voxBlocked = 0;")
     src = replace_once(src, "    // Spew an event for a pin state change request from portcls", "    if (State_ != KSSTATE_RUN) VoxStop(this);\n    // Spew an event for a pin state change request from portcls")
     src = replace_once(src, "        case KSSTATE_RUN:\n            // Start DMA", "        case KSSTATE_RUN:\n            if (VoxFormat(m_pWfExt,!!m_bCapture)) VoxStart(m_pMiniport->GetAdapterCommObj(),this,!!m_bCapture,&m_voxBlocked);\n            // Start DMA")
