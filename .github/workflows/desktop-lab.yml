@@ -23,7 +23,7 @@ jobs:
       - run: python3 desktop-lab/test_virtual_mic_route.py
       - run: python3 desktop-lab/test_mode_paths.py
       - run: python3 desktop-lab/test_audition.py
-      - run: python3 -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py
+      - run: python3 -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py desktop-lab/virtual_mic_route.py
       - run: sudo apt-get update -q && sudo apt-get install -y espeak-ng
       - run: espeak-ng -v ru -s 150 -w test-voice.wav 'Это тестовая запись. Сравните обычный голос и выбранный эффект.'
       - uses: actions/upload-artifact@v4
@@ -57,7 +57,7 @@ jobs:
       - run: python desktop-lab/test_virtual_mic_route.py
       - run: python desktop-lab/test_mode_paths.py
       - run: python desktop-lab/test_audition.py
-      - run: python -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py
+      - run: python -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py desktop-lab/virtual_mic_route.py
       - uses: actions/download-artifact@v4
         with:
           name: VoxForge-Classic-Test-Speech
@@ -66,10 +66,17 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force desktop-kit | Out-Null
-          Copy-Item desktop-lab/app.py,desktop-lab/native.py,desktop-lab/features.py,desktop-lab/live.py,desktop-lab/ui.py,desktop-lab/README.md,desktop-lab/requirements.txt,desktop-lab/start.cmd desktop-kit/
+          Copy-Item desktop-lab/app.py,desktop-lab/native.py,desktop-lab/features.py,desktop-lab/live.py,desktop-lab/ui.py,desktop-lab/virtual_mic_route.py,desktop-lab/README.md,desktop-lab/requirements.txt,desktop-lab/start.cmd desktop-kit/
           Copy-Item build-desktop/voxdesktop.dll,build-desktop/libwinpthread-1.dll,desktop-lab/test-voice.wav desktop-kit/
           Copy-Item android-lab/app/src/main/assets/licenses desktop-kit/licenses -Recurse
           Compress-Archive -Path desktop-kit/* -DestinationPath VoxForge-Desktop-Test.zip
+          # Exercise the actual archive, outside the source checkout's module path.
+          Expand-Archive -LiteralPath VoxForge-Desktop-Test.zip -DestinationPath desktop-kit-verify
+          Push-Location desktop-kit-verify
+          try {
+            python -I -c "import sys; sys.path.insert(0,'.'); import features, virtual_mic_route; assert virtual_mic_route.lab_name('VoxForge Lab Input'); print('SOURCE_KIT_IMPORT_PASS')"
+            if ($LASTEXITCODE -ne 0) { throw 'Source archive import failed' }
+          } finally { Pop-Location }
       - uses: actions/upload-artifact@v4
         with:
           name: VoxForge-Desktop-Test
