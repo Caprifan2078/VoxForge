@@ -12,7 +12,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-// Research C ABI, not a COM APO or registered Windows audio component.
+// Research C ABI v2, not a registered Windows audio component.
+// 48 kHz float mono or interleaved stereo. Frame counts are per channel.
 // One processing thread; configure/stop may run concurrently.
 // Destroy only after all callers have returned. A new instance resets state.
 VOX_CAPTURE uint32_t vox_capture_version(void);

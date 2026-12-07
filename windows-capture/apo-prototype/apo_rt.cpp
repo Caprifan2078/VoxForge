@@ -19,6 +19,7 @@
 namespace {
 std::atomic<ULONG> serverObjects{0},serverLocks{0};
 struct Api {
+    decltype(&vox_capture_version) version=nullptr;
     decltype(&vox_capture_create) create=nullptr;
     decltype(&vox_capture_destroy) destroy=nullptr;
     decltype(&vox_capture_configure) configure=nullptr;
@@ -27,6 +28,8 @@ struct Api {
     decltype(&vox_capture_delay) delay=nullptr;
     bool bind(HMODULE m) {
 #define BIND(field,name) field=reinterpret_cast<decltype(field)>(GetProcAddress(m,#name));if(!field)return false
+        BIND(version,vox_capture_version);
+        if(version()!=2)return false;
         BIND(create,vox_capture_create);BIND(destroy,vox_capture_destroy);
         BIND(configure,vox_capture_configure);BIND(process,vox_capture_process);
         BIND(stop,vox_capture_stop);BIND(delay,vox_capture_delay);
@@ -35,12 +38,13 @@ struct Api {
     }
 };
 constexpr GUID floatFormat={3,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
-bool supported(IAudioMediaType* type) {
-    if(!type)return false;
+UINT32 supportedChannels(IAudioMediaType* type) {
+    if(!type)return 0;
     UNCOMPRESSEDAUDIOFORMAT f{};
-    return SUCCEEDED(type->GetUncompressedAudioFormat(&f))&&
-        IsEqualGUID(f.guidFormatType,floatFormat)&&f.dwSamplesPerFrame==1&&
-        f.dwBytesPerSampleContainer==4&&f.dwValidBitsPerSample==32&&f.fFramesPerSecond==48000.f;
+    if(FAILED(type->GetUncompressedAudioFormat(&f))||!IsEqualGUID(f.guidFormatType,floatFormat)||
+       (f.dwSamplesPerFrame!=1&&f.dwSamplesPerFrame!=2)||f.dwBytesPerSampleContainer!=4||
+       f.dwValidBitsPerSample!=32||f.fFramesPerSecond!=48000.f)return 0;
+    return f.dwSamplesPerFrame;
 }
 constexpr GUID labClsid={0x9a2b8541,0x1637,0x47d3,{0x96,0x42,0x27,0x13,0x9c,0x43,0x8e,0xc2}};
 class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjectRT,public IAudioProcessingObjectConfiguration {
@@ -48,7 +52,7 @@ class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjec
     HMODULE ownedModule_=nullptr;
     std::atomic<ULONG> refs_{1};
     void* host_=nullptr;
-    UINT32 maximum_=0;
+    UINT32 maximum_=0,channels_=0;
     bool initialized_=false;
     bool discoveryOnly_=false;
     ~Prototype(){
@@ -99,7 +103,7 @@ public:
         if(!initialized_)return E_UNEXPECTED;
         if(!host_)return S_OK;
         // Non-real-time lifecycle call. Allocate replacement first, preserve old on failure.
-        auto h=api_.create(4,48000,1,maximum_);
+        auto h=api_.create(4,48000,channels_,maximum_);
         if(!h)return E_OUTOFMEMORY;
         if(!api_.configure(h,-50,-30,0,0)){api_.destroy(h);return E_FAIL;}
         api_.destroy(host_);host_=h;return S_OK;
@@ -111,7 +115,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE GetInputChannelCount(UINT32* channels) override {
         if(!channels)return E_POINTER;
-        *channels=1;return S_OK;
+        *channels=channels_?channels_:1;return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetRegistrationProperties(APO_REG_PROPERTIES** props) override {
         if(!props)return E_POINTER;
@@ -135,7 +139,8 @@ public:
         if(!result)return E_POINTER;
         *result=nullptr;
         if(!requested)return E_POINTER;
-        if(!supported(requested)||(opposite&&!supported(opposite)))return APOERR_FORMAT_NOT_SUPPORTED;
+        const auto channels=supportedChannels(requested);
+        if(!channels||(opposite&&supportedChannels(opposite)!=channels))return APOERR_FORMAT_NOT_SUPPORTED;
         requested->AddRef();*result=requested;return S_OK;
     }
     HRESULT STDMETHODCALLTYPE IsInputFormatSupported(IAudioMediaType* opposite,IAudioMediaType* requested,IAudioMediaType** result) override {
@@ -149,18 +154,19 @@ public:
         if(!initialized_||host_||discoveryOnly_)return E_UNEXPECTED;
         if(ni!=1||no!=1||!in||!out||!in[0]||!out[0])return E_INVALIDARG;
         const auto& a=*in[0];const auto& b=*out[0];
-        if(!supported(a.pFormat)||!supported(b.pFormat))return E_INVALIDARG;
+        const auto channels=supportedChannels(a.pFormat);
+        if(!channels||supportedChannels(b.pFormat)!=channels)return E_INVALIDARG;
         if(!a.u32MaxFrameCount||a.u32MaxFrameCount>4096||
            b.u32MaxFrameCount<a.u32MaxFrameCount||b.u32MaxFrameCount>4096)return E_INVALIDARG;
-        auto h=api_.create(4,48000,1,a.u32MaxFrameCount);
+        auto h=api_.create(4,48000,channels,a.u32MaxFrameCount);
         if(!h)return E_OUTOFMEMORY;
         // Fixed bass preset for the isolated test; no user settings or IPC yet.
         if(!api_.configure(h,-50,-30,0,0)){api_.destroy(h);return E_FAIL;}
-        host_=h;maximum_=a.u32MaxFrameCount;return S_OK;
+        host_=h;maximum_=a.u32MaxFrameCount;channels_=channels;return S_OK;
     }
     HRESULT STDMETHODCALLTYPE UnlockForProcess() override {
         if(!host_)return E_UNEXPECTED;
-        api_.destroy(host_);host_=nullptr;maximum_=0;return S_OK;
+        api_.destroy(host_);host_=nullptr;maximum_=0;channels_=0;return S_OK;
     }
     UINT32 STDMETHODCALLTYPE CalcInputFrames(UINT32 output) override{return output;}
     UINT32 STDMETHODCALLTYPE CalcOutputFrames(UINT32 input) override{return input;}
@@ -187,9 +193,9 @@ public:
         if(!output){api_.stop(host_);return;}
         const bool silent=src.u32BufferFlags==BUFFER_SILENT;
         const bool ok=api_.process(host_,input,output,n,silent?1:0)!=0;
-        if(!ok)std::fill_n(output,n,0.f);
+        if(!ok)std::fill_n(output,n*channels_,0.f);
         dst.u32ValidFrameCount=n;
-        dst.u32BufferFlags=std::all_of(output,output+n,[](float v){return v==0.f;})?BUFFER_SILENT:BUFFER_VALID;
+        dst.u32BufferFlags=std::all_of(output,output+n*channels_,[](float v){return v==0.f;})?BUFFER_SILENT:BUFFER_VALID;
     }
 };
 #ifdef VOX_APO_SERVER
@@ -258,6 +264,8 @@ struct ReleaseCom {
 template<class T>using ComPtr=std::unique_ptr<T,ReleaseCom>;
 // Run identical lifecycle/audio assertions through the real COM interfaces.
 bool run(IAudioProcessingObject* p,IAudioMediaType* good,IAudioMediaType* bad){
+    const auto channelCount=supportedChannels(good);
+    if(!channelCount)return false;
     if(!p)return false;
     ComPtr<IAudioProcessingObject> owner(p);
     auto fail=[](int line){std::printf("APO assertion failed at line %d\n",line);return false;};
@@ -306,8 +314,9 @@ bool run(IAudioProcessingObject* p,IAudioMediaType* good,IAudioMediaType* bad){
         b.pFormat=good;
         if(FAILED(cfg->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
         if(SUCCEEDED(cfg->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
-        std::array<float,480> x{},y{};
-        for(UINT32 i=0;i<480;++i)x[i]=.4f*std::sin(6.2831853f*180*i/48000);
+        if(FAILED(p->GetInputChannelCount(&channels))||channels!=channelCount)return fail(__LINE__);
+        std::array<float,960> x{},y{};
+        for(UINT32 i=0;i<480;++i)x[i*channelCount]=.4f*std::sin(6.2831853f*180*i/48000);
         APO_CONNECTION_PROPERTY src{},dst{};
         src.pBuffer=reinterpret_cast<UINT_PTR>(x.data());
         dst.pBuffer=reinterpret_cast<UINT_PTR>(y.data());
@@ -319,6 +328,7 @@ bool run(IAudioProcessingObject* p,IAudioMediaType* good,IAudioMediaType* bad){
             if(dst.u32ValidFrameCount!=480)return fail(__LINE__);
             if(i==0&&dst.u32BufferFlags!=BUFFER_SILENT)return fail(__LINE__);
             if(!std::all_of(y.begin(),y.end(),[](float v){return std::isfinite(v)&&std::abs(v)<=1.f;}))return fail(__LINE__);
+            if(channelCount==2)for(UINT32 i=0;i<480;++i)if(y[2*i+1]!=0.f)return fail(__LINE__);
             nonzero|=dst.u32BufferFlags==BUFFER_VALID;
         }
         if(!nonzero)return fail(__LINE__);
@@ -404,10 +414,12 @@ int wmain(int argc,wchar_t** argv){
     UNCOMPRESSEDAUDIOFORMAT fmt{};
     fmt.guidFormatType=floatFormat;fmt.dwSamplesPerFrame=1;fmt.dwBytesPerSampleContainer=4;
     fmt.dwValidBitsPerSample=32;fmt.fFramesPerSecond=48000;fmt.dwChannelMask=4;
-    IAudioMediaType *good=nullptr,*bad=nullptr;
+    IAudioMediaType *good=nullptr,*bad=nullptr,*stereo=nullptr;
     HRESULT hr=CreateAudioMediaTypeFromUncompressedAudioFormat(&fmt,&good);
     fmt.fFramesPerSecond=44100;
     if(SUCCEEDED(hr))hr=CreateAudioMediaTypeFromUncompressedAudioFormat(&fmt,&bad);
+    fmt.fFramesPerSecond=48000;fmt.dwSamplesPerFrame=2;fmt.dwChannelMask=3;
+    if(SUCCEEDED(hr))hr=CreateAudioMediaTypeFromUncompressedAudioFormat(&fmt,&stereo);
     if(FAILED(hr))std::printf("CreateAudioMediaType failed: 0x%08lx\n",static_cast<unsigned long>(hr));
     bool ok=SUCCEEDED(hr)&&run(new(std::nothrow) Prototype(api),good,bad);
     if(ok){
@@ -422,13 +434,17 @@ int wmain(int argc,wchar_t** argv){
             raw->LockForProcess(1,&ptr,1,&ptr)==E_UNEXPECTED;
         std::puts(ok?"APO_DISCOVERY_GATE_PASS":"APO_DISCOVERY_GATE_FAIL");
     }
+    if(ok){
+        ok=run(new(std::nothrow) Prototype(api),stereo,bad);
+        std::puts(ok?"APO_STEREO_PASS":"APO_STEREO_FAIL");
+    }
     FreeLibrary(m);
     if(ok){
         wchar_t dll[32768]{};
         DWORD count=GetFullPathNameW(argv[2],32768,dll,nullptr);
-        ok=count&&count<32768&&runFactory(dll,good,bad);
+        ok=count&&count<32768&&runFactory(dll,good,bad)&&runFactory(dll,stereo,good);
     }
-    if(good)good->Release();if(bad)bad->Release();
+    if(good)good->Release();if(bad)bad->Release();if(stereo)stereo->Release();
     CoUninitialize();
     std::puts(ok?"APO_RT_PROTOTYPE_PASS":"APO_RT_PROTOTYPE_FAIL");
     return ok?0:1;

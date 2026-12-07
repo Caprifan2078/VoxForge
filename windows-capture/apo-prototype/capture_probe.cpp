@@ -16,8 +16,9 @@ template<class T>struct Release {void operator()(T* p)const{if(p)p->Release();}}
 template<class T>using ComPtr=std::unique_ptr<T,Release<T>>;
 struct Free {void operator()(WAVEFORMATEX* p)const{CoTaskMemFree(p);}};
 bool matches(const WAVEFORMATEX* f){
-    if(!f||f->nChannels!=1||f->nSamplesPerSec!=48000||
-       f->wBitsPerSample!=32||f->nBlockAlign!=4||f->nAvgBytesPerSec!=192000)return false;
+    if(!f||(f->nChannels!=1&&f->nChannels!=2)||f->nSamplesPerSec!=48000||
+       f->wBitsPerSample!=32||f->nBlockAlign!=4*f->nChannels||
+       f->nAvgBytesPerSec!=48000u*f->nBlockAlign)return false;
     if(f->wFormatTag==WAVE_FORMAT_IEEE_FLOAT)return true;
     if(f->wFormatTag!=WAVE_FORMAT_EXTENSIBLE||
        f->cbSize<sizeof(WAVEFORMATEXTENSIBLE)-sizeof(WAVEFORMATEX))return false;
@@ -32,7 +33,9 @@ bool selftest(){
     f.cbSize=sizeof(WAVEFORMATEXTENSIBLE)-sizeof(WAVEFORMATEX);
     ext.Samples.wValidBitsPerSample=32;ext.SubFormat=floatFormat;
     if(!matches(&f))return false;
-    f.nChannels=2;if(matches(&f))return false;f.nChannels=1;
+    f.nChannels=2;if(matches(&f))return false;
+    f.nBlockAlign=8;f.nAvgBytesPerSec=384000;if(!matches(&f))return false;
+    f.nChannels=1;f.nBlockAlign=4;f.nAvgBytesPerSec=192000;
     f.nSamplesPerSec=44100;if(matches(&f))return false;f.nSamplesPerSec=48000;
     f.cbSize=0;if(matches(&f))return false;
     f.wFormatTag=WAVE_FORMAT_IEEE_FLOAT;if(!matches(&f))return false;
