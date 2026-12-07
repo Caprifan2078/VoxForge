@@ -104,7 +104,7 @@ class App:
         frame=ttk.Frame(root,padding=(18,14));frame.pack(fill="both",expand=True)
         header=ttk.Frame(frame);header.pack(fill="x",pady=(0,12))
         ttk.Label(header,text="VoxForge",font=("Segoe UI",24,"bold")).pack(side="left")
-        ttk.Button(header,text="Нейросеть →",command=self.open_neural).pack(side="right")
+        self.neural_btn=ttk.Button(header,text="ИИ-студия →",command=self.open_neural);self.neural_btn.pack(side="right")
         self.wav_test_btn=ttk.Button(header,text="Тест голоса",command=self.voice_test);self.wav_test_btn.pack(side="right",padx=5)
         self.profile_labels={"Быстрый · 50 мс":"fast","F0 · 50 мс":"tracked","Студия · 140 мс":"studio","Баланс · 90 мс":"balanced"}
         self.profile_choice=Choice(header,values=list(self.profile_labels),title="Профиль DSP · задержка алгоритма",width=20)
@@ -243,7 +243,10 @@ class App:
             inputs={k:i for k,i in inputs.items() if not virtual(i)}
             outputs={k:i for k,i in outputs.items() if not virtual(i)}
             if not outputs or (mode=="record" and not inputs):raise ValueError("Не найден физический микрофон или выход. Проверьте устройства Windows.")
-            sheet=Sheet(self.root,"Прослушивание без кабеля","Запись будет только в памяти. Выход ограничен 25%.")
+            sheet=Sheet(self.root,"Прослушивание без кабеля","Запись будет только в памяти. Выход ограничен 25%. Проверьте выбранные устройства.")
+            # A non-default physical device may be the only available choice.
+            # Do not silently select arbitrary hardware; show an actionable error.
+            error=tk.StringVar(master=sheet.window)
             if mode=="record":
                 ttk.Label(sheet.body,text="Микрофон").pack(anchor="w")
                 mic=Choice(sheet.body,values=list(inputs),title="Микрофон")
@@ -252,8 +255,12 @@ class App:
             out=Choice(sheet.body,values=list(outputs),title="Наушники")
             out.pack(fill="x")
             out.set(self.output.get() if self.output.get() in outputs else next((k for k in outputs if k.startswith("Системный · ")), ""))
+            ttk.Label(sheet.body,textvariable=error,foreground="#ff9f9f",wraplength=430).pack(anchor="w",pady=(6,0))
             def accept():
-                if out.get() not in outputs or (mode=="record" and mic.get() not in inputs):return
+                if mode=="record" and mic.get() not in inputs:
+                    error.set("Выберите физический микрофон.");return
+                if out.get() not in outputs:
+                    error.set("Выберите наушники или физический аудиовыход.");return
                 sheet.accept((inputs[mic.get()] if mode=="record" else None,outputs[out.get()]))
             sheet.actions("Начать",accept)
             route=sheet.show()
@@ -265,7 +272,7 @@ class App:
                     if i is not None and (i>=len(current) or rows[i]!=current[i]):
                         raise RuntimeError("Устройство изменилось. Повторите выбор.")
             event=threading.Event()
-            self.wav_job=start_render_task(lambda:quick_audition(self.lib,preset,blend,.25,source,input_id,output_id,event.is_set,audio=sd,check=check))
+            self.wav_job=start_render_task(lambda:quick_audition(self.lib,preset,blend,min(.25,gain),source,input_id,output_id,event.is_set,audio=sd,check=check))
             self.audition_cancel=event
             for w in (self.wav_test_btn,self.start_btn,self.preview_btn,self.profile_choice):w.configure(state="disabled")
             self.stop_btn.configure(state="normal")
@@ -334,10 +341,20 @@ class App:
             self.status.set("Переключение доступно в полном Windows-комплекте.");return
         try:
             target=sibling_executable(sys.executable,"Neural")
-            subprocess.Popen([str(target)],cwd=str(target.parent),shell=False)
+            child=subprocess.Popen([str(target)],cwd=str(target.parent),shell=False)
         except (OSError,ValueError) as e:
             self.status.set(str(e));notice(self.root,"Нейросеть",str(e)+"\nРаспакуйте полный комплект Classic + Neural в одну папку.");return
-        self.quit()
+        # Keep Classic alive until the neural process survives initial startup.
+        # This is not a readiness handshake; a later neural failure is still possible.
+        self.neural_btn.configure(state="disabled")
+        self.status.set("Запуск ИИ-студии…")
+        def finish():
+            self.neural_btn.configure(state="normal")
+            if child.poll() is not None:
+                self.status.set("ИИ-студия завершилась при запуске. Classic остаётся открыт.")
+                return
+            self.status.set("ИИ-студия запущена в отдельном окне.")
+        self.root.after(1500,finish)
     def quick_voice(self,slot,event=None):
         # Window-local shortcuts only. Never intercept keys inside a modal dialog,
         # never start the microphone, and never bypass the live mode guard.
@@ -850,6 +867,45 @@ def main():
             app.preview_route=None
             app.gain.set(0);app.set_gain()
             if "0%" not in app.gain_label.get():raise AssertionError("Master gain UI failed")
+            # Exercise the actual modal buttons (not a mocked Sheet).
+            app.gain.set(10);app.set_gain()
+            selected=[]
+            original_audition=app.begin_audition
+            original_wav=app.wav_test
+            app.begin_audition=lambda mode:selected.append(mode)
+            app.wav_test=lambda:selected.append("export")
+            def click_sheet(label):
+                windows=[w for w in root.winfo_children() if isinstance(w,tk.Toplevel)]
+                if not windows:raise AssertionError("Voice test dialog absent")
+                dialog=windows[-1]
+                for button in buttons(dialog):
+                    if button.cget("text")==label:
+                        button.invoke();return
+                raise AssertionError("Voice test action missing: "+label)
+            def choose(label):
+                errors=[]
+                def click():
+                    try:click_sheet(label)
+                    except Exception as exc:
+                        errors.append(exc)
+                        for window in root.winfo_children():
+                            if isinstance(window,tk.Toplevel):window.destroy()
+                root.after(100,click)
+                app.wav_test_btn.invoke()
+                if errors:raise errors[0]
+            for label in ("▶ Встроенная фраза","● Записать 3 секунды и прослушать","Сохранить свой WAV","Закрыть"):
+                choose(label)
+            if selected!=["sample","record","export"]:raise AssertionError("Voice test modal dispatch")
+            app.begin_audition=original_audition;app.wav_test=original_wav
+            # Verify the packaged neural button's dispatch with a controlled
+            # process stub, never launch an unrelated executable during CI.
+            from unittest.mock import patch
+            from pathlib import Path
+            app.live=None;app.wav_job=None
+            with patch.object(sys,"frozen",True,create=True),patch(__name__+".sibling_executable",return_value=Path(sys.executable)),patch.object(subprocess,"Popen") as launch:
+                launch.return_value.poll.return_value=None
+                app.neural_btn.invoke()
+                if not launch.called or app.neural_btn.cget("state")!="disabled":raise AssertionError("Neural button dispatch")
             root.destroy()
             report="VOXFORGE_DESKTOP_SELFTEST_PASS"
             code=0
