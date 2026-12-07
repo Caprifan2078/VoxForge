@@ -59,11 +59,13 @@ class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjec
     bool discoveryOnly_=false;
     std::mutex controlMutex_; // Non-RT methods only; never acquired in APOProcess.
     bool armed_=false;
+    std::atomic<bool> faulted_{false};
+    void fault() noexcept {faulted_.store(true,std::memory_order_release);if(host_)api_.stop(host_);}
     int pitch_=-50,formant_=-30,mix_=0,effect_=0;
     static bool validVoice(int p,int f,int m,int e){return p>=-120&&p<=120&&f>=-60&&f<=60&&m>=0&&m<=100&&e>=0&&e<=12;}
     bool configureNew(void* h){
         if(!api_.configure(h,pitch_,formant_,mix_,effect_))return false;
-        if(!armed_)api_.stop(h);
+        if(!armed_||faulted_.load(std::memory_order_acquire))api_.stop(h);
         return true;
     }
     ~Prototype(){
@@ -92,11 +94,11 @@ public:
         std::lock_guard<std::mutex> guard(controlMutex_);
         if(!initialized_||discoveryOnly_||host_)return E_UNEXPECTED;
         if(!validVoice(p,f,m,e))return E_INVALIDARG;
-        pitch_=p;formant_=f;mix_=m;effect_=e;armed_=true;return S_OK;
+        pitch_=p;formant_=f;mix_=m;effect_=e;faulted_.store(false,std::memory_order_release);armed_=true;return S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetVoice(INT p,INT f,INT m,INT e) override {
         std::lock_guard<std::mutex> guard(controlMutex_);
-        if(!initialized_||discoveryOnly_||!armed_)return E_UNEXPECTED;
+        if(!initialized_||discoveryOnly_||!armed_||faulted_.load(std::memory_order_acquire))return E_UNEXPECTED;
         if(!validVoice(p,f,m,e))return E_INVALIDARG;
         if(host_&&!api_.configure(host_,p,f,m,e))return E_FAIL;
         pitch_=p;formant_=f;mix_=m;effect_=e;return S_OK;
@@ -206,28 +208,28 @@ public:
     UINT32 STDMETHODCALLTYPE CalcOutputFrames(UINT32 input) override{return input;}
     void STDMETHODCALLTYPE APOProcess(UINT32 ni,APO_CONNECTION_PROPERTY** in,
                                      UINT32 no,APO_CONNECTION_PROPERTY** out) override {
-        if(no!=1||!out||!out[0])return;
+        if(no!=1||!out||!out[0]){fault();return;}
         auto& dst=*out[0];
         // Snapshot source metadata before mutating output, even if the host
         // passes the same connection property for an in-place buffer.
         if(!host_||ni!=1||!in||!in[0]){
             dst.u32ValidFrameCount=0;dst.u32BufferFlags=BUFFER_INVALID;
-            if(host_)api_.stop(host_);
+            fault();
             return;
         }
         const auto src=*in[0];
         dst.u32ValidFrameCount=0;dst.u32BufferFlags=BUFFER_INVALID;
         const UINT32 n=src.u32ValidFrameCount;
         // Never write beyond the negotiated connection capacity.
-        if(n>maximum_){api_.stop(host_);return;}
-        if(src.u32BufferFlags!=BUFFER_VALID&&src.u32BufferFlags!=BUFFER_SILENT){api_.stop(host_);return;}
+        if(n>maximum_){fault();return;}
+        if(src.u32BufferFlags!=BUFFER_VALID&&src.u32BufferFlags!=BUFFER_SILENT){fault();return;}
         if(!n){dst.u32BufferFlags=BUFFER_SILENT;return;}
         auto* output=reinterpret_cast<float*>(dst.pBuffer);
         auto* input=reinterpret_cast<const float*>(src.pBuffer);
-        if(!output){api_.stop(host_);return;}
+        if(!output){fault();return;}
         const bool silent=src.u32BufferFlags==BUFFER_SILENT;
         const bool ok=api_.process(host_,input,output,n,silent?1:0)!=0;
-        if(!ok)std::fill_n(output,n*channels_,0.f);
+        if(!ok){fault();std::fill_n(output,n*channels_,0.f);}
         dst.u32ValidFrameCount=n;
         dst.u32BufferFlags=std::all_of(output,output+n*channels_,[](float v){return v==0.f;})?BUFFER_SILENT:BUFFER_VALID;
     }
@@ -422,10 +424,24 @@ bool run(IAudioProcessingObject* p,IAudioMediaType* good,IAudioMediaType* bad){
         src.u32ValidFrameCount=480;
         rt->APOProcess(1,&sp,1,&dp);
         if(dst.u32BufferFlags!=BUFFER_SILENT||y[0]!=0.f)return fail(__LINE__);
-        if(FAILED(cfg->UnlockForProcess()))return fail(__LINE__);
-        if(FAILED(cfg->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
-        rt->APOProcess(1,&sp,1,&dp);
-        return dst.u32ValidFrameCount==480&&dst.u32BufferFlags==BUFFER_SILENT&&SUCCEEDED(cfg->UnlockForProcess());
+        // A malformed packet is a terminal fault, not a way to resume after Reset.
+        src.pBuffer=reinterpret_cast<UINT_PTR>(x.data());src.u32BufferFlags=BUFFER_VALID;
+        if(voice->SetVoice(-50,-30,0,0)!=E_UNEXPECTED)return fail(__LINE__);
+        for(int phase=0;phase<2;++phase){
+            if(phase==0&&FAILED(p->Reset()))return fail(__LINE__);
+            if(phase==1&&(FAILED(cfg->UnlockForProcess())||FAILED(cfg->LockForProcess(1,&ap,1,&bp))))return fail(__LINE__);
+            for(int i=0;i<20;++i){
+                y.fill(1);rt->APOProcess(1,&sp,1,&dp);
+                if(dst.u32ValidFrameCount!=480||dst.u32BufferFlags!=BUFFER_SILENT||
+                   !std::all_of(y.begin(),y.begin()+480*channelCount,[](float v){return v==0.f;}))return fail(__LINE__);
+            }
+        }
+        if(FAILED(cfg->UnlockForProcess())||FAILED(voice->Arm(-50,-30,0,0))||
+           FAILED(cfg->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
+        for(int i=0;i<40;++i)rt->APOProcess(1,&sp,1,&dp);
+        if(dst.u32BufferFlags!=BUFFER_VALID)return fail(__LINE__);
+        std::puts("APO_FAULT_LATCH_PASS");
+        return SUCCEEDED(cfg->UnlockForProcess());
     };
     return test();
 }

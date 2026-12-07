@@ -48,6 +48,11 @@ jobs:
           $server = (Resolve-Path build-apo/Release/vox_apo_lab.dll).Path
           & build-apo/Release/vox_apo_prototype.exe $dll $server
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test private controller process and COM worker
+        shell: pwsh
+        run: |
+          python windows-capture/test_control_worker.py build-apo/Release/vox_control_worker.exe build-apo/Release/vox_apo_lab.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test capture format classifier and probe available endpoints
         shell: pwsh
         run: |
