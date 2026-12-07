@@ -119,6 +119,44 @@ def overlay(files):
     src = src.replace(mapping, mapping+
         "\n    if(!m_pDmaBuffer){m_pPortStream->FreePagesFromMdl(pBufferMdl);return STATUS_INSUFFICIENT_RESOURCES;}"
         "\n    RtlZeroMemory(m_pDmaBuffer,RequestedSize_);")
+    # PortCls owns the MDL; detach the mapped pointer under the same lock
+    # used by position updates, then unmap at passive level. Control callbacks
+    # are assumed serialized by PortCls; this is not a general concurrent allocator.
+    for name in ("FreeBufferWithNotification", "FreeAudioBuffer"):
+        start = src.index("VOID CMiniportWaveRTStream::"+name)
+        end = src.index("\n}",start)+2
+        old = src[start:end]
+        new = body(old, """{
+    UNREFERENCED_PARAMETER(Size_);
+    PAGED_CODE();
+    if(!Mdl_)return;
+    KIRQL oldIrql;
+    KeAcquireSpinLock(&m_PositionSpinLock,&oldIrql);
+    BYTE* detached=m_pDmaBuffer;
+    m_pDmaBuffer=NULL;
+    m_ulDmaBufferSize=0;
+    m_ulNotificationsPerBuffer=0;
+    m_ulNotificationIntervalMs=0;
+    VoxStop(this);
+    KeReleaseSpinLock(&m_PositionSpinLock,oldIrql);
+    if(m_pNotificationTimer)ExCancelTimer(m_pNotificationTimer,NULL);
+    if(detached)m_pPortStream->UnmapAllocatedPages(detached,Mdl_);
+    m_pPortStream->FreePagesFromMdl(Mdl_);
+}""")
+        if not new.index("m_pDmaBuffer=NULL") < new.index("KeReleaseSpinLock") < new.index("UnmapAllocatedPages") < new.index("FreePagesFromMdl"):
+            raise ValueError("unexpected buffer release order")
+        src = src[:start]+new+src[end:]
+    # Reject RUN without a mapped buffer before registering the route.
+    src = replace_once(src, "        case KSSTATE_RUN:\n            if (VoxFormat", 
+        "        case KSSTATE_RUN:\n            if(!m_pDmaBuffer||!m_ulDmaBufferSize||!m_pNotificationTimer)"
+        "return STATUS_INVALID_DEVICE_STATE;\n            if (VoxFormat")
+    # Stop publishes non-running state while holding the position lock.
+    # This prevents a late timer tick from advancing the reset position.
+    src = replace_once(src, "            // Reset DMA\n", 
+        "            m_KsState=KSSTATE_STOP;\n            // Reset DMA\n")
+    src = replace_once(src, "            // Wait until all work items are completed.",
+        "            if(m_pNotificationTimer)ExCancelTimer(m_pNotificationTimer,NULL);\n"
+        "            // Wait until all work items are completed.")
     a = src.index("VOID CMiniportWaveRTStream::WriteBytes")
     b = src.index("VOID CMiniportWaveRTStream::ReadBytes", a)
     c = src.index('#pragma code_seg("PAGE")', b)
