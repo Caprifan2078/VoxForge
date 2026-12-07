@@ -66,6 +66,11 @@ public final class WavImportTest {
         try(DataInputStream in=new DataInputStream(new FileInputStream(raw))){
             for(int i=0;i<24000;i++)req(Math.abs(StudioWav.readSample(in)-1234)<=1,"unused decoder tail leaked");
         }
+        byte[] full=fixture(44100,2,44100*30);
+        long started=System.nanoTime();
+        req(WavImport.convert(new ByteArrayInputStream(full),raw,()->false)==1440000,"full 30s duration");
+        req(raw.length()==2880000,"full 30s PCM size");
+        System.out.printf(java.util.Locale.ROOT,"WAV_IMPORT_30S ms=%.1f%n",(System.nanoTime()-started)/1e6);
         raw.delete();System.out.println("WAV import: four formats, odd RIFF padding, truncation, cancellation and limit passed");
     }
 }

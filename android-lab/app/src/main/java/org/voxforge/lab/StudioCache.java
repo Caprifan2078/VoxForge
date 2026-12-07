@@ -11,7 +11,7 @@ final class StudioCache {
     private static boolean knownFile(String name){
         return name.equals("capture.pcm")||name.equals("original.wav")||
             name.equals("processed.wav")||name.equals("render.tmp")||name.equals("neural.tmp")||
-            name.matches("take-[0-9]+\\.(pcm|wav)");
+            name.matches("take-[0-9]+\\.(pcm|wav)")||name.matches("vox-codec-[0-9]+\\.audio");
     }
     static synchronized File open(File cache)throws IOException {
         Path parent=cache.getCanonicalFile().toPath();

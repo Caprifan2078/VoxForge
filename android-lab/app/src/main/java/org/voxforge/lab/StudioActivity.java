@@ -231,7 +231,10 @@ public final class StudioActivity extends Activity {
                 int n;
                 try(InputStream in=source.open()){
                     if(in==null)throw new IOException("Файл недоступен");
-                    n=AudioImport.convert(in,take.raw,()->cancel||dead);
+                    n=AudioImport.convert(in,take.raw,()->cancel||dead,(phase,bytes)->runOnUiThread(()->{
+                        if(dead||cancel)return;
+                        status.setText(phase.equals("wav")?"Чтение PCM WAV…":phase.equals("decode")?"Декодирование аудио…":String.format(java.util.Locale.ROOT,"Чтение аудио: %.1f МБ",bytes/1048576.0));
+                    }));
                 }
                 take.finish(n);
                 if(cancel||dead)throw new InterruptedIOException("Импорт отменён");

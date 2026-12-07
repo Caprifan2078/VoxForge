@@ -31,6 +31,7 @@ public final class StudioTransferTest {
         try{
             Path orphan=Files.createDirectory(root.resolve("vox-studio-123"));
             Files.write(orphan.resolve("processed.wav"),bytes);
+            Files.write(orphan.resolve("vox-codec-123.audio"),bytes);
             Path unknown=Files.createDirectory(root.resolve("vox-studio-456"));
             Files.write(unknown.resolve("user-keep.txt"),bytes);
             Path other=Files.write(root.resolve("keep.wav"),bytes);

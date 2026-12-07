@@ -5,22 +5,34 @@ import java.nio.*;
 /** Local decoder with bounded source, PCM and processing time. No network or new permissions. */
 final class AudioImport {
     static final long MAX_BYTES=16L*1024*1024;
-    static int convert(InputStream source,File raw,StudioWav.Cancel cancel)throws IOException{
+    interface Progress{void update(String phase,long bytes);}
+    static int convert(InputStream source,File raw,StudioWav.Cancel cancel)throws IOException{return convert(source,raw,cancel,(phase,bytes)->{});}
+    static int convert(InputStream source,File raw,StudioWav.Cancel cancel,Progress progress)throws IOException{
+        StudioTransfer.check(cancel);
         BufferedInputStream in=new BufferedInputStream(source);
         in.mark(12);byte[] magic=new byte[4];int got=0;
-        while(got<4){int n=in.read(magic,got,4-got);if(n<0)break;if(n>0)got+=n;}
+        while(got<4){StudioTransfer.check(cancel);int n=in.read(magic,got,4-got);if(n<0)break;if(n==0)throw new IOException("Источник не отвечает");got+=n;}
         in.reset();
-        if(got==4&&magic[0]=='R'&&magic[1]=='I'&&magic[2]=='F'&&magic[3]=='F')return WavImport.convert(in,raw,cancel);
+        if(got==4&&magic[0]=='R'&&magic[1]=='I'&&magic[2]=='F'&&magic[3]=='F'){
+            progress.update("wav",0);return WavImport.convert(in,raw,cancel);
+        }
+        progress.update("copy",0);
         File tmp=File.createTempFile("vox-codec-",".audio",raw.getParentFile());
         try{
             try(OutputStream out=new BufferedOutputStream(new FileOutputStream(tmp))){
-                byte[] b=new byte[8192];long total=0;int n;
-                while((n=in.read(b))!=-1){
-                    if(cancel.cancelled())throw new InterruptedIOException("Импорт отменён");
+                byte[] b=new byte[65536];long total=0,reported=0;int n;
+                while(true){
+                    StudioTransfer.check(cancel);
+                    n=in.read(b);
+                    if(n<0)break;
+                    if(n==0)throw new IOException("Источник не отвечает");
+                    StudioTransfer.check(cancel);
                     total+=n;if(total>MAX_BYTES)throw new IOException("Файл больше 16 МБ");
                     out.write(b,0,n);
+                    if(total-reported>=524288){reported=total;progress.update("copy",total);}
                 }
             }
+            StudioTransfer.check(cancel);progress.update("decode",0);
             return decode(tmp,raw,cancel);
         }finally{tmp.delete();}
     }
