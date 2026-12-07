@@ -31,3 +31,13 @@ jobs:
           cmake -S windows-capture -B build-adapter -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build-adapter --target vox_capture_adapter_test vox_capture_host_test --parallel 2
           ctest --test-dir build-adapter -R '^capture_(adapter|host)$' --verbose
+      - name: Compile and exercise real Windows SDK APO interfaces
+        shell: pwsh
+        run: |
+          cmake -S windows-capture/apo-prototype -B build-apo -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-apo --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = (Resolve-Path build-adapter/vox_capture_host.dll).Path
+          & build-apo/Release/vox_apo_prototype.exe $dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

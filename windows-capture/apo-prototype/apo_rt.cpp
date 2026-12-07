@@ -1,0 +1,172 @@
+// Isolated Windows SDK interface experiment. No registration or installation.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <audioenginebaseapo.h>
+#include <audiomediatype.h>
+#include <atomic>
+#include <new>
+#include <algorithm>
+#include <cstdio>
+#include <cmath>
+#include <array>
+#include "../capture_host.h"
+
+namespace {
+struct Api {
+    decltype(&vox_capture_create) create=nullptr;
+    decltype(&vox_capture_destroy) destroy=nullptr;
+    decltype(&vox_capture_configure) configure=nullptr;
+    decltype(&vox_capture_process) process=nullptr;
+    decltype(&vox_capture_stop) stop=nullptr;
+    decltype(&vox_capture_delay) delay=nullptr;
+    bool bind(HMODULE m) {
+#define BIND(field,name) field=reinterpret_cast<decltype(field)>(GetProcAddress(m,#name));if(!field)return false
+        BIND(create,vox_capture_create);BIND(destroy,vox_capture_destroy);
+        BIND(configure,vox_capture_configure);BIND(process,vox_capture_process);
+        BIND(stop,vox_capture_stop);BIND(delay,vox_capture_delay);
+#undef BIND
+        return true;
+    }
+};
+constexpr GUID floatFormat={3,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
+bool supported(IAudioMediaType* type) {
+    if(!type)return false;
+    UNCOMPRESSEDAUDIOFORMAT f{};
+    return SUCCEEDED(type->GetUncompressedAudioFormat(&f))&&
+        IsEqualGUID(f.guidFormatType,floatFormat)&&f.dwSamplesPerFrame==1&&
+        f.dwBytesPerSampleContainer==4&&f.dwValidBitsPerSample==32&&f.fFramesPerSecond==48000.f;
+}
+class Prototype final:public IAudioProcessingObjectRT,public IAudioProcessingObjectConfiguration {
+    const Api api_;
+    std::atomic<ULONG> refs_{1};
+    void* host_=nullptr;
+    UINT32 maximum_=0;
+    ~Prototype(){if(host_)api_.destroy(host_);}
+public:
+    explicit Prototype(Api api):api_(api){}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void** out) override {
+        if(!out)return E_POINTER;*out=nullptr;
+        if(iid==__uuidof(IUnknown)||iid==__uuidof(IAudioProcessingObjectRT))
+            *out=static_cast<IAudioProcessingObjectRT*>(this);
+        else if(iid==__uuidof(IAudioProcessingObjectConfiguration))
+            *out=static_cast<IAudioProcessingObjectConfiguration*>(this);
+        else return E_NOINTERFACE;
+        AddRef();return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override{return ++refs_;}
+    ULONG STDMETHODCALLTYPE Release() override {auto n=--refs_;if(!n)delete this;return n;}
+    HRESULT STDMETHODCALLTYPE LockForProcess(UINT32 ni,APO_CONNECTION_DESCRIPTOR** in,
+                                          UINT32 no,APO_CONNECTION_DESCRIPTOR** out) override {
+        if(host_)return E_UNEXPECTED;
+        if(ni!=1||no!=1||!in||!out||!in[0]||!out[0])return E_INVALIDARG;
+        const auto& a=*in[0];const auto& b=*out[0];
+        if(!supported(a.pFormat)||!supported(b.pFormat))return E_INVALIDARG;
+        if(!a.u32MaxFrameCount||a.u32MaxFrameCount>4096||
+           b.u32MaxFrameCount<a.u32MaxFrameCount||b.u32MaxFrameCount>4096)return E_INVALIDARG;
+        auto h=api_.create(4,48000,1,a.u32MaxFrameCount);
+        if(!h)return E_OUTOFMEMORY;
+        // Fixed bass preset for the isolated test; no user settings or IPC yet.
+        if(!api_.configure(h,-50,-30,0,0)){api_.destroy(h);return E_FAIL;}
+        host_=h;maximum_=a.u32MaxFrameCount;return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE UnlockForProcess() override {
+        if(!host_)return E_UNEXPECTED;
+        api_.destroy(host_);host_=nullptr;maximum_=0;return S_OK;
+    }
+    UINT32 STDMETHODCALLTYPE CalcInputFrames(UINT32 output) override{return output;}
+    UINT32 STDMETHODCALLTYPE CalcOutputFrames(UINT32 input) override{return input;}
+    void STDMETHODCALLTYPE APOProcess(UINT32 ni,APO_CONNECTION_PROPERTY** in,
+                                     UINT32 no,APO_CONNECTION_PROPERTY** out) override {
+        if(no!=1||!out||!out[0])return;
+        auto& dst=*out[0];
+        dst.u32ValidFrameCount=0;dst.u32BufferFlags=BUFFER_INVALID;
+        if(!host_||ni!=1||!in||!in[0])return;
+        const auto& src=*in[0];
+        const UINT32 n=src.u32ValidFrameCount;
+        // Never write beyond the negotiated connection capacity.
+        if(n>maximum_){api_.stop(host_);return;}
+        if(src.u32BufferFlags!=BUFFER_VALID&&src.u32BufferFlags!=BUFFER_SILENT){api_.stop(host_);return;}
+        if(!n){dst.u32BufferFlags=BUFFER_SILENT;return;}
+        auto* output=reinterpret_cast<float*>(dst.pBuffer);
+        auto* input=reinterpret_cast<const float*>(src.pBuffer);
+        if(!output){api_.stop(host_);return;}
+        const bool silent=src.u32BufferFlags==BUFFER_SILENT;
+        const bool ok=api_.process(host_,input,output,n,silent?1:0)!=0;
+        if(!ok)std::fill_n(output,n,0.f);
+        dst.u32ValidFrameCount=n;
+        dst.u32BufferFlags=std::all_of(output,output+n,[](float v){return v==0.f;})?BUFFER_SILENT:BUFFER_VALID;
+    }
+};
+// Direct test factory, intentionally not a registered COM server.
+bool run(const Api& api,IAudioMediaType* good,IAudioMediaType* bad){
+    auto* p=new(std::nothrow) Prototype(api);if(!p)return false;
+    auto test=[&](){
+        IAudioProcessingObjectConfiguration* config=nullptr;
+        if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObjectConfiguration),reinterpret_cast<void**>(&config))))return false;
+        config->Release();
+        APO_CONNECTION_DESCRIPTOR a{},b{};
+        a.pFormat=good;b.pFormat=bad;a.u32MaxFrameCount=b.u32MaxFrameCount=480;
+        APO_CONNECTION_DESCRIPTOR* ap=&a;APO_CONNECTION_DESCRIPTOR* bp=&b;
+        if(SUCCEEDED(p->LockForProcess(1,&ap,1,&bp)))return false;
+        b.pFormat=good;
+        if(FAILED(p->LockForProcess(1,&ap,1,&bp)))return false;
+        if(SUCCEEDED(p->LockForProcess(1,&ap,1,&bp)))return false;
+        std::array<float,480> x{},y{};
+        for(UINT32 i=0;i<480;++i)x[i]=.4f*std::sin(6.2831853f*180*i/48000);
+        APO_CONNECTION_PROPERTY src{},dst{};
+        src.pBuffer=reinterpret_cast<UINT_PTR>(x.data());
+        dst.pBuffer=reinterpret_cast<UINT_PTR>(y.data());
+        src.u32ValidFrameCount=480;src.u32BufferFlags=BUFFER_VALID;
+        APO_CONNECTION_PROPERTY* sp=&src;APO_CONNECTION_PROPERTY* dp=&dst;
+        bool nonzero=false;
+        for(int i=0;i<100;++i){
+            p->APOProcess(1,&sp,1,&dp);
+            if(dst.u32ValidFrameCount!=480)return false;
+            if(i==0&&dst.u32BufferFlags!=BUFFER_SILENT)return false;
+            if(!std::all_of(y.begin(),y.end(),[](float v){return std::isfinite(v)&&std::abs(v)<=1.f;}))return false;
+            nonzero|=dst.u32BufferFlags==BUFFER_VALID;
+        }
+        if(!nonzero)return false;
+        src.pBuffer=0;src.u32BufferFlags=BUFFER_SILENT;
+        p->APOProcess(1,&sp,1,&dp);
+        if(dst.u32ValidFrameCount!=480)return false;
+        src.u32ValidFrameCount=481;y.fill(1.f);
+        p->APOProcess(1,&sp,1,&dp);
+        if(dst.u32ValidFrameCount||dst.u32BufferFlags!=BUFFER_INVALID||y[0]!=1.f)return false;
+        src.u32ValidFrameCount=480;
+        p->APOProcess(1,&sp,1,&dp);
+        if(dst.u32BufferFlags!=BUFFER_SILENT||y[0]!=0.f)return false;
+        if(FAILED(p->UnlockForProcess()))return false;
+        if(FAILED(p->LockForProcess(1,&ap,1,&bp)))return false;
+        p->APOProcess(1,&sp,1,&dp);
+        return dst.u32ValidFrameCount==480&&dst.u32BufferFlags==BUFFER_SILENT&&SUCCEEDED(p->UnlockForProcess());
+    };
+    bool ok=test();p->Release();return ok;
+}
+}
+int wmain(int argc,wchar_t** argv){
+    if(argc!=2)return 2;
+    // Explicit absolute DLL from this CI build, never search current/system PATH.
+    wchar_t path[32768]{};
+    DWORD n=GetFullPathNameW(argv[1],32768,path,nullptr);
+    if(!n||n>=32768)return 3;
+    HMODULE m=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!m){std::printf("DSP load failed %lu\n",GetLastError());return 4;}
+    Api api;
+    if(!api.bind(m)){FreeLibrary(m);return 5;}
+    HRESULT init=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+    if(FAILED(init)){FreeLibrary(m);return 6;}
+    UNCOMPRESSEDAUDIOFORMAT fmt{};
+    fmt.guidFormatType=floatFormat;fmt.dwSamplesPerFrame=1;fmt.dwBytesPerSampleContainer=4;
+    fmt.dwValidBitsPerSample=32;fmt.fFramesPerSecond=48000;fmt.dwChannelMask=4;
+    IAudioMediaType *good=nullptr,*bad=nullptr;
+    HRESULT hr=CreateAudioMediaTypeFromUncompressedAudioFormat(&fmt,&good);
+    fmt.fFramesPerSecond=44100;
+    if(SUCCEEDED(hr))hr=CreateAudioMediaTypeFromUncompressedAudioFormat(&fmt,&bad);
+    bool ok=SUCCEEDED(hr)&&run(api,good,bad);
+    if(good)good->Release();if(bad)bad->Release();
+    CoUninitialize();FreeLibrary(m);
+    std::puts(ok?"APO_RT_PROTOTYPE_PASS":"APO_RT_PROTOTYPE_FAIL");
+    return ok?0:1;
+}
