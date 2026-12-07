@@ -1,0 +1,4 @@
+LIBRARY vox_apo_lab
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

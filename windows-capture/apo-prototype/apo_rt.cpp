@@ -221,14 +221,14 @@ public:
     }
 };
 } // namespace
-extern "C" __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid,REFIID iid,void** out){
+STDAPI DllGetClassObject(REFCLSID clsid,REFIID iid,void** out){
     if(!out)return E_POINTER;*out=nullptr;
     if(!IsEqualGUID(clsid,labClsid))return CLASS_E_CLASSNOTAVAILABLE;
     auto* f=new(std::nothrow) Factory;
     if(!f)return E_OUTOFMEMORY;
     const auto hr=f->QueryInterface(iid,out);f->Release();return hr;
 }
-extern "C" __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow(){
+STDAPI DllCanUnloadNow(){
     return serverObjects.load()==0&&serverLocks.load()==0?S_OK:S_FALSE;
 }
 // Deliberately no DllRegisterServer or endpoint registration.

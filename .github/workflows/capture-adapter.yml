@@ -47,3 +47,13 @@ jobs:
           $server = (Resolve-Path build-apo/Release/vox_apo_lab.dll).Path
           & build-apo/Release/vox_apo_prototype.exe $dll $server
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test capture format classifier and probe available endpoints
+        shell: pwsh
+        run: |
+          & build-apo/Release/vox_capture_probe.exe --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build-apo/Release/vox_capture_probe.exe --probe
+          $probe = $LASTEXITCODE
+          if ($probe -eq 3) { Write-Warning "Endpoint enumeration unavailable on CI host; hardware not verified" }
+          elseif ($probe -ne 0) { exit $probe }
+          exit 0
