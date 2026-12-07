@@ -5,7 +5,7 @@
 // <= DISPATCH_LEVEL; no user pointers, allocation or file I/O here.
 static KSPIN_LOCK g_voxLock;
 static voxmic::RouteBuffer g_voxRoute{};
-void VoxInitializeRoute(){ KeInitializeSpinLock(&g_voxLock); }
+extern "C" void VoxInitializeRoute(){ KeInitializeSpinLock(&g_voxLock); }
 static bool VoxFormat(PWAVEFORMATEXTENSIBLE f,bool capture){
     return f && f->Format.wFormatTag==WAVE_FORMAT_EXTENSIBLE &&
         f->Format.cbSize>=sizeof(WAVEFORMATEXTENSIBLE)-sizeof(WAVEFORMATEX) &&

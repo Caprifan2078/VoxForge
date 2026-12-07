@@ -64,7 +64,8 @@ def overlay(files):
     files["Main.vcxproj"] = project.replace("<TargetName>SimpleAudioSample</TargetName>", "<TargetName>VoxForgeVirtualMicLab</TargetName>")
     adapter = files["adapter.cpp"]
     adapter = replace_once(adapter, '    DPF(D_VERBOSE, ("DoNotCreateDataFiles: %u", g_DoNotCreateDataFiles));', '    g_DoNotCreateDataFiles = 1; // lab never writes PCM files\n    DPF(D_VERBOSE, ("DoNotCreateDataFiles: %u", g_DoNotCreateDataFiles));')
-    adapter = replace_once(adapter, '    DPF(D_TERSE, ("[DriverEntry]"));', '    DPF(D_TERSE, ("[DriverEntry]"));\n    extern void VoxInitializeRoute();\n    VoxInitializeRoute();')
+    adapter = replace_once(adapter, 'extern "C" DRIVER_INITIALIZE DriverEntry;', 'extern "C" void VoxInitializeRoute();\nextern "C" DRIVER_INITIALIZE DriverEntry;')
+    adapter = replace_once(adapter, '    DPF(D_TERSE, ("[DriverEntry]"));', '    DPF(D_TERSE, ("[DriverEntry]"));\n    VoxInitializeRoute();')
     files["adapter.cpp"] = adapter
     files["minwavertstream.h"] = replace_once(files["minwavertstream.h"], "    ULONG                       m_ulContentId;", "    ULONG                       m_ulContentId;\n    volatile LONG               m_voxBlocked;")
     src = files["minwavertstream.cpp"]
