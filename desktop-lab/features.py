@@ -290,7 +290,8 @@ def discord_pairs(rows,input_id):
         match=cable_endpoint(row[1])
         if row[0]==input_id or row[2]!=source[2] or row[5]<=0 or not match or match[1]!="input":continue
         peers=[x for x in rows if x[2]==row[2] and x[4]>0 and x[0]!=row[0] and cable_endpoint(x[1])==(match[0],"output")]
-        if len(peers)==1:pairs.append((row[0],peers[0][1]))
+        senders=[x for x in rows if x[2]==row[2] and x[5]>0 and cable_endpoint(x[1])==match]
+        if len(peers)==1 and len(senders)==1:pairs.append((row[0],peers[0][1]))
     return pairs
 
 def discord_output(rows,input_id,preferred_output=None):
@@ -300,6 +301,33 @@ def discord_output(rows,input_id,preferred_output=None):
         preferred=[p for p in pairs if p[0]==preferred_output]
         if len(preferred)==1:return preferred[0]
     return pairs[0] if len(pairs)==1 else None
+
+def confirm_cable_route(snapshot,current,input_id,output_id):
+    """Validate both cable endpoints and source just before opening a stream.
+    Return the Discord microphone name, or None for a non-VB-CABLE route.
+    Never silently replace a peer or choose another audio device.
+    """
+    def find(rows,index):
+        matches=[r for r in rows if r[0]==index]
+        if len(matches)!=1:raise ValueError("Устройство исчезло или неоднозначно. Обновите список.")
+        return matches[0]
+    source=find(snapshot,input_id)
+    destination=find(snapshot,output_id)
+    if find(current,input_id)!=source or find(current,output_id)!=destination:
+        raise ValueError("Устройство изменилось. Обновите список и выберите заново.")
+    match=cable_endpoint(destination[1])
+    if not match:return None
+    if match[1]!="input":raise ValueError("Для вывода нужен CABLE Input, не CABLE Output.")
+    def peer(rows):
+        if not any(o==output_id for o,_ in discord_pairs(rows,input_id)):
+            raise ValueError("Пара VB-CABLE неполная или неоднозначная. Обновите устройства и настройте Discord заново.")
+        return next(r for r in rows if r[2]==destination[2] and r[4]>0
+                    and r[0]!=output_id and cable_endpoint(r[1])==(match[0],"output"))
+    old=peer(snapshot)
+    new=peer(current)
+    if old!=new:
+        raise ValueError("Вход Discord изменился. Настройте Discord заново.")
+    return new[1]
 
 def discord_diagnostic(rows,input_id):
     """Bounded, actionable explanation. Names are hints, not hardware identity."""

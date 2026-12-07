@@ -8,7 +8,7 @@ import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
 from live import Live, export_clip, start_render_task, monitor_format, quick_audition
 from ui import Choice, Sheet, install_theme, device_parts, notice, edit_preset, preset_values
-from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, discord_diagnostic, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label, tested_profile_hint
+from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, discord_diagnostic, confirm_cable_route, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label, tested_profile_hint
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
@@ -555,7 +555,7 @@ class App:
         output,gain=self.preview_route;self.preview_route=None
         self.output.set(output);self.safe.set(False);self.gain.set(gain);self.set_gain()
     def refresh(self):
-        if self.live:return
+        if self.live or self.wav_job is not None:return
         try:
             self.device_rows,self.inputs,self.outputs=device_catalog(sd.query_devices(),sd.query_hostapis(),tuple(sd.default.device))
             self.input.configure(values=list(self.inputs));self.output.configure(values=list(self.outputs))
@@ -648,10 +648,13 @@ class App:
             self.status.set("Второй голос отключён: несовместимый DSP. Повторите запуск.");return
         try:
             if not self.safe.get():raise ValueError("Подтвердите безопасный выход")
+            if self.input.get() not in self.inputs:raise ValueError("Выберите микрофон.")
+            if self.output.get() not in self.outputs:raise ValueError("Выберите аудиовыход.")
             i=self.inputs[self.input.get()];o=self.outputs[self.output.get()]
             current,_,_=device_catalog(sd.query_devices(),sd.query_hostapis())
-            if i>=len(current) or o>=len(current) or current[i]!=self.device_rows[i] or current[o]!=self.device_rows[o]:
-                self.safe.set(False);raise ValueError("Устройство изменилось. Нажмите Обновить и выберите заново")
+            try:confirm_cable_route(self.device_rows,current,i,o)
+            except ValueError:
+                self.reset_monitor();raise
             a=sd.query_devices(i);b=sd.query_devices(o)
             if a["hostapi"]!=b["hostapi"]:raise ValueError("Выберите устройства одного аудио API")
             if i==o:raise ValueError("Вход и выход должны быть разными устройствами")

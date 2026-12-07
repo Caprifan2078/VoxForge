@@ -315,6 +315,25 @@ class FeatureTests(unittest.TestCase):
         self.assertIn("несколько пар",discord_diagnostic(rows,3))
         self.assertEqual(discord_output(rows,3,5),(5,"CABLE-A Output"))
 
+    def test_confirm_cable_route_peer_identity(self):
+        rows=[(0,"USB Mic",0,"WASAPI",1,0),(1,"CABLE Input",0,"WASAPI",0,2),
+              (2,"CABLE Output",0,"WASAPI",2,0),(3,"Headphones",0,"WASAPI",0,2)]
+        self.assertEqual(confirm_cable_route(rows,rows,0,1),"CABLE Output")
+        self.assertIsNone(confirm_cable_route(rows,rows,0,3))
+        # Unrelated changes do not prevent an otherwise identical route.
+        self.assertEqual(confirm_cable_route(rows,rows[:3],0,1),"CABLE Output")
+        cases=(rows[:2], rows[:2]+[(2,"CABLE Output (changed)",0,"WASAPI",2,0)],
+               rows+[(4,"CABLE Output",0,"WASAPI",2,0)],
+               rows+[(4,"CABLE Input",0,"WASAPI",0,2)],
+               rows[:2]+[(2,"CABLE Output",1,"MME",2,0)],
+               rows[:2]+[(2,"CABLE Output",0,"WASAPI",1,0)])
+        for current in cases:
+            with self.subTest(current=current),self.assertRaises(ValueError):
+                confirm_cable_route(rows,current,0,1)
+        self.assertIsNone(discord_output(cases[3],0,1))
+        with self.assertRaises(ValueError):
+            confirm_cable_route(rows,rows[1:],0,1)
+
     def test_multiple_cables_explicit_selection(self):
         rows=[(0,"XLR Interface",0,"WASAPI",2,0),(1,"CABLE Input",0,"WASAPI",0,2),(2,"CABLE Output",0,"WASAPI",2,0),(3,"CABLE-A Input",0,"WASAPI",0,2),(4,"CABLE-A Output",0,"WASAPI",2,0)]
         self.assertIsNone(discord_output(rows,0))
