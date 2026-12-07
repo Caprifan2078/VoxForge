@@ -13,6 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: python3 windows-capture/test_chain_plan.py
+      - run: python3 windows-capture/test_control_client.py
+      - run: python3 -m py_compile windows-capture/control_panel.py
       - run: VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
       - run: cmake -S windows-capture -B build-adapter -DCMAKE_BUILD_TYPE=Release && cmake --build build-adapter --target vox_capture_adapter_test vox_capture_host_test --parallel 2
       - run: ctest --test-dir build-adapter -R '^capture_(adapter|host)$' --verbose
@@ -52,6 +54,13 @@ jobs:
         shell: pwsh
         run: |
           python windows-capture/test_control_worker.py build-apo/Release/vox_control_worker.exe build-apo/Release/vox_apo_lab.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test incremental controller client
+        shell: pwsh
+        run: |
+          python windows-capture/test_control_client.py build-apo/Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m py_compile windows-capture/control_panel.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test capture format classifier and probe available endpoints
         shell: pwsh
