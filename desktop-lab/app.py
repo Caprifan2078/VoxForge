@@ -8,6 +8,7 @@ import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
 from live import Live, export_clip, start_render_task, monitor_format, quick_audition
 from ui import Choice, Sheet, install_theme, device_parts, notice, edit_preset, preset_values
+from virtual_mic_route import lab_name, virtual_audio_name
 from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, discord_diagnostic, confirm_cable_route, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label, tested_profile_hint
 
 PRESETS=(
@@ -245,7 +246,7 @@ class App:
                     if not chosen:return
                     source=Path(chosen)
             rows,inputs,outputs=device_catalog(sd.query_devices(),sd.query_hostapis(),tuple(sd.default.device))
-            virtual=lambda i:bool(re.search(r"cable|loopback|virtual|виртуаль|stereo mix|стерео.?микшер|voicemeeter",rows[i][1],re.I))
+            virtual=lambda i:virtual_audio_name(rows[i][1])
             inputs={k:i for k,i in inputs.items() if not virtual(i)}
             outputs={k:i for k,i in outputs.items() if not virtual(i)}
             if not outputs or (mode=="record" and not inputs):raise ValueError("Не найден физический микрофон или выход. Проверьте устройства Windows.")
@@ -597,7 +598,8 @@ class App:
             output_id,peer=pair
             self.output.set(next(k for k,v in self.outputs.items() if v==output_id))
             self.reset_monitor()
-            self.status.set("Discord → Голос и видео → Вход: "+peer+". Выход Discord: ваши наушники. Подтвердите безопасный выход.")
+            note="VoxForge Lab (эксперимент, драйвер не поставляется): " if lab_name(peer) else ""
+            self.status.set(note+"Discord → Голос и видео → Вход: "+peer+". Выход Discord: ваши наушники. Подтвердите безопасный выход.")
         except Exception as e:self.status.set(str(e))
     def create_preset(self):
         if self.live:return
@@ -690,9 +692,10 @@ class App:
             if a["hostapi"]!=b["hostapi"]:raise ValueError("Выберите устройства одного аудио API")
             if i==o:raise ValueError("Вход и выход должны быть разными устройствами")
             sd.check_input_settings(device=i,channels=1,dtype="int16",samplerate=RATE)
-            channels=1
-            try:sd.check_output_settings(device=o,channels=1,dtype="int16",samplerate=RATE)
+            channels=2 if lab_name(current[o][1]) else 1
+            try:sd.check_output_settings(device=o,channels=channels,dtype="int16",samplerate=RATE)
             except sd.PortAudioError:
+                if channels==2:raise
                 channels=2;sd.check_output_settings(device=o,channels=2,dtype="int16",samplerate=RATE)
             monitor=None;monitor_warning=None
             if self.monitor_id is not None and self.preview_route is None:
@@ -700,6 +703,14 @@ class App:
                 if m not in monitor_choices(current,i,o,manual=True) or current[m]!=self.device_rows[m]:
                     self.reset_monitor();raise ValueError("Наушники изменились. Настройте мониторинг заново.")
                 monitor,monitor_warning=monitor_format(sd,m)
+            # Recheck after capability/monitor probes, before opening capture.
+            latest,_,_=device_catalog(sd.query_devices(),sd.query_hostapis())
+            try:
+                confirm_cable_route(self.device_rows,latest,i,o)
+                if monitor is not None and latest[monitor[0]]!=current[monitor[0]]:
+                    raise ValueError("Наушники изменились. Настройте мониторинг заново.")
+            except (ValueError,IndexError):
+                self.reset_monitor();raise
             self.live=Live(self.lib,i,o,channels,self.settings(),effective_preset(self.presets[self.selected_index()],self.dsp_profile)[1],effective_blend(self.blend,self.dsp_profile),monitor,audio=sd)
             if monitor_warning:self.live.monitor_error=monitor_warning
             self.active_voice=self.selected_index()

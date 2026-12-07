@@ -1,6 +1,7 @@
 """Local custom presets and bounded soundboard. No audio devices or third-party imports."""
 import array
 from collections import deque
+from virtual_mic_route import lab_name, lab_pair, confirm_lab_route, virtual_audio_name
 import json
 import math
 import os
@@ -261,7 +262,7 @@ def monitor_choices(rows,input_id,output_id,*,manual=False):
     source=next((x for x in rows if x[0]==input_id and x[4]>0),None)
     if source is None:return []
     return [r[0] for r in rows if r[0] not in (input_id,output_id) and r[2]==source[2] and r[5]>0
-        and not re.search(r"cable|loopback|virtual|виртуаль|stereo mix|стерео.?микшер|voicemeeter",r[1],re.I)
+        and not virtual_audio_name(r[1])
         and (manual or any(k in r[1].casefold() for k in ("headphone","headset","наушник","гарнитур")))]
 
 def device_catalog(devices,hosts,defaults=(-1,-1)):
@@ -285,8 +286,7 @@ def cable_endpoint(name):
 
 def physical_discord_source(row):
     import re
-    return row[4]>0 and not cable_endpoint(row[1]) and not re.search(
-        r"loopback|virtual|виртуаль|stereo mix|стерео.?микшер|voicemeeter",row[1],re.I)
+    return row[4]>0 and not virtual_audio_name(row[1])
 
 def discord_pairs(rows,input_id):
     """Return pairs on one API; never automatically substitute another mic."""
@@ -299,10 +299,12 @@ def discord_pairs(rows,input_id):
         peers=[x for x in rows if x[2]==row[2] and x[4]>0 and x[0]!=row[0] and cable_endpoint(x[1])==(match[0],"output")]
         senders=[x for x in rows if x[2]==row[2] and x[5]>0 and cable_endpoint(x[1])==match]
         if len(peers)==1 and len(senders)==1:pairs.append((row[0],peers[0][1]))
+    own=lab_pair(rows,input_id)
+    if own is not None:pairs.append((own[0][0],own[1][1]))
     return pairs
 
 def discord_output(rows,input_id,preferred_output=None):
-    """Offer exactly one matched VB-CABLE pair on the selected input API."""
+    """Offer exactly one matched cable or experimental VoxForge pair on the selected API."""
     pairs=discord_pairs(rows,input_id)
     if preferred_output is not None:
         preferred=[p for p in pairs if p[0]==preferred_output]
@@ -322,6 +324,8 @@ def confirm_cable_route(snapshot,current,input_id,output_id):
     destination=find(snapshot,output_id)
     if find(current,input_id)!=source or find(current,output_id)!=destination:
         raise ValueError("Устройство изменилось. Обновите список и выберите заново.")
+    if lab_name(source[1]):raise ValueError("Выберите физический микрофон, а не вход VoxForge.")
+    if lab_name(destination[1]):return confirm_lab_route(snapshot,current,input_id,output_id)
     match=cable_endpoint(destination[1])
     if not match:return None
     if match[1]!="input":raise ValueError("Для вывода нужен CABLE Input, не CABLE Output.")
@@ -341,19 +345,22 @@ def discord_diagnostic(rows,input_id):
     source=next((x for x in rows if x[0]==input_id),None)
     if source is None or not physical_discord_source(source):
         return "Выберите физический микрофон, а не виртуальный вход."
-    endpoints=[r for r in rows if cable_endpoint(r[1])]
+    endpoints=[r for r in rows if cable_endpoint(r[1]) or lab_name(r[1])]
     if not endpoints:
         return ("VB-CABLE не обнаружен. Для Discord нужен установленный виртуальный кабель "
                 "(vb-audio.com/Cable/). Для проверки голоса без кабеля нажмите «Тест голоса».")
     pairs=discord_pairs(rows,input_id)
     if len(pairs)>1:
-        return "Найдено несколько пар кабеля. Выберите нужный CABLE Input в поле «Выход» и повторите настройку."
+        return "Найдено несколько пар. Выберите нужный CABLE Input или VoxForge Lab Input в поле «Выход» и повторите настройку."
     alternatives=[r for r in rows if r[0]!=input_id and discord_pairs(rows,r[0])]
     if alternatives:
         names="\n".join(f"• {r[1][:100]} · {r[3][:50]} · #{r[0]}" for r in alternatives[:5])
         return ("На выбранном API нет полной однозначной пары кабеля. "
                 "Совместимые входы (выберите вручную):\n"+names+
                 ("\n…" if len(alternatives)>5 else ""))
+    if any(lab_name(r[1]) for r in endpoints):
+        return ("VoxForge Lab: полной однозначной пары WASAPI не найдено. "
+                "Проверьте обе стороны экспериментального драйвера; не переключайте физические устройства автоматически.")
     names="\n".join(f"• {r[1][:100]} · {r[3][:50]}" for r in endpoints[:6])
     return ("Обнаружены устройства кабеля, но полной однозначной пары с микрофоном нет. "
             "Проверьте, что CABLE Input и CABLE Output включены в Windows, затем обновите список.\n"+names)

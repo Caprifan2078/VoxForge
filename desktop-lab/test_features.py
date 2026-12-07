@@ -368,6 +368,22 @@ class FeatureTests(unittest.TestCase):
         self.assertFalse(live_voice_choice(a,("Dry",0,0,0,0,0)))
         self.assertFalse(live_voice_choice(a,("Clean",1,0,0,1,0)))
         for _ in range(1000):self.assertTrue(live_voice_choice(b,a))
+    def test_own_lab_pair_and_cable_coexistence(self):
+        rows=[(0,"USB Mic",0,"WASAPI",1,0),(1,"VoxForge Lab Input",0,"WASAPI",0,2),
+              (2,"VoxForge Lab Microphone",0,"WASAPI",2,0),(3,"Headphones",0,"WASAPI",0,2)]
+        self.assertEqual(discord_output(rows,0),(1,"VoxForge Lab Microphone"))
+        self.assertEqual(confirm_cable_route(rows,rows,0,1),"VoxForge Lab Microphone")
+        self.assertEqual(monitor_choices(rows,0,-1,manual=True),[3])
+        self.assertFalse(physical_discord_source(rows[2]))
+        self.assertIsNone(discord_output(rows,2))
+        with self.assertRaises(ValueError):confirm_cable_route(rows,rows,2,3)
+        with self.assertRaises(ValueError):confirm_cable_route(rows,rows[:2],0,1)
+        both=rows+[(4,"CABLE Input",0,"WASAPI",0,2),(5,"CABLE Output",0,"WASAPI",2,0)]
+        self.assertIsNone(discord_output(both,0))
+        self.assertEqual(discord_output(both,0,1),(1,"VoxForge Lab Microphone"))
+        self.assertEqual(discord_output(both,0,4),(4,"CABLE Output"))
+        self.assertEqual(confirm_cable_route(both,both,0,4),"CABLE Output")
+        self.assertIn("VoxForge Lab",discord_diagnostic(rows[:2],0))
     def test_route_memory(self):
         rows=[(0,"USB Mic",0,"WASAPI",1,0),(1,"Headphones",0,"WASAPI",0,2)]
         value={"input":route_key(rows[0]),"output":route_key(rows[1])}
