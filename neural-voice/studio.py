@@ -386,7 +386,10 @@ def main(qa=None):
         if cached_key!=key or cached_model is None:
             # Release the previous sessions before allocating a new thread pool.
             cached_model=None;cached_key=None
+            if cancelled.is_set():raise InterruptedError("Отменено")
+            publish_progress({"phase":"model_sessions"})
             cached_model=VoiceConverter(key[0],threads=threads);cached_key=key
+            if cancelled.is_set():raise InterruptedError("Отменено")
         cached_model.reference_mode="pooled" if pooled else "whole"
         cached_model.speech_mode=speech_mode
         return cached_model
@@ -465,15 +468,15 @@ def main(qa=None):
         folder=vals["models"].get().strip()
         if not folder:status.set("Укажите папку моделей");return
         if not notice(root,"Модели","Скачать или проверить модели OpenVoice с Hugging Face? Аудиозаписи не отправляются.",confirm=True):return
-        busy=True
+        busy=True;cancelled.clear()
         for w in widgets:w.configure(state="disabled")
-        listen.configure(state="disabled")
-        status.set("Проверка моделей и лицензии…")
+        listen.configure(state="disabled");stop.configure(state="normal")
+        status.set("Проверка локальных моделей…")
         def work():
             nonlocal cached_key,cached_model
             try:
-                install(Path(folder))
-                cached_key=None;cached_model=None
+                report=install(Path(folder),cancel=cancelled.is_set,progress=publish_progress)
+                if not report["offline"]:cached_key=None;cached_model=None
                 results.put((True,None))
             except Exception as e:results.put((False,str(e)))
         threading.Thread(target=work,daemon=False).start()
@@ -995,7 +998,13 @@ def main(qa=None):
             if busy and comparison_step and not cancelled.is_set():status.set(f"Сравнение голосов: вариант {comparison_step}/{comparison_total}")
             if busy and live_progress and not cancelled.is_set():
                 p=live_progress
-                if p['phase']=='calibration':status.set(f"Калибровка CPU: {p['threads']} потока, микрофон выключен")
+                if p['phase'] in ('model_verify','model_download'):
+                    action="Проверка SHA-256" if p['phase']=='model_verify' else "Загрузка модели"
+                    status.set(f"{action}: {p['file']} • {p['done']/1048576:.1f}/{p['total']/1048576:.1f} МБ ({100*p['done']/max(1,p['total']):.0f}%)")
+                elif p['phase']=='model_metadata':status.set("Локальный комплект неполный: запрос метаданных…")
+                elif p['phase']=='model_ready':status.set("Модели проверены"+(" локально" if p['offline'] else ""))
+                elif p['phase']=='model_sessions':status.set("Создание сессий ONNX на CPU…")
+                elif p['phase']=='calibration':status.set(f"Калибровка CPU: {p['threads']} потока, микрофон выключен")
                 elif p['phase']=='render':status.set(f"Преобразование записи: блок {p['done']}/{p['total']}")
                 elif p['phase']=='preflight':status.set('LIVE: подготовка модели / проверка процессора')
                 elif not p.get('hops'):status.set(f"LIVE: профиль {p.get('profile_ms','?')} мс, накопление первых аудиоблоков")
