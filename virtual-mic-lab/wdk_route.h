@@ -1,5 +1,6 @@
 #pragma once
 #include "vox_route_buffer.h"
+#include "vox_dma_limits.h"
 
 // Nonpaged state, one matching adapter pair. All operations serialized at
 // <= DISPATCH_LEVEL; no user pointers, allocation or file I/O here.

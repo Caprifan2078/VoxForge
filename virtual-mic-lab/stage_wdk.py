@@ -76,6 +76,22 @@ def overlay(files):
     src = replace_once(src, "        case KSSTATE_RUN:\n            // Start DMA", "        case KSSTATE_RUN:\n            if (VoxFormat(m_pWfExt,!!m_bCapture)) VoxStart(m_pMiniport->GetAdapterCommObj(),this,!!m_bCapture,&m_voxBlocked);\n            // Start DMA")
     src = replace_once(src, "VOID CMiniportWaveRTStream::UpdatePosition\n(\n    _In_ LARGE_INTEGER ilQPC\n)\n{", "VOID CMiniportWaveRTStream::UpdatePosition\n(\n    _In_ LARGE_INTEGER ilQPC\n)\n{\n    if (!m_pDmaBuffer || !m_ulDmaBufferSize) return;")
     src = replace_once(src, "        if (!g_DoNotCreateDataFiles)\n        {\n            // Read from buffer and write to a file.\n            ReadBytes(ByteDisplacement);\n        }", "        ReadBytes(ByteDisplacement); // bounded lab route only")
+    # Bound the mapped DMA allocation and refuse invalid notification geometry.
+    src = replace_once(src, "    ULONG ulBufferDurationMs = 0;", 
+        "    if(!m_pWfExt||!VoxFormat(m_pWfExt,!!m_bCapture)||!NotificationCount_||"
+        "!voxmic::dmaRequest(RequestedSize_,m_pWfExt->Format.nBlockAlign,NotificationCount_))"
+        "return STATUS_INVALID_PARAMETER;\n    ULONG ulBufferDurationMs = 0;")
+    src = replace_once(src, "    if ((0 == RequestedSize_) || (RequestedSize_ < m_pWfExt->Format.nBlockAlign))",
+        "    if(!m_pWfExt||!VoxFormat(m_pWfExt,!!m_bCapture)||"
+        "!voxmic::dmaRequest(RequestedSize_,m_pWfExt->Format.nBlockAlign,0))"
+        "return STATUS_INVALID_PARAMETER;\n"
+        "    if ((0 == RequestedSize_) || (RequestedSize_ < m_pWfExt->Format.nBlockAlign))")
+    mapping = "    m_pDmaBuffer = (BYTE*)m_pPortStream->MapAllocatedPages(pBufferMdl, MmCached);"
+    if src.count(mapping)!=2:
+        raise ValueError("unexpected DMA mapping anchors")
+    src = src.replace(mapping, mapping+
+        "\n    if(!m_pDmaBuffer){m_pPortStream->FreePagesFromMdl(pBufferMdl);return STATUS_INSUFFICIENT_RESOURCES;}"
+        "\n    RtlZeroMemory(m_pDmaBuffer,RequestedSize_);")
     a = src.index("VOID CMiniportWaveRTStream::WriteBytes")
     b = src.index("VOID CMiniportWaveRTStream::ReadBytes", a)
     c = src.index('#pragma code_seg("PAGE")', b)
@@ -127,7 +143,7 @@ def stage(root):
     for name, content in files.items():
         (root/BASE/name).write_bytes(content.encode("utf-8"))
     local = pathlib.Path(__file__).parent
-    for source,target in (("route_buffer.h","vox_route_buffer.h"),("wdk_route.h","vox_wdk_route.h")):
+    for source,target in (("route_buffer.h","vox_route_buffer.h"),("wdk_route.h","vox_wdk_route.h"),("dma_limits.h","vox_dma_limits.h")):
         (root/BASE/target).write_bytes((local/source).read_bytes())
     print("VOXMIC_STAGED", REV)
 

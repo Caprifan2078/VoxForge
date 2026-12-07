@@ -13,6 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_route_buffer.cpp -o /tmp/voxmic-test && /tmp/voxmic-test
+      - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_dma_limits.cpp -o /tmp/voxmic-dma && /tmp/voxmic-dma
       - run: python3 -m py_compile virtual-mic-lab/stage_wdk.py
   wdk-compile-only:
     runs-on: windows-2025-vs2026
