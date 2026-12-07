@@ -15,7 +15,7 @@ jobs:
       - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_route_buffer.cpp -o /tmp/voxmic-test && /tmp/voxmic-test
       - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_dma_limits.cpp -o /tmp/voxmic-dma && /tmp/voxmic-dma
       - run: python3 -m py_compile virtual-mic-lab/stage_wdk.py
-      - run: python3 -m unittest discover -s virtual-mic-lab -p test_inspect_driver.py -v
+      - run: python3 -m unittest discover -s virtual-mic-lab -p 'test_*.py' -v
   wdk-compile-only:
     runs-on: windows-2025-vs2026
     timeout-minutes: 25
@@ -95,6 +95,18 @@ jobs:
             [PSCustomObject]@{ name=$_.Name; bytes=$_.Length; sha256=(Get-FileHash $_.FullName -Algorithm SHA256).Hash }
           } | ConvertTo-Json | Set-Content ..\wdk-report\unsigned-package.json
           'catalog=GENERATED_UNSIGNED; target=Windows11_24H2_x64; installation=NOT_TESTED' | Add-Content ..\wdk-report\BUILD.txt
+      - name: Prepare unsigned signing input (not installable)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path wdk-signing-input | Out-Null
+          python virtual-mic-lab/prepare_signing_input.py wdk-unsigned-stage wdk-report/unsigned-package.json wdk-report/LICENSE-Microsoft.txt $env:GITHUB_SHA wdk-signing-input/VoxForge-UNSIGNED-NOT-FOR-INSTALLATION.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-UNSIGNED-signing-input-NOT-FOR-INSTALLATION
+          path: wdk-signing-input/
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always() && hashFiles('wdk-report/BUILD.txt') != ''
         with:
