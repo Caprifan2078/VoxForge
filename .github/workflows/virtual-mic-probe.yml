@@ -17,3 +17,17 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install numpy==2.2.6
       - run: python -m unittest discover -s virtual-mic-tools -p test_verify_route.py -v
+      - name: Compile native PnP diagnostic and identity policy test
+        shell: pwsh
+        run: |
+          cmake -S virtual-mic-tools -B build-identity -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-identity --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build-identity -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build-identity/Release/voxmic_identity.exe --probe
+          $probe = $LASTEXITCODE
+          if ($probe -eq 3 -or $probe -eq 4) { Write-Warning "Lab endpoint absent/unresolved; no installed driver verified" }
+          elseif ($probe -ne 0) { exit $probe }
+          exit 0
