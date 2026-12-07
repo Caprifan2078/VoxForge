@@ -725,6 +725,161 @@ bool runCapx(IAudioProcessingObject* p,IAudioMediaType* fmt,bool raw){
     if(zeros()||FAILED(cfg->UnlockForProcess()))return fail(__LINE__);
     std::puts("APO_CAPX_BYPASS_PASS");return true;
 }
+// Isolated fake Windows endpoint and actual in-memory IPropertyStore.
+// No device/registry changes. Tests use SDK notification structs end-to-end.
+class MemoryEndpoint final:public IMMDevice,public IMMEndpoint,public IAudioSystemEffectsPropertyStore {
+    std::atomic<ULONG> refs_{1};
+    IPropertyStore* store_;
+    const wchar_t* id_;
+    EDataFlow flow_;
+    ~MemoryEndpoint(){store_->Release();}
+public:
+    MemoryEndpoint(IPropertyStore* store,const wchar_t* id,EDataFlow flow=eCapture):store_(store),id_(id),flow_(flow){store_->AddRef();}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void** out) override{
+        if(!out)return E_POINTER;*out=nullptr;
+        if(iid==__uuidof(IUnknown)||iid==__uuidof(IMMDevice))*out=static_cast<IMMDevice*>(this);
+        else if(iid==__uuidof(IMMEndpoint))*out=static_cast<IMMEndpoint*>(this);
+        else if(iid==__uuidof(IAudioSystemEffectsPropertyStore))*out=static_cast<IAudioSystemEffectsPropertyStore*>(this);
+        else return E_NOINTERFACE;
+        AddRef();return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override{return ++refs_;}
+    ULONG STDMETHODCALLTYPE Release() override{auto n=--refs_;if(!n)delete this;return n;}
+    HRESULT STDMETHODCALLTYPE Activate(REFIID iid,DWORD context,PROPVARIANT* p,void** out) override{
+        if(!out)return E_POINTER;*out=nullptr;
+        if(iid!=__uuidof(IAudioSystemEffectsPropertyStore)||context!=CLSCTX_INPROC_SERVER||
+           !p||p->vt!=VT_CLSID||!p->puuid||!IsEqualGUID(*p->puuid,voxlease::contextId))return E_INVALIDARG;
+        return QueryInterface(iid,out);
+    }
+    HRESULT STDMETHODCALLTYPE OpenPropertyStore(DWORD,IPropertyStore** out) override{if(out)*out=nullptr;return E_NOTIMPL;}
+    HRESULT STDMETHODCALLTYPE GetId(LPWSTR* out) override{
+        if(!out)return E_POINTER;*out=nullptr;
+        size_t bytes=(wcslen(id_)+1)*sizeof(wchar_t);
+        *out=static_cast<LPWSTR>(CoTaskMemAlloc(bytes));if(!*out)return E_OUTOFMEMORY;
+        std::memcpy(*out,id_,bytes);return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetState(DWORD* out) override{if(!out)return E_POINTER;*out=DEVICE_STATE_ACTIVE;return S_OK;}
+    HRESULT STDMETHODCALLTYPE GetDataFlow(EDataFlow* out) override{if(!out)return E_POINTER;*out=flow_;return S_OK;}
+    HRESULT STDMETHODCALLTYPE OpenDefaultPropertyStore(DWORD,IPropertyStore** out) override{if(out)*out=nullptr;return E_NOTIMPL;}
+    HRESULT STDMETHODCALLTYPE OpenUserPropertyStore(DWORD,IPropertyStore** out) override{if(out)*out=nullptr;return E_NOTIMPL;}
+    HRESULT STDMETHODCALLTYPE OpenVolatilePropertyStore(DWORD mode,IPropertyStore** out) override{
+        if(!out)return E_POINTER;*out=nullptr;if(mode!=STGM_READ)return E_ACCESSDENIED;
+        store_->AddRef();*out=store_;return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE RegisterPropertyChangeNotification(IAudioSystemEffectsPropertyChangeNotificationClient*)override{return E_NOTIMPL;}
+    HRESULT STDMETHODCALLTYPE UnregisterPropertyChangeNotification(IAudioSystemEffectsPropertyChangeNotificationClient*)override{return E_NOTIMPL;}
+};
+class MemoryCollection final:public IMMDeviceCollection {
+    std::atomic<ULONG> refs_{1};IMMDevice* device_;
+    ~MemoryCollection(){device_->Release();}
+public:
+    explicit MemoryCollection(IMMDevice* device):device_(device){device_->AddRef();}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void** out)override{
+        if(!out)return E_POINTER;*out=nullptr;
+        if(iid!=__uuidof(IUnknown)&&iid!=__uuidof(IMMDeviceCollection))return E_NOINTERFACE;
+        *out=static_cast<IMMDeviceCollection*>(this);AddRef();return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef()override{return ++refs_;}
+    ULONG STDMETHODCALLTYPE Release()override{auto n=--refs_;if(!n)delete this;return n;}
+    HRESULT STDMETHODCALLTYPE GetCount(UINT* count)override{if(!count)return E_POINTER;*count=1;return S_OK;}
+    HRESULT STDMETHODCALLTYPE Item(UINT i,IMMDevice** out)override{
+        if(!out)return E_POINTER;*out=nullptr;if(i)return E_INVALIDARG;
+        device_->AddRef();*out=device_;return S_OK;
+    }
+};
+bool runLeaseEndpoint(IAudioProcessingObject* p,IAudioMediaType* fmt){
+    if(!p)return false;
+    ComPtr<IAudioProcessingObject> owner(p);
+    auto fail=[](int line){std::printf("LEASE_ENDPOINT_FAIL line %d\n",line);return false;};
+    IPropertyStore* rawStore=nullptr;
+    if(FAILED(PSCreateMemoryPropertyStore(__uuidof(IPropertyStore),reinterpret_cast<void**>(&rawStore))))return fail(__LINE__);
+    ComPtr<IPropertyStore> store(rawStore);
+    auto write=[&](bool on,unsigned seconds){
+        const auto now=GetTickCount64();
+        voxlease::Command cmd{-50,-30,0,0,on,on?(now/1000+seconds)*1000:0};
+        std::uint64_t wire=0;
+        if(!voxlease::encode(cmd,now,wire))return false;
+        PROPVARIANT v{};v.vt=VT_UI8;v.uhVal.QuadPart=wire;
+        return SUCCEEDED(store->SetValue(voxlease::commandKey,v));
+    };
+    if(!write(false,0))return fail(__LINE__);
+    ComPtr<IMMDevice> endpoint(new(std::nothrow) MemoryEndpoint(store.get(),L"lab-capture"));
+    ComPtr<IMMDevice> other(new(std::nothrow) MemoryEndpoint(store.get(),L"other-capture"));
+    ComPtr<IMMDevice> render(new(std::nothrow) MemoryEndpoint(store.get(),L"lab-render",eRender));
+    if(!endpoint||!other||!render||voxlease::captureDevice(render.get())!=E_INVALIDARG)return fail(__LINE__);
+    ComPtr<IMMDeviceCollection> collection(new(std::nothrow) MemoryCollection(endpoint.get()));
+    if(!collection)return fail(__LINE__);
+    IAudioSystemEffects3* fx0=nullptr;IAudioProcessingObjectNotifications* nt0=nullptr;
+    IVoxLabVoiceControl* v0=nullptr;IAudioProcessingObjectConfiguration* c0=nullptr;IAudioProcessingObjectRT* rt0=nullptr;
+    if(FAILED(p->QueryInterface(__uuidof(IAudioSystemEffects3),reinterpret_cast<void**>(&fx0))))return fail(__LINE__);
+    ComPtr<IAudioSystemEffects3> fx(fx0);
+    if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObjectNotifications),reinterpret_cast<void**>(&nt0))))return fail(__LINE__);
+    ComPtr<IAudioProcessingObjectNotifications> notify(nt0);
+    if(FAILED(p->QueryInterface(__uuidof(IVoxLabVoiceControl),reinterpret_cast<void**>(&v0))))return fail(__LINE__);
+    ComPtr<IVoxLabVoiceControl> voice(v0);
+    if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObjectConfiguration),reinterpret_cast<void**>(&c0))))return fail(__LINE__);
+    ComPtr<IAudioProcessingObjectConfiguration> cfg(c0);
+    if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObjectRT),reinterpret_cast<void**>(&rt0))))return fail(__LINE__);
+    ComPtr<IAudioProcessingObjectRT> rt(rt0);
+    APOInitSystemEffects3 init{};init.APOInit.cbSize=sizeof(init);init.APOInit.clsid=labClsid;
+    init.pDeviceCollection=collection.get();
+    if(FAILED(p->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init)))||voice->Arm(-50,-30,0,0)!=E_UNEXPECTED)return fail(__LINE__);
+    APO_NOTIFICATION_DESCRIPTOR* descs=nullptr;DWORD count=0;
+    if(FAILED(notify->GetApoNotificationRegistrationInfo(&descs,&count))||!descs||count!=1)return fail(__LINE__);
+    const bool registered=descs->type==APO_NOTIFICATION_TYPE_AUDIO_SYSTEM_EFFECTS_PROPERTY_CHANGE&&
+        descs->audioSystemEffectsPropertyChange.device==endpoint.get()&&
+        IsEqualGUID(descs->audioSystemEffectsPropertyChange.propertyStoreContext,voxlease::contextId);
+    descs->audioSystemEffectsPropertyChange.device->Release();CoTaskMemFree(descs);
+    if(!registered)return fail(__LINE__);
+    const auto channels=supportedChannels(fmt),samples=480*channels;
+    APO_CONNECTION_DESCRIPTOR desc{};desc.pFormat=fmt;desc.u32MaxFrameCount=480;
+    APO_CONNECTION_DESCRIPTOR* ptr=&desc;
+    if(FAILED(cfg->LockForProcess(1,&ptr,1,&ptr)))return fail(__LINE__);
+    std::array<float,960> x{},y{};for(UINT32 i=0;i<samples;++i)x[i]=.25f*std::sin(float(i+1)*.063f);
+    APO_CONNECTION_PROPERTY src{},dst{};src.pBuffer=reinterpret_cast<UINT_PTR>(x.data());
+    dst.pBuffer=reinterpret_cast<UINT_PTR>(y.data());src.u32ValidFrameCount=480;src.u32BufferFlags=BUFFER_VALID;
+    APO_CONNECTION_PROPERTY *sp=&src,*dp=&dst;
+    auto process=[&](int blocks){for(int i=0;i<blocks;++i){rt->APOProcess(1,&sp,1,&dp);if(dst.u32ValidFrameCount!=480)return false;}return true;};
+    auto zeros=[&](){return std::all_of(y.begin(),y.begin()+samples,[](float a){return a==0.f;});};
+    auto dry=[&](){return std::equal(x.begin(),x.begin()+samples,y.begin());};
+    auto wet=[&](){return !zeros()&&!dry();};
+    if(!process(10)||!dry())return fail(__LINE__);
+    APO_NOTIFICATION notification{};notification.type=APO_NOTIFICATION_TYPE_AUDIO_SYSTEM_EFFECTS_PROPERTY_CHANGE;
+    auto& n=notification.audioSystemEffectsPropertyChange;
+    n.endpoint=other.get();n.propertyStoreContext=voxlease::contextId;
+    n.propertyStoreType=AUDIO_SYSTEMEFFECTS_PROPERTYSTORE_TYPE_VOLATILE;
+    n.propertyKey=voxlease::commandKey;n.propertyStore=store.get();
+    if(!write(true,8))return fail(__LINE__);
+    notify->HandleNotification(&notification);if(!process(8)||!dry())return fail(__LINE__);
+    n.endpoint=endpoint.get();n.propertyStoreContext=GUID{};
+    notify->HandleNotification(&notification);if(!process(8)||!dry())return fail(__LINE__);
+    n.propertyStoreContext=voxlease::contextId;n.propertyStoreType=AUDIO_SYSTEMEFFECTS_PROPERTYSTORE_TYPE_USER;
+    notify->HandleNotification(&notification);if(!process(8)||!dry())return fail(__LINE__);
+    n.propertyStoreType=AUDIO_SYSTEMEFFECTS_PROPERTYSTORE_TYPE_VOLATILE;n.propertyKey.pid++;
+    notify->HandleNotification(&notification);if(!process(8)||!dry())return fail(__LINE__);
+    n.propertyKey=voxlease::commandKey;
+    notify->HandleNotification(&notification);if(!process(40)||!wet())return fail(__LINE__);
+    if(FAILED(fx->SetAudioSystemEffectState(voiceEffectId,AUDIO_SYSTEMEFFECT_STATE_OFF))||!process(8)||!dry())return fail(__LINE__);
+    if(!write(true,8))return fail(__LINE__);notify->HandleNotification(&notification);
+    if(!process(8)||!dry())return fail(__LINE__); // heartbeat preserves explicit OFF
+    if(FAILED(fx->SetAudioSystemEffectState(voiceEffectId,AUDIO_SYSTEMEFFECT_STATE_ON))||!process(8)||!wet())return fail(__LINE__);
+    // Bad type must mute, not revert to dry or auto-recover from a heartbeat.
+    PROPVARIANT malformed{};malformed.vt=VT_UI4;malformed.ulVal=1;
+    if(FAILED(store->SetValue(voxlease::commandKey,malformed)))return fail(__LINE__);
+    notify->HandleNotification(&notification);if(!process(8)||!zeros())return fail(__LINE__);
+    if(!write(true,8))return fail(__LINE__);notify->HandleNotification(&notification);
+    if(!process(8)||!zeros())return fail(__LINE__);
+    if(!write(false,0))return fail(__LINE__);notify->HandleNotification(&notification);
+    if(!process(8)||!dry())return fail(__LINE__);
+    if(!write(true,2))return fail(__LINE__);notify->HandleNotification(&notification);
+    if(!process(40)||!wet())return fail(__LINE__);
+    Sleep(2100);if(!process(8)||!zeros())return fail(__LINE__);
+    if(!write(true,8))return fail(__LINE__);notify->HandleNotification(&notification);
+    if(!process(8)||!zeros())return fail(__LINE__);
+    if(!write(false,0))return fail(__LINE__);notify->HandleNotification(&notification);
+    if(!process(8)||!dry()||FAILED(cfg->UnlockForProcess()))return fail(__LINE__);
+    std::puts("APO_LEASE_ENDPOINT_PASS");return true;
+}
 bool runFactory(const wchar_t* path,IAudioMediaType* good,IAudioMediaType* bad){
     HMODULE m=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!m){std::printf("APO DLL load failed %lu\n",GetLastError());return false;}
@@ -763,8 +918,14 @@ bool runFactory(const wchar_t* path,IAudioMediaType* good,IAudioMediaType* bad){
             object=nullptr;
             if(FAILED(factory->CreateInstance(nullptr,__uuidof(IAudioProcessingObject),reinterpret_cast<void**>(&object))))return false;
             const bool rawPassed=runCapx(object,good,true);
+            bool leasePassed=true;
+            if(supportedChannels(good)==1){
+                object=nullptr;
+                if(FAILED(factory->CreateInstance(nullptr,__uuidof(IAudioProcessingObject),reinterpret_cast<void**>(&object))))return false;
+                leasePassed=runLeaseEndpoint(object,good);
+            }
             factory.reset();
-            return unlocked&&processed&&capx&&rawPassed&&can()==S_OK;
+            return unlocked&&processed&&capx&&rawPassed&&leasePassed&&can()==S_OK;
         }();
     }
     // Never unload while a buggy object or server lock still exists.
@@ -829,7 +990,8 @@ int wmain(int argc,wchar_t** argv){
     }
     if(ok)ok=runCapx(new(std::nothrow) Prototype(api),good,false)&&
         runCapx(new(std::nothrow) Prototype(api),stereo,false)&&
-        runCapx(new(std::nothrow) Prototype(api),good,true);
+        runCapx(new(std::nothrow) Prototype(api),good,true)&&
+        runLeaseEndpoint(new(std::nothrow) Prototype(api),stereo);
     FreeLibrary(m);
     if(ok){
         wchar_t dll[32768]{};
