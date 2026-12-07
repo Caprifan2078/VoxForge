@@ -410,6 +410,41 @@ class DesktopDSP(unittest.TestCase):
             with self.assertRaises(ValueError):export_clip(LIB,src,src,dry)
             with self.assertRaises(ValueError):export_clip(LIB,src,out,dry,(other,50))
             self.assertEqual(src.read_bytes(),original);self.assertEqual(out.read_bytes(),saved)
+    def test_quick_audition_sequential_capture_playback(self):
+        from live import quick_audition
+        from unittest.mock import Mock
+        events=[];active=set()
+        data=array.array("h",[4000]*FRAME).tobytes()
+        class Stream:
+            def __init__(self,kind):self.kind=kind
+            def __enter__(self):
+                self_outer.assertFalse(active)
+                active.add(self.kind);events.append(self.kind+" open");return self
+            def __exit__(self,*exc):
+                active.remove(self.kind);events.append(self.kind+" close")
+            def read(self,n):return data,False
+            def write(self,b):
+                self_outer.assertEqual(active,{"output"})
+                self_outer.assertEqual(len(b),FRAME*4)
+                x=array.array("h",b)
+                self_outer.assertEqual(x[::2],x[1::2])
+                self_outer.assertLessEqual(max(abs(v) for v in x),1001)
+                return False
+            def abort(self):events.append("abort")
+        self_outer=self
+        audio=Mock();audio.PortAudioError=RuntimeError
+        audio.RawInputStream.side_effect=lambda **kw:Stream("input")
+        audio.RawOutputStream.side_effect=lambda **kw:Stream("output")
+        audio.check_output_settings.side_effect=[RuntimeError("stereo only"),None]
+        report=quick_audition(LIB,("Original",0,0,0,0,0),None,1,None,0,1,lambda:False,audio=audio)
+        self.assertEqual(report,{"seconds":3.0,"input_peak":4000})
+        self.assertEqual(events,["input open","input close","output open","output close"])
+        self.assertFalse(active)
+        audio.reset_mock()
+        with self.assertRaises(InterruptedError):
+            quick_audition(LIB,("Original",0,0,0,0,0),None,1,None,0,1,lambda:True,audio=audio)
+        audio.RawInputStream.assert_not_called();audio.RawOutputStream.assert_not_called()
+
     def test_close(self):
         engine=Engine(LIB,0);engine.close();engine.close()
         with self.assertRaises(RuntimeError):engine.process(bytes(960),bytearray(960),1)

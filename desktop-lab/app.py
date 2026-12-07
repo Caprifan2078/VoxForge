@@ -6,8 +6,8 @@ import tkinter as tk
 from tkinter import ttk, filedialog
 import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
-from live import Live, export_clip, start_render_task, monitor_format
-from ui import Choice, install_theme, device_parts, notice, edit_preset, preset_values
+from live import Live, export_clip, start_render_task, monitor_format, quick_audition
+from ui import Choice, Sheet, install_theme, device_parts, notice, edit_preset, preset_values
 from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label, tested_profile_hint
 
 PRESETS=(
@@ -63,7 +63,7 @@ def sibling_executable(executable, target):
 class App:
     def __init__(self,root,lib,qa=False):
         self.root=root;self.lib=lib;self.live=None
-        self.wav_job=None;self.close_after_wav=False
+        self.wav_job=None;self.close_after_wav=False;self.audition_cancel=None
         root.title("VoxForge • LIVE")
         root.configure(background="#10151e")
         style=ttk.Style(root);style.theme_use("clam")
@@ -105,7 +105,7 @@ class App:
         header=ttk.Frame(frame);header.pack(fill="x",pady=(0,12))
         ttk.Label(header,text="VoxForge",font=("Segoe UI",24,"bold")).pack(side="left")
         ttk.Button(header,text="Нейросеть →",command=self.open_neural).pack(side="right")
-        self.wav_test_btn=ttk.Button(header,text="WAV-тест",command=self.wav_test);self.wav_test_btn.pack(side="right",padx=5)
+        self.wav_test_btn=ttk.Button(header,text="Тест голоса",command=self.voice_test);self.wav_test_btn.pack(side="right",padx=5)
         self.profile_labels={"Быстрый · 50 мс":"fast","F0 · 50 мс":"tracked","Студия · 140 мс":"studio","Баланс · 90 мс":"balanced"}
         self.profile_choice=Choice(header,values=list(self.profile_labels),title="Профиль DSP · задержка алгоритма",width=20)
         self.profile_choice.current(0);self.profile_choice.pack(side="right",padx=5)
@@ -206,6 +206,86 @@ class App:
                          "studio":"Студия: длинное окно анализа, 140 мс; предпочтительно для WAV, качество проверяется.",
                          "balanced":"Баланс: 90 мс для Classic без очистки; точность низкого тона проверена на синтетической речи."}[selected])
 
+    def voice_test(self):
+        if self.live is not None or self.wav_job is not None:return
+        if not self.preset.curselection():
+            self.status.set("Выберите голос.");return
+        sheet=Sheet(self.root,"Тест голоса","Без Discord и виртуального кабеля. Выберите способ проверки.")
+        for label,value in (("▶ Встроенная фраза","sample"),("● Записать 3 секунды и прослушать","record"),("Сохранить свой WAV","export")):
+            ttk.Button(sheet.body,text=label,command=lambda v=value:sheet.accept(v)).pack(fill="x",pady=4)
+        sheet.actions("Закрыть",sheet.close,None)
+        mode=sheet.show()
+        if mode=="export":self.wav_test()
+        elif mode:self.begin_audition(mode)
+
+    def begin_audition(self,mode):
+        import threading
+        import re
+        from pathlib import Path
+        if self.live is not None or self.wav_job is not None:return
+        try:
+            if mode not in ("sample","record"):raise ValueError("Неизвестный тест")
+            index=self.selected_index();p=self.presets[index]
+            pitch,formant,mix,effect,gain=self.voice_settings(index)
+            if self.reconcile_mix():raise ValueError("Несовместимый второй голос отключён. Повторите тест.")
+            preset=effective_preset((p[0],p[1],pitch,formant,mix,effect),self.dsp_profile)
+            blend=effective_blend(self.blend,self.dsp_profile)
+            source=None
+            if mode=="sample":
+                base=Path(sys.executable).parent if getattr(sys,"frozen",False) else Path(__file__).parent
+                source=base/"test-voice.wav"
+                if not source.is_file():
+                    chosen=filedialog.askopenfilename(parent=self.root,title="Выберите речь для прослушивания (WAV до 10 с)",filetypes=[("PCM WAV","*.wav")])
+                    if not chosen:return
+                    source=Path(chosen)
+            rows,inputs,outputs=device_catalog(sd.query_devices(),sd.query_hostapis(),tuple(sd.default.device))
+            virtual=lambda i:bool(re.search(r"cable|loopback|virtual|виртуаль|stereo mix|стерео.?микшер|voicemeeter",rows[i][1],re.I))
+            inputs={k:i for k,i in inputs.items() if not virtual(i)}
+            outputs={k:i for k,i in outputs.items() if not virtual(i)}
+            if not outputs or (mode=="record" and not inputs):raise ValueError("Не найден физический микрофон или выход. Проверьте устройства Windows.")
+            sheet=Sheet(self.root,"Прослушивание без кабеля","Запись будет только в памяти. Выход ограничен 25%.")
+            if mode=="record":
+                ttk.Label(sheet.body,text="Микрофон").pack(anchor="w")
+                mic=Choice(sheet.body,values=list(inputs),title="Микрофон")
+                mic.pack(fill="x");mic.set(self.input.get() if self.input.get() in inputs else next((k for k in inputs if k.startswith("Системный · ")), ""))
+            ttk.Label(sheet.body,text="Наушники / физический выход").pack(anchor="w")
+            out=Choice(sheet.body,values=list(outputs),title="Наушники")
+            out.pack(fill="x")
+            out.set(self.output.get() if self.output.get() in outputs else next((k for k in outputs if k.startswith("Системный · ")), ""))
+            def accept():
+                if out.get() not in outputs or (mode=="record" and mic.get() not in inputs):return
+                sheet.accept((inputs[mic.get()] if mode=="record" else None,outputs[out.get()]))
+            sheet.actions("Начать",accept)
+            route=sheet.show()
+            if route is None:return
+            input_id,output_id=route
+            def check():
+                current,_,_=device_catalog(sd.query_devices(),sd.query_hostapis())
+                for i in route:
+                    if i is not None and (i>=len(current) or rows[i]!=current[i]):
+                        raise RuntimeError("Устройство изменилось. Повторите выбор.")
+            event=threading.Event()
+            self.wav_job=start_render_task(lambda:quick_audition(self.lib,preset,blend,.25,source,input_id,output_id,event.is_set,audio=sd,check=check))
+            self.audition_cancel=event
+            for w in (self.wav_test_btn,self.start_btn,self.preview_btn,self.profile_choice):w.configure(state="disabled")
+            self.stop_btn.configure(state="normal")
+            self.status.set(("Говорите 3 секунды, затем прозвучит результат." if mode=="record" else "Подготовка и прослушивание примера.")+" · "+p[0])
+            self.root.after(80,self.poll_audition)
+        except Exception as exc:self.status.set("Тест голоса: "+str(exc))
+
+    def poll_audition(self):
+        if self.wav_job is None:return
+        if not self.wav_job.done():
+            self.root.after(80,self.poll_audition);return
+        job,self.wav_job=self.wav_job,None;self.audition_cancel=None
+        for w in (self.wav_test_btn,self.start_btn,self.preview_btn,self.profile_choice):w.configure(state="normal")
+        self.stop_btn.configure(state="disabled")
+        try:
+            report=job.result();peak=report["input_peak"]
+            self.status.set("Тест завершён · "+str(round(report["seconds"],1))+" с"+(f" · пик микрофона {peak/32768*100:.0f}%" if peak is not None else ""))
+        except Exception as exc:self.status.set(str(exc))
+        if self.close_after_wav:self.quit()
+
     def wav_test(self):
         if self.wav_job is not None:return
         if self.live is not None:
@@ -256,7 +336,7 @@ class App:
             target=sibling_executable(sys.executable,"Neural")
             subprocess.Popen([str(target)],cwd=str(target.parent),shell=False)
         except (OSError,ValueError) as e:
-            self.status.set(str(e));return
+            self.status.set(str(e));notice(self.root,"Нейросеть",str(e)+"\nРаспакуйте полный комплект Classic + Neural в одну папку.");return
         self.quit()
     def quick_voice(self,slot,event=None):
         # Window-local shortcuts only. Never intercept keys inside a modal dialog,
@@ -583,6 +663,8 @@ class App:
         self.mute_btn.configure(text="Вернуть звук" if self.live.muted else "Без звука")
         self.mic_state.set("Микрофон включён · выходы без звука" if self.live.muted else "Микрофон включён")
     def stop(self):
+        if getattr(self,'audition_cancel',None) is not None:
+            self.audition_cancel.set();self.status.set('Остановка теста…');return
         live=self.live;previous=self.active_voice
         # Release audio before any UI restoration can fail. The active selection
         # remains available while restoring its tuning and visibility.
@@ -627,7 +709,9 @@ class App:
             self.root.after(250,self.poll)
     def quit(self):
         if self.wav_job is not None:
-            self.close_after_wav=True;self.status.set("Завершение сохранения WAV перед закрытием.");return
+            self.close_after_wav=True
+            if getattr(self,"audition_cancel",None) is not None:self.audition_cancel.set()
+            self.status.set("Завершение операции перед закрытием.");return
         try:self.stop()
         finally:self.root.destroy()
 

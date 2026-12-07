@@ -22,7 +22,15 @@ jobs:
       - run: python3 desktop-lab/test_features.py
       - run: python3 desktop-lab/test_mode_paths.py
       - run: python3 -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py
+      - run: sudo apt-get update -q && sudo apt-get install -y espeak-ng
+      - run: espeak-ng -v ru -s 150 -w test-voice.wav 'Это тестовая запись. Сравните обычный голос и выбранный эффект.'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Classic-Test-Speech
+          path: test-voice.wav
+          if-no-files-found: error
   windows:
+    needs: linux
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -46,12 +54,16 @@ jobs:
       - run: python desktop-lab/test_features.py
       - run: python desktop-lab/test_mode_paths.py
       - run: python -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Classic-Test-Speech
+          path: desktop-lab
       - name: Package source-based desktop test kit
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force desktop-kit | Out-Null
           Copy-Item desktop-lab/app.py,desktop-lab/native.py,desktop-lab/features.py,desktop-lab/live.py,desktop-lab/ui.py,desktop-lab/README.md,desktop-lab/requirements.txt,desktop-lab/start.cmd desktop-kit/
-          Copy-Item build-desktop/voxdesktop.dll,build-desktop/libwinpthread-1.dll desktop-kit/
+          Copy-Item build-desktop/voxdesktop.dll,build-desktop/libwinpthread-1.dll,desktop-lab/test-voice.wav desktop-kit/
           Copy-Item android-lab/app/src/main/assets/licenses desktop-kit/licenses -Recurse
           Compress-Archive -Path desktop-kit/* -DestinationPath VoxForge-Desktop-Test.zip
       - uses: actions/upload-artifact@v4
@@ -71,7 +83,7 @@ jobs:
           if ($p.ExitCode -ne 0 -or -not (Test-Path $report)) { throw "Packaged self-test failed" }
           Get-Content $report
           if ((Get-Content $report -Raw).Trim() -ne "VOXFORGE_DESKTOP_SELFTEST_PASS") { throw "Bad self-test result" }
-          Copy-Item desktop-lab/README.md dist/VoxForge-LIVE/
+          Copy-Item desktop-lab/README.md,desktop-lab/test-voice.wav dist/VoxForge-LIVE/
           Copy-Item android-lab/app/src/main/assets/licenses dist/VoxForge-LIVE/licenses -Recurse
           Compress-Archive -Path dist/VoxForge-LIVE -DestinationPath VoxForge-LIVE-Windows-x64.zip
           Get-FileHash VoxForge-LIVE-Windows-x64.zip -Algorithm SHA256 | Format-List | Out-File SHA256-Windows.txt
