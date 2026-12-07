@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <audioenginebaseapo.h>
+#include <audioengineextensionapo.h>
 #include <audiomediatype.h>
 #include <atomic>
 #include <new>
@@ -111,15 +112,20 @@ public:
         std::lock_guard<std::mutex> guard(controlMutex_);
         if(initialized_||host_)return E_UNEXPECTED;
         if(size==0&&data==nullptr){initialized_=true;return S_OK;} // direct lab
-        if(!data||(size!=sizeof(APOInitSystemEffects)&&size!=sizeof(APOInitSystemEffects2)))return E_INVALIDARG;
+        if(!data||(size!=sizeof(APOInitSystemEffects)&&size!=sizeof(APOInitSystemEffects2)&&size!=sizeof(APOInitSystemEffects3)))return E_INVALIDARG;
         APOInitBaseStruct header{};
         std::memcpy(&header,data,sizeof(header));
         if(header.cbSize!=size||!IsEqualGUID(header.clsid,labClsid))return E_INVALIDARG;
         // Validate the SDK payload without retaining or dereferencing host pointers.
-        // Endpoint identity, property-store settings and APOInitSystemEffects3
+        // Endpoint identity, property-store settings and service activation
         // are not implemented yet; this is only an isolated initialization gate.
         bool discovery=false;
-        if(size==sizeof(APOInitSystemEffects2)){
+        if(size==sizeof(APOInitSystemEffects3)){
+            APOInitSystemEffects3 payload{};
+            std::memcpy(&payload,data,sizeof(payload));
+            if(payload.InitializeForDiscoveryOnly!=TRUE&&payload.InitializeForDiscoveryOnly!=FALSE)return E_INVALIDARG;
+            discovery=payload.InitializeForDiscoveryOnly==TRUE;
+        }else if(size==sizeof(APOInitSystemEffects2)){
             APOInitSystemEffects2 payload{};
             std::memcpy(&payload,data,sizeof(payload));
             if(payload.pReserved!=nullptr||
@@ -516,6 +522,21 @@ int wmain(int argc,wchar_t** argv){
         ok=raw&&SUCCEEDED(raw->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init)))&&
             raw->LockForProcess(1,&ptr,1,&ptr)==E_UNEXPECTED;
         std::puts(ok?"APO_DISCOVERY_GATE_PASS":"APO_DISCOVERY_GATE_FAIL");
+    }
+    if(ok){
+        // Windows 11 initialization envelope: no host pointer dereferences.
+        auto* raw=new(std::nothrow) Prototype(api);
+        ComPtr<IAudioProcessingObject> discovery(raw);
+        APOInitSystemEffects3 init{};
+        init.APOInit.cbSize=sizeof(init);init.APOInit.clsid=labClsid;
+        init.InitializeForDiscoveryOnly=2;
+        ok=raw&&raw->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init))==E_INVALIDARG;
+        init.InitializeForDiscoveryOnly=TRUE;
+        APO_CONNECTION_DESCRIPTOR desc{};desc.pFormat=good;desc.u32MaxFrameCount=480;
+        APO_CONNECTION_DESCRIPTOR* ptr=&desc;
+        ok=ok&&SUCCEEDED(raw->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init)))&&
+            raw->LockForProcess(1,&ptr,1,&ptr)==E_UNEXPECTED;
+        std::puts(ok?"APO_WINDOWS11_INIT_PASS":"APO_WINDOWS11_INIT_FAIL");
     }
     if(ok){
         ok=run(new(std::nothrow) Prototype(api),stereo,bad);

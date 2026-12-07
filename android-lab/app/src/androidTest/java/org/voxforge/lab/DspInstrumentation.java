@@ -73,6 +73,26 @@ public final class DspInstrumentation extends Instrumentation {
                 },()->false);
             }finally{MainActivity.destroy(h);}
             req(wav.length()==44L+count*2,"WAV exact length");
+            android.content.Context ctx=getTargetContext();
+            android.net.Uri uri=VoiceShareProvider.snapshot(ctx,wav);
+            try{
+                req("audio/wav".equals(ctx.getContentResolver().getType(uri)),"share MIME");
+                try(android.database.Cursor cursor=ctx.getContentResolver().query(uri,null,null,null,null)){
+                    req(cursor!=null&&cursor.moveToFirst()&&cursor.getLong(1)==wav.length(),"share metadata");
+                }
+                try(InputStream shared=ctx.getContentResolver().openInputStream(uri);
+                    InputStream original=new FileInputStream(wav)){
+                    req(shared!=null,"share open");int value;
+                    while((value=original.read())!=-1)req(shared.read()==value,"share bytes");
+                    req(shared.read()==-1,"share EOF");
+                }
+                try{ctx.getContentResolver().openFileDescriptor(uri,"rw").close();throw new AssertionError("share writable");}
+                catch(FileNotFoundException expected){}
+                android.net.Uri bad=uri.buildUpon().path("/../original.wav").build();
+                try{ctx.getContentResolver().openFileDescriptor(bad,"r").close();throw new AssertionError("share traversal");}
+                catch(FileNotFoundException expected){}
+            }finally{VoiceShareProvider.discard(ctx,uri);}
+            result.putString("share","read-only WAV snapshot and traversal guard PASS");
             try(DataInputStream d=new DataInputStream(new BufferedInputStream(new FileInputStream(wav)))){
                 req(d.readInt()==0x52494646,"RIFF signature");d.skipBytes(40);
                 for(int i=0;i<count;i++)req(StudioWav.readSample(d)==(short)(i%20000-10000),"PCM exact");
