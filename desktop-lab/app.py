@@ -64,6 +64,7 @@ class App:
     def __init__(self,root,lib,qa=False):
         self.root=root;self.lib=lib;self.live=None
         self.wav_job=None;self.close_after_wav=False;self.audition_cancel=None
+        self.clip_job=None;self.clip_cancel=None;self.closing_clip=False
         root.title("VoxForge • LIVE")
         root.configure(background="#10151e")
         style=ttk.Style(root);style.theme_use("clam")
@@ -185,7 +186,7 @@ class App:
         ttk.Label(board,text="Soundboard",style="Panel.TLabel",font=("Segoe UI",11,"bold")).pack(side="left",padx=(0,10))
         self.clip_label=tk.StringVar(value="WAV · до 10 с")
         ttk.Label(board,textvariable=self.clip_label,style="Muted.TLabel",width=20).pack(side="left",fill="x",expand=True)
-        ttk.Button(board,text="Открыть",command=self.open_clip).pack(side="left",padx=3)
+        self.clip_open_btn=ttk.Button(board,text="Открыть",command=self.open_clip);self.clip_open_btn.pack(side="left",padx=3)
         ttk.Button(board,text="Играть",command=self.play_clip).pack(side="left",padx=3)
         ttk.Button(board,text="Стоп",command=self.stop_clip).pack(side="left",padx=3)
         self.clip_gain=tk.DoubleVar(value=25)
@@ -628,13 +629,36 @@ class App:
             self.category.set("Все");self.search.set("");self.update_catalog(0)
         except Exception as e:notice(self.root,"Пресет",str(e))
     def open_clip(self):
-        path=filedialog.askopenfilename(filetypes=[("PCM WAV","*.wav")])
+        if self.clip_job is not None or self.closing_clip:return
+        path=filedialog.askopenfilename(parent=self.root,filetypes=[("PCM WAV","*.wav")])
         if not path:return
+        import threading
+        self.clip_cancel=threading.Event()
+        self.clip_open_btn.configure(state="disabled")
+        old_label=self.clip_label.get()
+        self.clip_label.set("Подготовка WAV…")
         try:
-            clip=load_clip(path)
+            cancel=self.clip_cancel.is_set
+            self.clip_job=start_render_task(lambda:load_clip(path,cancel=cancel))
+        except Exception as exc:
+            self.clip_cancel=None;self.clip_open_btn.configure(state="normal");self.clip_label.set(old_label)
+            self.status.set("Soundboard: "+str(exc));return
+        self.root.after(40,lambda:self.poll_clip(path,old_label))
+    def poll_clip(self,path,old_label):
+        if self.clip_job is None:return
+        if not self.clip_job.done():
+            self.root.after(40,lambda:self.poll_clip(path,old_label));return
+        job,self.clip_job=self.clip_job,None
+        self.clip_cancel=None
+        if self.closing_clip:
+            self.quit();return
+        self.clip_open_btn.configure(state="normal")
+        try:
+            clip=job.result()
             from pathlib import Path
             self.clip=clip;self.clip_label.set(f"{Path(path).name} • {len(clip)/96000:.2f} с")
-        except Exception as e:notice(self.root,"Soundboard",str(e))
+        except Exception as exc:
+            self.clip_label.set(old_label);self.status.set("Soundboard: "+str(exc))
     def play_clip(self):
         if not self.live or self.clip is None:self.status.set("Запустите LIVE и откройте WAV");return
         if self.live.muted:self.status.set("Сначала верните звук LIVE");return
@@ -745,6 +769,9 @@ class App:
         finally:
             self.root.after(250,self.poll)
     def quit(self):
+        if self.clip_job is not None:
+            self.closing_clip=True;self.clip_cancel.set()
+            self.stop();self.status.set("Отмена загрузки WAV перед закрытием.");return
         if self.wav_job is not None:
             self.close_after_wav=True
             if getattr(self,"audition_cancel",None) is not None:self.audition_cancel.set()

@@ -183,7 +183,7 @@ def start_render_task(operation,*args):
     threading.Thread(target=work,name="vox-offline-render",daemon=False).start()
     return future
 
-def render_clip(lib,source,preset,blend=None,gain=.25):
+def render_clip(lib,source,preset,blend=None,gain=.25,*,cancel=lambda:False):
     """Render bounded PCM without opening devices; compensate declared DSP delay."""
     import math
     p=validate_preset(preset)
@@ -210,6 +210,7 @@ def render_clip(lib,source,preset,blend=None,gain=.25):
         total=((n+delay+FRAME-1)//FRAME)*FRAME
         padded=source+bytes(2*(total-n));rendered=bytearray()
         for start in range(0,len(padded),FRAME*2):
+            if cancel():raise InterruptedError("Обработка WAV отменена")
             block=padded[start:start+FRAME*2]
             primary.process(block,out,1,*p[2:],gain)
             if secondary is not None:
@@ -257,12 +258,12 @@ def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=
         peak=max(abs(v) for v in array.array("h",pcm))
         if peak<100:raise ValueError("Микрофон почти не слышен. Проверьте разрешение и уровень входа.")
     else:
-        pcm=load_clip(source);peak=None
+        pcm=load_clip(source,cancel=cancel);peak=None
     if cancel():raise InterruptedError("Тест отменён")
-    result=render_clip(lib,pcm,preset,blend,min(.25,gain))
+    result=render_clip(lib,pcm,preset,blend,min(.25,gain),cancel=cancel)
     if cancel():raise InterruptedError("Тест отменён")
     if comparison is not None:
-        second=render_clip(lib,pcm,comparison,None,min(.25,gain))
+        second=render_clip(lib,pcm,comparison,None,min(.25,gain),cancel=cancel)
         if cancel():raise InterruptedError("Тест отменён")
         # Same PCM, settings and gain. 600 ms silence makes the split audible.
         result+=bytes(int(RATE*.6)*2)+second

@@ -132,6 +132,28 @@ class FeatureTests(unittest.TestCase):
             with wave.open(str(p),"wb") as w:
                 w.setparams((1,2,12345,0,"NONE",""));w.writeframes(bytes(960))
             with self.assertRaises(ValueError):load_clip(p)
+    def test_clip_cancel_and_accelerated_dot(self):
+        from unittest.mock import patch
+        import time
+        samples=array.array("h",(round(15000*math.sin(2*math.pi*1234*i/44100)) for i in range(44100)))
+        start=time.perf_counter()
+        with patch.object(math,"sumprod",None,create=True):
+            reference=resample_clip(samples,44100)
+        old=time.perf_counter()-start
+        start=time.perf_counter()
+        accelerated=resample_clip(samples,44100)
+        new=time.perf_counter()-start
+        self.assertEqual(len(reference),len(accelerated))
+        self.assertLessEqual(max(abs(x-y) for x,y in zip(reference,accelerated)),1)
+        print(f"RESAMPLE_COMPARE old_ms={old*1000:.2f} new_ms={new*1000:.2f} native_dot={hasattr(math,'sumprod')}")
+        calls=0
+        def cancelled():
+            nonlocal calls
+            calls+=1
+            return calls>=5
+        with self.assertRaises(InterruptedError):resample_clip(samples,44100,cancel=cancelled)
+        self.assertEqual(calls,5)
+        with self.assertRaises(InterruptedError):resample_clip(samples,48000,cancel=lambda:True)
     def test_resample_clip(self):
         for rate in CLIP_RATES:
             for n in (1,37,rate//20):
