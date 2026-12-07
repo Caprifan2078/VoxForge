@@ -67,7 +67,8 @@ def overlay(files):
     adapter = replace_once(adapter, 'extern "C" DRIVER_INITIALIZE DriverEntry;', 'extern "C" void VoxInitializeRoute();\nextern "C" DRIVER_INITIALIZE DriverEntry;')
     adapter = replace_once(adapter, '    DPF(D_TERSE, ("[DriverEntry]"));', '    DPF(D_TERSE, ("[DriverEntry]"));\n    VoxInitializeRoute();')
     files["adapter.cpp"] = adapter
-    files["minwavertstream.h"] = replace_once(files["minwavertstream.h"], "    ULONG                       m_ulContentId;", "    ULONG                       m_ulContentId;\n    volatile LONG               m_voxBlocked;")
+    stream_header = replace_once(files["minwavertstream.h"], "    ULONG                       m_ulContentId;", "    ULONG                       m_ulContentId;\n    volatile LONG               m_voxBlocked;\n    voxmic::RenderPackets       m_voxPackets;")
+    files["minwavertstream.h"] = '#include "vox_render_packets.h"\n'+stream_header
     src = files["minwavertstream.cpp"]
     src = replace_once(src, '#include "minwavertstream.h"', '#include "minwavertstream.h"\n#include "vox_wdk_route.h"')
     # Quiesce the sample's timer before freeing resources accessed by its
@@ -242,6 +243,23 @@ def overlay(files):
     if(!bufferCompleted&&!_this->m_bLastBufferRendered)goto End;
 
 """+src[end:]
+    # Only event-driven render packets explicitly committed by PortCls may
+    # enter the route. Non-notification render is unsupported in this lab.
+    src=replace_once(src,"    m_voxBlocked = 0;","    m_voxBlocked = 0;\n    m_voxPackets.reset();")
+    src=replace_once(src,"            m_KsState=KSSTATE_STOP;","            m_KsState=KSSTATE_STOP;\n            m_voxPackets.reset();")
+    src=replace_once(src,"    m_ulNotificationIntervalMs=0;\n    VoxStop(this);","    m_ulNotificationIntervalMs=0;\n    m_voxPackets.reset();\n    VoxStop(this);") if src.count("    m_ulNotificationIntervalMs=0;\n    VoxStop(this);")==1 else src.replace("    m_ulNotificationIntervalMs=0;\n    VoxStop(this);","    m_ulNotificationIntervalMs=0;\n    m_voxPackets.reset();\n    VoxStop(this);")
+    # Allocation without notification is allowed for capture, but never render.
+    src=replace_once(src,"    if(!m_pWfExt||!VoxFormat(m_pWfExt,!!m_bCapture)||!voxmic::dmaRequest(RequestedSize_,m_pWfExt->Format.nBlockAlign,0))",
+        "    if(!m_bCapture||!m_pWfExt||!VoxFormat(m_pWfExt,true)||!voxmic::dmaRequest(RequestedSize_,m_pWfExt->Format.nBlockAlign,0))")
+    # The generated write callback is already protected by position lock.
+    start=src.index("NTSTATUS CMiniportWaveRTStream::SetWritePacket")
+    end=src.index("NTSTATUS CMiniportWaveRTStream::GetOutputStreamPresentationPosition",start)
+    write=src[start:end]
+    write=replace_once(write,"    ULONG expectedPacket = LODWORD(currentPacket);","    if(currentPacket<0)return STATUS_INVALID_DEVICE_STATE;\n    auto absolutePacket=static_cast<unsigned long long>(currentPacket);\n    ULONG expectedPacket = LODWORD(currentPacket);")
+    write=replace_once(write,"        expectedPacket++;","        expectedPacket++;++absolutePacket;")
+    write=replace_once(write,"    ULONG packetIndex = PacketNumber % m_ulNotificationsPerBuffer;","    ULONG packetIndex = static_cast<ULONG>(absolutePacket % m_ulNotificationsPerBuffer);")
+    write=replace_once(write,"    return ntStatus;\n}","    if(NT_SUCCESS(ntStatus)&&!m_bCapture&&!m_voxPackets.commit(absolutePacket,m_ulNotificationsPerBuffer))return STATUS_INVALID_DEVICE_STATE;\n    return ntStatus;\n}")
+    src=src[:start]+write+src[end:]
     a = src.index("VOID CMiniportWaveRTStream::WriteBytes")
     b = src.index("VOID CMiniportWaveRTStream::ReadBytes", a)
     c = src.index('#pragma code_seg("PAGE")', b)
@@ -265,12 +283,23 @@ def overlay(files):
     ULONG offset=static_cast<ULONG>(m_ullLinearPosition%m_ulDmaBufferSize);
     if(!VoxFormat(m_pWfExt,false)||m_ulDmaBufferSize%4||offset%4||ByteDisplacement%4||
        ByteDisplacement>m_ulDmaBufferSize||ByteDisplacement>2880u*4u){
-        VoxDiscard(adapter,this);return;
+        VoxDiscard(adapter,this);m_voxPackets.reset();return;
     }
+    if(!m_ulNotificationsPerBuffer||m_ulDmaBufferSize%m_ulNotificationsPerBuffer){
+        VoxDiscard(adapter,this);m_voxPackets.reset();return;
+    }
+    const ULONG packetBytes=m_ulDmaBufferSize/m_ulNotificationsPerBuffer;
+    if(!packetBytes||packetBytes%4){VoxDiscard(adapter,this);m_voxPackets.reset();return;}
+    auto linear=m_ullLinearPosition;
     while(ByteDisplacement){
-        ULONG bytes=min(ByteDisplacement,m_ulDmaBufferSize-offset);
-        VoxPush(adapter,this,m_pDmaBuffer+offset,bytes,&m_voxBlocked);
-        offset=(offset+bytes)%m_ulDmaBufferSize;ByteDisplacement-=bytes;
+        const auto packet=linear/packetBytes;
+        const ULONG within=static_cast<ULONG>(linear%packetBytes);
+        const ULONG bytes=min(ByteDisplacement,packetBytes-within);
+        if(m_voxPackets.ready(packet,m_ulNotificationsPerBuffer))
+            VoxPush(adapter,this,m_pDmaBuffer+offset,bytes,&m_voxBlocked);
+        else VoxDiscard(adapter,this);
+        if(within+bytes==packetBytes)m_voxPackets.consume(packet,m_ulNotificationsPerBuffer);
+        linear+=bytes;offset=(offset+bytes)%m_ulDmaBufferSize;ByteDisplacement-=bytes;
     }
 }"""
     src = src[:a]+body(src[a:b],write_body)+body(src[b:c],read_body)+src[c:]
@@ -293,7 +322,7 @@ def stage(root):
     for name, content in files.items():
         (root/BASE/name).write_bytes(content.encode("utf-8"))
     local = pathlib.Path(__file__).parent
-    for source,target in (("route_buffer.h","vox_route_buffer.h"),("wdk_route.h","vox_wdk_route.h"),("dma_limits.h","vox_dma_limits.h"),("packet_clock.h","vox_packet_clock.h")):
+    for source,target in (("route_buffer.h","vox_route_buffer.h"),("wdk_route.h","vox_wdk_route.h"),("dma_limits.h","vox_dma_limits.h"),("packet_clock.h","vox_packet_clock.h"),("render_packets.h","vox_render_packets.h")):
         (root/BASE/target).write_bytes((local/source).read_bytes())
     print("VOXMIC_STAGED", REV)
 
