@@ -42,7 +42,11 @@ jobs:
         shell: pwsh
         working-directory: upstream-wdk
         run: |
-          msbuild audio\simpleaudiosample\SimpleAudioSample.sln /m:2 /t:Main /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off /p:EnableInf2Cat=false /p:RunCodeAnalysis=false /verbosity:minimal
+          # Build concrete projects in dependency order; Main is also a solution folder.
+          foreach ($project in @('Utilities\Utilities.vcxproj','Filters\Filters.vcxproj','Main\Main.vcxproj')) {
+            msbuild (Join-Path 'audio\simpleaudiosample\Source' $project) /m:2 /t:Build /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off /p:EnableInf2Cat=false /verbosity:minimal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $drivers = @(Get-ChildItem audio\simpleaudiosample -Recurse -Filter VoxForgeVirtualMicLab.sys)
           if ($drivers.Count -lt 1) { throw 'No compiled VoxForge driver' }
