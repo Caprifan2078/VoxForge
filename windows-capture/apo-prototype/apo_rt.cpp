@@ -50,7 +50,9 @@ UINT32 supportedChannels(IAudioMediaType* type) {
     return f.dwSamplesPerFrame;
 }
 constexpr GUID labClsid={0x9a2b8541,0x1637,0x47d3,{0x96,0x42,0x27,0x13,0x9c,0x43,0x8e,0xc2}};
-class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjectRT,public IAudioProcessingObjectConfiguration,public IVoxLabVoiceControl {
+// Voice transformation has no dedicated standard Windows effect GUID.
+constexpr GUID voiceEffectId={0x8be4c744,0xaf69,0x45dc,{0x8a,0x1c,0x5b,0x11,0x79,0xc0,0x44,0x21}};
+class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjectRT,public IAudioProcessingObjectConfiguration,public IVoxLabVoiceControl,public IAudioSystemEffects2 {
     const Api api_;
     HMODULE ownedModule_=nullptr;
     std::atomic<ULONG> refs_{1};
@@ -60,6 +62,8 @@ class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjec
     bool discoveryOnly_=false;
     std::mutex controlMutex_; // Non-RT methods only; never acquired in APOProcess.
     bool armed_=false;
+    HANDLE effectsEvent_=nullptr; // Owned duplicate, control thread only.
+    void notifyEffects() noexcept {if(effectsEvent_)SetEvent(effectsEvent_);}
     std::atomic<bool> faulted_{false};
     void fault() noexcept {faulted_.store(true,std::memory_order_release);if(host_)api_.stop(host_);}
     int pitch_=-50,formant_=-30,mix_=0,effect_=0;
@@ -70,6 +74,7 @@ class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjec
         return true;
     }
     ~Prototype(){
+        if(effectsEvent_)CloseHandle(effectsEvent_);
         if(host_)api_.destroy(host_);
         if(ownedModule_)FreeLibrary(ownedModule_);
         --serverObjects;
@@ -84,6 +89,10 @@ public:
             *out=static_cast<IAudioProcessingObjectRT*>(this);
         else if(iid==__uuidof(IAudioProcessingObjectConfiguration))
             *out=static_cast<IAudioProcessingObjectConfiguration*>(this);
+        else if(iid==__uuidof(IAudioSystemEffects2))
+            *out=static_cast<IAudioSystemEffects2*>(this);
+        else if(iid==__uuidof(IAudioSystemEffects))
+            *out=static_cast<IAudioSystemEffects*>(this);
         else if(iid==__uuidof(IVoxLabVoiceControl))
             *out=static_cast<IVoxLabVoiceControl*>(this);
         else return E_NOINTERFACE;
@@ -91,11 +100,34 @@ public:
     }
     ULONG STDMETHODCALLTYPE AddRef() override{return ++refs_;}
     ULONG STDMETHODCALLTYPE Release() override {auto n=--refs_;if(!n)delete this;return n;}
+    // The effect GUID describes our explicitly configured voice transformation,
+    // not hardware availability or the instantaneous DSP health.
+    HRESULT STDMETHODCALLTYPE GetEffectsList(LPGUID* effects,UINT* count,HANDLE event) override {
+        if(effects)*effects=nullptr;
+        if(count)*count=0;
+        if(!effects||!count)return E_POINTER;
+        std::lock_guard<std::mutex> guard(controlMutex_);
+        if(!initialized_)return E_UNEXPECTED;
+        HANDLE copy=nullptr;
+        if(event&&!DuplicateHandle(GetCurrentProcess(),event,GetCurrentProcess(),&copy,
+                                   EVENT_MODIFY_STATE,FALSE,0)){
+            return HRESULT_FROM_WIN32(GetLastError());
+        }
+        GUID* list=nullptr;
+        if(armed_&&!discoveryOnly_){
+            list=static_cast<GUID*>(CoTaskMemAlloc(sizeof(GUID)));
+            if(!list){if(copy)CloseHandle(copy);return E_OUTOFMEMORY;}
+            *list=voiceEffectId;
+        }
+        if(effectsEvent_)CloseHandle(effectsEvent_);
+        effectsEvent_=copy;*effects=list;*count=list?1:0;return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE Arm(INT p,INT f,INT m,INT e) override {
         std::lock_guard<std::mutex> guard(controlMutex_);
         if(!initialized_||discoveryOnly_||host_)return E_UNEXPECTED;
         if(!validVoice(p,f,m,e))return E_INVALIDARG;
-        pitch_=p;formant_=f;mix_=m;effect_=e;faulted_.store(false,std::memory_order_release);armed_=true;return S_OK;
+        pitch_=p;formant_=f;mix_=m;effect_=e;faulted_.store(false,std::memory_order_release);
+        const bool changed=!armed_;armed_=true;if(changed)notifyEffects();return S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetVoice(INT p,INT f,INT m,INT e) override {
         std::lock_guard<std::mutex> guard(controlMutex_);
@@ -106,7 +138,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE StopVoice() override {
         std::lock_guard<std::mutex> guard(controlMutex_);
-        armed_=false;if(host_)api_.stop(host_);return S_OK;
+        const bool changed=armed_;armed_=false;if(host_)api_.stop(host_);if(changed)notifyEffects();return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Initialize(UINT32 size,BYTE* data) override {
         std::lock_guard<std::mutex> guard(controlMutex_);
@@ -271,7 +303,7 @@ public:
         if(!out)return E_POINTER;*out=nullptr;
         if(outer)return CLASS_E_NOAGGREGATION;
         if(iid!=__uuidof(IUnknown)&&iid!=__uuidof(IAudioProcessingObject)&&
-           iid!=__uuidof(IAudioProcessingObjectRT)&&iid!=__uuidof(IAudioProcessingObjectConfiguration)&&iid!=__uuidof(IVoxLabVoiceControl))return E_NOINTERFACE;
+           iid!=__uuidof(IAudioProcessingObjectRT)&&iid!=__uuidof(IAudioProcessingObjectConfiguration)&&iid!=__uuidof(IVoxLabVoiceControl)&&iid!=__uuidof(IAudioSystemEffects)&&iid!=__uuidof(IAudioSystemEffects2))return E_NOINTERFACE;
         HMODULE m=loadSibling();
         if(!m){auto err=GetLastError();return HRESULT_FROM_WIN32(err?err:ERROR_MOD_NOT_FOUND);}
         Api api;
@@ -321,6 +353,18 @@ bool run(IAudioProcessingObject* p,IAudioMediaType* good,IAudioMediaType* bad){
         IVoxLabVoiceControl* rawVoice=nullptr;
         if(FAILED(p->QueryInterface(__uuidof(IVoxLabVoiceControl),reinterpret_cast<void**>(&rawVoice))))return fail(__LINE__);
         ComPtr<IVoxLabVoiceControl> voice(rawVoice);
+        IAudioSystemEffects2* rawEffects=nullptr;
+        if(FAILED(p->QueryInterface(__uuidof(IAudioSystemEffects2),reinterpret_cast<void**>(&rawEffects))))return fail(__LINE__);
+        ComPtr<IAudioSystemEffects2> effects(rawEffects);
+        struct EventCloser{void operator()(void* h)const noexcept{if(h)CloseHandle(h);}};
+        std::unique_ptr<void,EventCloser> effectEvent(CreateEventW(nullptr,FALSE,FALSE,nullptr));
+        if(!effectEvent)return fail(__LINE__);
+        auto listMatches=[&](UINT expected,HANDLE event){
+            LPGUID ids=nullptr;UINT count=99;
+            const auto hr=effects->GetEffectsList(&ids,&count,event);
+            const bool ok=SUCCEEDED(hr)&&count==expected&&(expected?(ids&&IsEqualGUID(*ids,voiceEffectId)):!ids);
+            CoTaskMemFree(ids);return ok;
+        };
         if(voice->Arm(-50,-30,0,0)!=E_UNEXPECTED)return fail(__LINE__);
         IUnknown *id1=nullptr,*id2=nullptr;
         if(FAILED(p->QueryInterface(__uuidof(IUnknown),reinterpret_cast<void**>(&id1))))return fail(__LINE__);
@@ -353,6 +397,8 @@ bool run(IAudioProcessingObject* p,IAudioMediaType* good,IAudioMediaType* bad){
         if(p->Initialize(sizeof(init)-1,reinterpret_cast<BYTE*>(&init))!=E_INVALIDARG)return fail(__LINE__);
         if(p->Initialize(sizeof(init),nullptr)!=E_INVALIDARG)return fail(__LINE__);
         if(FAILED(p->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init)))||SUCCEEDED(p->Initialize(0,nullptr)))return fail(__LINE__);
+        if(!listMatches(0,effectEvent.get()))return fail(__LINE__);
+        if(effects->GetEffectsList(nullptr,nullptr,nullptr)!=E_POINTER)return fail(__LINE__);
         APO_CONNECTION_DESCRIPTOR a{},b{};
         a.pFormat=good;b.pFormat=bad;a.u32MaxFrameCount=b.u32MaxFrameCount=480;
         APO_CONNECTION_DESCRIPTOR* ap=&a;APO_CONNECTION_DESCRIPTOR* bp=&b;
@@ -377,6 +423,7 @@ bool run(IAudioProcessingObject* p,IAudioMediaType* good,IAudioMediaType* bad){
         if(voice->Arm(-50,-30,0,0)!=E_UNEXPECTED||FAILED(cfg->UnlockForProcess()))return fail(__LINE__);
         if(voice->Arm(121,0,0,0)!=E_INVALIDARG||FAILED(voice->Arm(-50,-30,0,0))||
            FAILED(cfg->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
+        if(WaitForSingleObject(effectEvent.get(),0)!=WAIT_OBJECT_0||!listMatches(1,effectEvent.get()))return fail(__LINE__);
         bool nonzero=false;
         for(int i=0;i<100;++i){
             rt->APOProcess(1,&sp,1,&dp);
@@ -395,6 +442,7 @@ bool run(IAudioProcessingObject* p,IAudioMediaType* good,IAudioMediaType* bad){
         for(int i=0;i<100;++i)rt->APOProcess(1,&sp,1,&dp);
         if(y==bass||dst.u32BufferFlags!=BUFFER_VALID)return fail(__LINE__);
         if(FAILED(voice->StopVoice())||voice->SetVoice(-50,-30,0,0)!=E_UNEXPECTED)return fail(__LINE__);
+        if(WaitForSingleObject(effectEvent.get(),0)!=WAIT_OBJECT_0||!listMatches(0,nullptr))return fail(__LINE__);
         for(int phase=0;phase<3;++phase){
             if(phase==1&&FAILED(p->Reset()))return fail(__LINE__);
             if(phase==2&&(FAILED(cfg->UnlockForProcess())||FAILED(cfg->LockForProcess(1,&ap,1,&bp))))return fail(__LINE__);
@@ -446,6 +494,8 @@ bool run(IAudioProcessingObject* p,IAudioMediaType* good,IAudioMediaType* bad){
            FAILED(cfg->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
         for(int i=0;i<40;++i)rt->APOProcess(1,&sp,1,&dp);
         if(dst.u32BufferFlags!=BUFFER_VALID)return fail(__LINE__);
+        if(WaitForSingleObject(effectEvent.get(),0)!=WAIT_TIMEOUT||!listMatches(1,nullptr))return fail(__LINE__);
+        std::puts("APO_EFFECT_DISCOVERY_PASS");
         std::puts("APO_FAULT_LATCH_PASS");
         return SUCCEEDED(cfg->UnlockForProcess());
     };
