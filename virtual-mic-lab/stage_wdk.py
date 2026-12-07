@@ -73,7 +73,7 @@ def overlay(files):
     src = replace_once(src, "    m_ulContentId = 0;", "    m_ulContentId = 0;\n    m_voxBlocked = 0;")
     src = replace_once(src, "    // Spew an event for a pin state change request from portcls", "    if (State_ != KSSTATE_RUN) VoxStop(this);\n    // Spew an event for a pin state change request from portcls")
     src = replace_once(src, "        case KSSTATE_RUN:\n            // Start DMA", "        case KSSTATE_RUN:\n            if (VoxFormat(m_pWfExt,!!m_bCapture)) VoxStart(m_pMiniport->GetAdapterCommObj(),this,!!m_bCapture,&m_voxBlocked);\n            // Start DMA")
-    src = replace_once(src, "    // Convert ticks to 100ns units.\n    LONGLONG  hnsCurrentTime", "    if (!m_pDmaBuffer || !m_ulDmaBufferSize) return;\n    // Convert ticks to 100ns units.\n    LONGLONG  hnsCurrentTime")
+    src = replace_once(src, "VOID CMiniportWaveRTStream::UpdatePosition\n(\n    _In_ LARGE_INTEGER ilQPC\n)\n{", "VOID CMiniportWaveRTStream::UpdatePosition\n(\n    _In_ LARGE_INTEGER ilQPC\n)\n{\n    if (!m_pDmaBuffer || !m_ulDmaBufferSize) return;")
     src = replace_once(src, "        if (!g_DoNotCreateDataFiles)\n        {\n            // Read from buffer and write to a file.\n            ReadBytes(ByteDisplacement);\n        }", "        ReadBytes(ByteDisplacement); // bounded lab route only")
     a = src.index("VOID CMiniportWaveRTStream::WriteBytes")
     b = src.index("VOID CMiniportWaveRTStream::ReadBytes", a)
