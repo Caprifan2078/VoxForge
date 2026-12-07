@@ -80,18 +80,8 @@ jobs:
           Copy-Item "$src\VoxForgeVirtualMicLab.sys" $stage.FullName
           Copy-Item "$src\SimpleAudioSample.inf" (Join-Path $stage.FullName 'VoxForgeVirtualMicLab.inf')
           $inf = Get-Content -Raw (Join-Path $stage.FullName 'VoxForgeVirtualMicLab.inf')
-          if ($inf -notmatch '(?im)ROOT\\VoxForgeVirtualMicLab\s*
-        with:
-          name: VoxForge-VirtualMic-WDK-Compile-Report
-          path: wdk-report/
-          if-no-files-found: error
- -or
-              $inf -notmatch '(?im)^\s*CatalogFile\s*=\s*VoxForgeVirtualMicLab\.cat\s*
-        with:
-          name: VoxForge-VirtualMic-WDK-Compile-Report
-          path: wdk-report/
-          if-no-files-found: error
- -or
+          if ($inf -notmatch '(?im)ROOT\\VoxForgeVirtualMicLab\s*$' -or
+              $inf -notmatch '(?im)^\s*CatalogFile\s*=\s*VoxForgeVirtualMicLab\.cat\s*$' -or
               $inf -match '(?im)^\s*\[SignatureAttributes') { throw 'Unexpected staged INF identity' }
           $tool = @(Get-ChildItem .\packages\Microsoft.Windows.WDK.x64.10.0.28000.3231 -Recurse -File -Filter inf2cat.exe)
           $x64 = @($tool | Where-Object { $_.DirectoryName -match '\\x64(?:\\|$)' })
