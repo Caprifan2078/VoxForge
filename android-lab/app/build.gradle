@@ -7,8 +7,8 @@ android {
         applicationId 'org.voxforge.lab'
         minSdk 26
         targetSdk 35
-        versionCode 15
-        versionName '0.12-share-routing'
+        versionCode 16
+        versionName '0.13-share-qa'
         testInstrumentationRunner 'org.voxforge.lab.DspInstrumentation'
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64' }
     }

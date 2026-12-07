@@ -52,7 +52,9 @@ public final class StudioActivity extends Activity {
         }catch(IOException e){Toast.makeText(this,"Нет доступа к кэшу",Toast.LENGTH_LONG).show();finish();return;}
         ScrollView scroll=new ScrollView(this);LinearLayout root=new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(12),dp(12),dp(12),dp(12));root.setBackgroundColor(0xff101923);
-        root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(12)+i.getSystemWindowInsetLeft(),dp(12)+i.getSystemWindowInsetTop(),dp(12)+i.getSystemWindowInsetRight(),dp(12)+i.getSystemWindowInsetBottom());return i;});
+        // Insets belong to the viewport, not to content that scrolls away.
+        scroll.setBackgroundColor(0xff101923);scroll.setClipToPadding(true);
+        scroll.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
         scroll.addView(root);setContentView(scroll);
         TextView title=label("VOXFORGE / STUDIO",25);title.setTextColor(0xff69e4d7);title.setTypeface(null,android.graphics.Typeface.BOLD);root.addView(title);
         TextView subtitle=label("Запись и обработка · локально",13);subtitle.setTextColor(0xffb7c8d8);root.addView(subtitle);
@@ -81,7 +83,7 @@ public final class StudioActivity extends Activity {
         playWet=button(playback,"▶ Результат",()->play(processed));playWet.setId(R.id.studio_play_wet);
         LinearLayout.LayoutParams wetLp=new LinearLayout.LayoutParams(0,-2,1);wetLp.setMargins(dp(6),0,0,0);playWet.setLayoutParams(wetLp);
         export=button(result,"Сохранить WAV",this::requestExport);
-        share=button(result,"Поделиться обработанным голосом",this::shareResult);
+        share=button(result,"Поделиться обработанным голосом",this::shareResult);share.setId(R.id.studio_share);
         erase=button(result,"Удалить запись",()->{if(worker==null){stopPlayback();clear();status.setText("Запись удалена");refresh();}});
         LinearLayout ai=section(root,"04  Очистка пауз","Silero VAD · локальная модель, не клонирует голос.");
         neural=button(ai,"ИИ: приглушить шум в паузах",this::neuralRender);neural.setId(R.id.studio_neural);
@@ -118,7 +120,7 @@ public final class StudioActivity extends Activity {
         worker=new Thread(this::capture,"VoxStudioCapture");refresh();worker.start();
     }
     private void capture(){
-        AudioRecord rec=null;StudioWav.Take take=null;int nTotal=0;String result;
+        AudioRecord rec=null;CaptureHealth health=null;StudioWav.Take take=null;int nTotal=0;String result;
         try{
             int min=AudioRecord.getMinBufferSize(StudioWav.RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             if(min<=0)throw new IOException("48 кГц недоступно");
@@ -130,16 +132,16 @@ public final class StudioActivity extends Activity {
             if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)throw new SecurityException();
             if(!recording)throw new InterruptedIOException("Отменено");
             take=new StudioWav.Take(directory);
+            health=new CaptureHealth(rec);
             rec.startRecording();
             short[] block=new short[StudioWav.FRAME];long last=System.nanoTime();int reported=0;
-            CaptureHealth health=new CaptureHealth();
             try(DataOutputStream out=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(take.raw)))){
                 while(recording&&nTotal<StudioWav.LIMIT){
-                    health.check(rec,System.nanoTime());
+                    health.check();
                     int n=rec.read(block,0,Math.min(block.length,StudioWav.LIMIT-nTotal),AudioRecord.READ_NON_BLOCKING);
                     if(n<0)throw new IOException("Ошибка микрофона: "+n);
                     if(n==0){if(System.nanoTime()-last>3_000_000_000L)throw new IOException("Нет данных микрофона");Thread.sleep(4);continue;}
-                    last=System.nanoTime();StudioWav.writeSamples(out,block,0,n);nTotal+=n;
+                    health.check();last=System.nanoTime();StudioWav.writeSamples(out,block,0,n);nTotal+=n;
                     if(nTotal-reported>=StudioWav.RATE/4){reported=nTotal;final int done=nTotal;runOnUiThread(()->{if(recording&&!dead)status.setText(String.format(java.util.Locale.ROOT,"Запись %.1f / 30 с",done/(float)StudioWav.RATE));});}
                 }
             }
@@ -148,7 +150,7 @@ public final class StudioActivity extends Activity {
             take.retain();
             result=String.format(java.util.Locale.ROOT,"Записано %.2f с",nTotal/(float)StudioWav.RATE);
         }catch(Exception e){nTotal=0;result="Запись не сохранена: "+e.getMessage();}
-        finally{if(take!=null)take.close();recording=false;if(rec!=null){try{rec.stop();}catch(RuntimeException ignored){}try{rec.release();}catch(RuntimeException ignored){}}}
+        finally{if(take!=null)take.close();recording=false;if(health!=null)health.close();if(rec!=null){try{rec.stop();}catch(RuntimeException ignored){}try{rec.release();}catch(RuntimeException ignored){}}}
         final int count=nTotal;final StudioWav.Take ready=take;
         finishWorker(result,()->{if(count>0)adoptTake(ready,count);});
     }
@@ -249,14 +251,20 @@ public final class StudioActivity extends Activity {
                 uri=VoiceShareProvider.snapshot(this,processed);
                 if(cancel||dead)throw new InterruptedIOException("Отменено");
                 final android.net.Uri ready=uri;
-                finishWorker("Готово к отправке",()->{
-                    if(!visible||cancel){VoiceShareProvider.discard(this,ready);return;}
+                runOnUiThread(()->{
+                    worker=null;
+                    if(dead||!visible||cancel){
+                        VoiceShareProvider.discard(this,ready);
+                        if(dead)cleanup();else{status.setText("Отправка отменена");refresh();}
+                        return;
+                    }
+                    status.setText("Готово к отправке");refresh();
                     Intent send=new Intent(Intent.ACTION_SEND).setType("audio/wav")
                         .putExtra(Intent.EXTRA_STREAM,ready)
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     send.setClipData(android.content.ClipData.newRawUri("VoxForge.wav",ready));
                     try{startActivity(Intent.createChooser(send,"Поделиться голосом"));}
-                    catch(android.content.ActivityNotFoundException ex){VoiceShareProvider.discard(this,ready);status.setText("Нет приложения для отправки WAV.");}
+                    catch(android.content.ActivityNotFoundException|SecurityException ex){VoiceShareProvider.discard(this,ready);status.setText("Нет доступного приложения для отправки WAV.");}
                 });
             }catch(Exception ex){
                 if(uri!=null)VoiceShareProvider.discard(this,uri);
