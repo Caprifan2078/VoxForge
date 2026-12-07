@@ -75,8 +75,16 @@ jobs:
           if ($probe -eq 3) { Write-Warning "Endpoint enumeration unavailable on CI host; hardware not verified" }
           elseif ($probe -ne 0) { exit $probe }
           exit 0
+      - name: Assemble read-only microphone diagnostics
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path diagnostics-out | Out-Null
+          Copy-Item build-apo/Release/vox_capture_probe.exe diagnostics-out/
+          Copy-Item windows-capture/diagnostics/* diagnostics-out/
+          "source=$env:GITHUB_SHA" | Set-Content diagnostics-out/BUILD.txt
+          Get-FileHash diagnostics-out/vox_capture_probe.exe -Algorithm SHA256 | Format-List | Out-File diagnostics-out/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
           name: VoxForge-Capture-Probe-Lab
-          path: build-apo/Release/vox_capture_probe.exe
+          path: diagnostics-out/
           if-no-files-found: error
