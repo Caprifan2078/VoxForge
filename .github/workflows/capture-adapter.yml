@@ -13,6 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: python3 windows-capture/test_chain_plan.py
+      - run: c++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer windows-capture/test_lease_publisher.cpp -o /tmp/vox-publisher && /tmp/vox-publisher
       - run: c++ -std=c++17 -O2 -pthread windows-capture/test_voice_lease.cpp -o /tmp/vox-lease-test && /tmp/vox-lease-test
       - run: c++ -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer windows-capture/test_host_slot.cpp -o /tmp/vox-host-slot && /tmp/vox-host-slot
       - run: python3 windows-capture/test_control_client.py
@@ -35,6 +36,7 @@ jobs:
         run: |
           VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
           cmake -S windows-capture -B build-adapter -G Ninja -DCMAKE_BUILD_TYPE=Release
+          c++ -std=c++17 -O2 windows-capture/test_lease_publisher.cpp -o /tmp/vox-publisher.exe && /tmp/vox-publisher.exe
           c++ -std=c++17 -O2 -pthread windows-capture/test_voice_lease.cpp -o /tmp/vox-lease-test.exe && /tmp/vox-lease-test.exe
           c++ -std=c++17 -O2 -pthread windows-capture/test_host_slot.cpp -o /tmp/vox-host-slot.exe && /tmp/vox-host-slot.exe
           cmake --build build-adapter --target vox_capture_adapter_test vox_capture_host_test --parallel 2
@@ -54,6 +56,11 @@ jobs:
           $dll = (Resolve-Path build-apo/Release/vox_capture_host.dll).Path
           $server = (Resolve-Path build-apo/Release/vox_apo_lab.dll).Path
           & build-apo/Release/vox_apo_prototype.exe $dll $server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test CAPX writer against actual Windows COM memory store (no endpoint writes)
+        shell: pwsh
+        run: |
+          & build-apo/Release/vox_endpoint_writer.exe --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test private controller process and COM worker
         shell: pwsh
