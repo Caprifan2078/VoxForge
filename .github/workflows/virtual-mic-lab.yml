@@ -42,9 +42,20 @@ jobs:
         shell: pwsh
         working-directory: upstream-wdk
         run: |
+          # WDK NuGet restores headers/libs/tasks, but the standalone project
+          # invocation may not discover the architecture-specific tool directory.
+          $stamp = @(Get-ChildItem .\packages\Microsoft.Windows.WDK.x64.10.0.28000.3231 -Recurse -File -Filter stampinf.exe | Where-Object { $_.DirectoryName -match '\\x64(?:\\|$)' })
+          if ($stamp.Count -ne 1) {
+            Write-Host "Pinned x64 StampInf matches: $($stamp.Count)"
+            Get-ChildItem .\packages -Recurse -File -Filter stampinf.exe | Select-Object -ExpandProperty FullName
+            throw 'Expected one StampInf from the pinned x64 WDK package'
+          }
+          $stampPath = $stamp[0].Directory.FullName
+          Write-Host "StampInf: $($stamp[0].FullName)"
+          $env:Path = $stampPath + ';' + $env:Path
           # Build concrete projects in dependency order; Main is also a solution folder.
           foreach ($project in @('Utilities\Utilities.vcxproj','Filters\Filters.vcxproj','Main\Main.vcxproj')) {
-            msbuild (Join-Path 'audio\simpleaudiosample\Source' $project) /m:2 /t:Build /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off /p:EnableInf2Cat=false /verbosity:minimal
+            msbuild (Join-Path 'audio\simpleaudiosample\Source' $project) /m:2 /t:Build /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off /p:EnableInf2Cat=false "/p:StampInfToolPath=$stampPath" /verbosity:minimal
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
