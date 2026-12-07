@@ -15,6 +15,7 @@ jobs:
       - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_route_buffer.cpp -o /tmp/voxmic-test && /tmp/voxmic-test
       - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_dma_limits.cpp -o /tmp/voxmic-dma && /tmp/voxmic-dma
       - run: python3 -m py_compile virtual-mic-lab/stage_wdk.py
+      - run: python3 -m unittest discover -s virtual-mic-lab -p test_inspect_driver.py -v
   wdk-compile-only:
     runs-on: windows-2025-vs2026
     timeout-minutes: 25
@@ -62,13 +63,50 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $drivers = @(Get-ChildItem audio\simpleaudiosample -Recurse -Filter VoxForgeVirtualMicLab.sys)
-          if ($drivers.Count -lt 1) { throw 'No compiled VoxForge driver' }
+          $driver = Get-Item -LiteralPath 'audio\simpleaudiosample\Source\Main\x64\Release\VoxForgeVirtualMicLab.sys'
+          $inf = Get-Item -LiteralPath 'audio\simpleaudiosample\Source\Main\x64\Release\SimpleAudioSample.inf'
           New-Item -ItemType Directory -Path ..\wdk-report -Force | Out-Null
           @("source=$env:GITHUB_SHA", "upstream=bc620750290b6bd463a8168ade5e54255ab9cac7", "status=COMPILE_ONLY_NOT_SIGNED_NOT_INSTALLED") | Set-Content ..\wdk-report\BUILD.txt
-          Get-FileHash $drivers[0].FullName -Algorithm SHA256 | Format-List | Out-File ..\wdk-report\SHA256.txt
+          Get-FileHash $driver.FullName -Algorithm SHA256 | Format-List | Out-File ..\wdk-report\SHA256.txt
+          python ..\virtual-mic-lab\inspect_driver.py $driver.FullName | Tee-Object -FilePath ..\wdk-report\PE.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item LICENSE ..\wdk-report\LICENSE-Microsoft.txt
+      - name: Validate unsigned package and create catalog (no installation)
+        shell: pwsh
+        working-directory: upstream-wdk
+        run: |
+          $src = 'audio\simpleaudiosample\Source\Main\x64\Release'
+          $stage = New-Item -ItemType Directory -Path ..\wdk-unsigned-stage
+          Copy-Item "$src\VoxForgeVirtualMicLab.sys" $stage.FullName
+          Copy-Item "$src\SimpleAudioSample.inf" (Join-Path $stage.FullName 'VoxForgeVirtualMicLab.inf')
+          $inf = Get-Content -Raw (Join-Path $stage.FullName 'VoxForgeVirtualMicLab.inf')
+          if ($inf -notmatch '(?im)ROOT\\VoxForgeVirtualMicLab\s*
+        with:
+          name: VoxForge-VirtualMic-WDK-Compile-Report
+          path: wdk-report/
+          if-no-files-found: error
+ -or
+              $inf -notmatch '(?im)^\s*CatalogFile\s*=\s*VoxForgeVirtualMicLab\.cat\s*
+        with:
+          name: VoxForge-VirtualMic-WDK-Compile-Report
+          path: wdk-report/
+          if-no-files-found: error
+ -or
+              $inf -match '(?im)^\s*\[SignatureAttributes') { throw 'Unexpected staged INF identity' }
+          $tool = @(Get-ChildItem .\packages\Microsoft.Windows.WDK.x64.10.0.28000.3231 -Recurse -File -Filter inf2cat.exe)
+          $x64 = @($tool | Where-Object { $_.DirectoryName -match '\\x64(?:\\|$)' })
+          if ($x64.Count -eq 1) { $tool = $x64 }
+          if ($tool.Count -ne 1) { $tool | Select-Object -ExpandProperty FullName; throw 'Missing or ambiguous pinned Inf2Cat' }
+          & $tool[0].FullName "/driver:$($stage.FullName)" /os:10_GE_X64 /verbose 2>&1 | Tee-Object -FilePath ..\wdk-report\Inf2Cat.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cat = Get-Item -LiteralPath (Join-Path $stage.FullName 'VoxForgeVirtualMicLab.cat')
+          if ($cat.Length -le 0) { throw 'Empty catalog' }
+          Get-ChildItem $stage.FullName -File | Sort-Object Name | ForEach-Object {
+            [PSCustomObject]@{ name=$_.Name; bytes=$_.Length; sha256=(Get-FileHash $_.FullName -Algorithm SHA256).Hash }
+          } | ConvertTo-Json | Set-Content ..\wdk-report\unsigned-package.json
+          'catalog=GENERATED_UNSIGNED; target=Windows11_24H2_x64; installation=NOT_TESTED' | Add-Content ..\wdk-report\BUILD.txt
       - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('wdk-report/BUILD.txt') != ''
         with:
           name: VoxForge-VirtualMic-WDK-Compile-Report
           path: wdk-report/
