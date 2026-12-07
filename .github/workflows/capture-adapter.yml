@@ -31,6 +31,10 @@ jobs:
           cmake -S windows-capture -B build-adapter -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build-adapter --target vox_capture_adapter_test vox_capture_host_test --parallel 2
           ctest --test-dir build-adapter -R '^capture_(adapter|host)$' --verbose
+          # The separate MSVC host deliberately does not search the MSYS2 PATH.
+          objdump -p build-adapter/vox_capture_host.dll | grep 'DLL Name:'
+          cp /ucrt64/bin/libwinpthread-1.dll build-adapter/
+          objdump -p build-adapter/libwinpthread-1.dll | grep 'DLL Name:'
       - name: Compile and exercise real Windows SDK APO interfaces
         shell: pwsh
         run: |

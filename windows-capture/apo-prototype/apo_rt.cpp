@@ -105,7 +105,9 @@ public:
         *props=p;return S_OK;
     }
     HRESULT format(IAudioMediaType* opposite,IAudioMediaType* requested,IAudioMediaType** result) {
-        if(!requested||!result)return E_POINTER;
+        if(!result)return E_POINTER;
+        *result=nullptr;
+        if(!requested)return E_POINTER;
         if(!supported(requested)||(opposite&&!supported(opposite)))return APOERR_FORMAT_NOT_SUPPORTED;
         requested->AddRef();*result=requested;return S_OK;
     }
@@ -139,9 +141,15 @@ public:
                                      UINT32 no,APO_CONNECTION_PROPERTY** out) override {
         if(no!=1||!out||!out[0])return;
         auto& dst=*out[0];
+        // Snapshot source metadata before mutating output, even if the host
+        // passes the same connection property for an in-place buffer.
+        if(!host_||ni!=1||!in||!in[0]){
+            dst.u32ValidFrameCount=0;dst.u32BufferFlags=BUFFER_INVALID;
+            if(host_)api_.stop(host_);
+            return;
+        }
+        const auto src=*in[0];
         dst.u32ValidFrameCount=0;dst.u32BufferFlags=BUFFER_INVALID;
-        if(!host_||ni!=1||!in||!in[0])return;
-        const auto& src=*in[0];
         const UINT32 n=src.u32ValidFrameCount;
         // Never write beyond the negotiated connection capacity.
         if(n>maximum_){api_.stop(host_);return;}
@@ -160,31 +168,34 @@ public:
 // Direct test factory, intentionally not a registered COM server.
 bool run(const Api& api,IAudioMediaType* good,IAudioMediaType* bad){
     auto* p=new(std::nothrow) Prototype(api);if(!p)return false;
+    auto fail=[](int line){std::printf("APO assertion failed at line %d\n",line);return false;};
     auto test=[&](){
         IAudioProcessingObjectConfiguration* config=nullptr;
-        if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObjectConfiguration),reinterpret_cast<void**>(&config))))return false;
+        if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObjectConfiguration),reinterpret_cast<void**>(&config))))return fail(__LINE__);
         config->Release();
         IAudioProcessingObject* main=nullptr;
-        if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObject),reinterpret_cast<void**>(&main))))return false;
+        if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObject),reinterpret_cast<void**>(&main))))return fail(__LINE__);
         main->Release();
         HNSTIME delay=0;UINT32 channels=0;
-        if(FAILED(p->GetLatency(&delay))||delay!=600000||FAILED(p->GetInputChannelCount(&channels))||channels!=1)return false;
+        if(FAILED(p->GetLatency(&delay))||delay!=600000||FAILED(p->GetInputChannelCount(&channels))||channels!=1)return fail(__LINE__);
         APO_REG_PROPERTIES* props=nullptr;
-        if(FAILED(p->GetRegistrationProperties(&props))||!props)return false;
+        if(FAILED(p->GetRegistrationProperties(&props))||!props)return fail(__LINE__);
         bool metadata=IsEqualGUID(props->clsid,labClsid)&&props->u32MinInputConnections==1&&props->u32MaxOutputConnections==1;
-        CoTaskMemFree(props);if(!metadata)return false;
+        CoTaskMemFree(props);if(!metadata)return fail(__LINE__);
         IAudioMediaType* selected=nullptr;
-        if(p->IsInputFormatSupported(nullptr,good,&selected)!=S_OK||selected!=good)return false;
+        if(p->IsInputFormatSupported(nullptr,good,&selected)!=S_OK||selected!=good)return fail(__LINE__);
         selected->Release();selected=nullptr;
-        if(p->IsOutputFormatSupported(good,bad,&selected)!=APOERR_FORMAT_NOT_SUPPORTED||selected)return false;
-        if(FAILED(p->Initialize(0,nullptr))||SUCCEEDED(p->Initialize(0,nullptr)))return false;
+        if(p->IsOutputFormatSupported(good,bad,&selected)!=APOERR_FORMAT_NOT_SUPPORTED||selected)return fail(__LINE__);
+        selected=good; // borrowed sentinel, not an owned reference
+        if(p->IsInputFormatSupported(good,nullptr,&selected)!=E_POINTER||selected)return fail(__LINE__);
+        if(FAILED(p->Initialize(0,nullptr))||SUCCEEDED(p->Initialize(0,nullptr)))return fail(__LINE__);
         APO_CONNECTION_DESCRIPTOR a{},b{};
         a.pFormat=good;b.pFormat=bad;a.u32MaxFrameCount=b.u32MaxFrameCount=480;
         APO_CONNECTION_DESCRIPTOR* ap=&a;APO_CONNECTION_DESCRIPTOR* bp=&b;
-        if(SUCCEEDED(p->LockForProcess(1,&ap,1,&bp)))return false;
+        if(SUCCEEDED(p->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
         b.pFormat=good;
-        if(FAILED(p->LockForProcess(1,&ap,1,&bp)))return false;
-        if(SUCCEEDED(p->LockForProcess(1,&ap,1,&bp)))return false;
+        if(FAILED(p->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
+        if(SUCCEEDED(p->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
         std::array<float,480> x{},y{};
         for(UINT32 i=0;i<480;++i)x[i]=.4f*std::sin(6.2831853f*180*i/48000);
         APO_CONNECTION_PROPERTY src{},dst{};
@@ -195,26 +206,37 @@ bool run(const Api& api,IAudioMediaType* good,IAudioMediaType* bad){
         bool nonzero=false;
         for(int i=0;i<100;++i){
             p->APOProcess(1,&sp,1,&dp);
-            if(dst.u32ValidFrameCount!=480)return false;
-            if(i==0&&dst.u32BufferFlags!=BUFFER_SILENT)return false;
-            if(!std::all_of(y.begin(),y.end(),[](float v){return std::isfinite(v)&&std::abs(v)<=1.f;}))return false;
+            if(dst.u32ValidFrameCount!=480)return fail(__LINE__);
+            if(i==0&&dst.u32BufferFlags!=BUFFER_SILENT)return fail(__LINE__);
+            if(!std::all_of(y.begin(),y.end(),[](float v){return std::isfinite(v)&&std::abs(v)<=1.f;}))return fail(__LINE__);
             nonzero|=dst.u32BufferFlags==BUFFER_VALID;
         }
-        if(!nonzero)return false;
-        if(FAILED(p->Reset()))return false;
+        if(!nonzero)return fail(__LINE__);
+        // Exercise in-place packets with separate and aliased metadata.
+        if(FAILED(p->Reset()))return fail(__LINE__);
+        y=x;dst.pBuffer=reinterpret_cast<UINT_PTR>(y.data());
+        src.pBuffer=dst.pBuffer;src.u32ValidFrameCount=480;src.u32BufferFlags=BUFFER_VALID;
         p->APOProcess(1,&sp,1,&dp);
-        if(dst.u32BufferFlags!=BUFFER_SILENT)return false;
+        if(dst.u32ValidFrameCount!=480||dst.u32BufferFlags!=BUFFER_SILENT)return fail(__LINE__);
+        y=x;src.u32ValidFrameCount=480;src.u32BufferFlags=BUFFER_VALID;
+        p->APOProcess(1,&sp,1,&sp);
+        if(src.u32ValidFrameCount!=480)return fail(__LINE__);
+        src.pBuffer=reinterpret_cast<UINT_PTR>(x.data());
+        src.u32ValidFrameCount=480;src.u32BufferFlags=BUFFER_VALID;
+        if(FAILED(p->Reset()))return fail(__LINE__);
+        p->APOProcess(1,&sp,1,&dp);
+        if(dst.u32BufferFlags!=BUFFER_SILENT)return fail(__LINE__);
         src.pBuffer=0;src.u32BufferFlags=BUFFER_SILENT;
         p->APOProcess(1,&sp,1,&dp);
-        if(dst.u32ValidFrameCount!=480)return false;
+        if(dst.u32ValidFrameCount!=480)return fail(__LINE__);
         src.u32ValidFrameCount=481;y.fill(1.f);
         p->APOProcess(1,&sp,1,&dp);
-        if(dst.u32ValidFrameCount||dst.u32BufferFlags!=BUFFER_INVALID||y[0]!=1.f)return false;
+        if(dst.u32ValidFrameCount||dst.u32BufferFlags!=BUFFER_INVALID||y[0]!=1.f)return fail(__LINE__);
         src.u32ValidFrameCount=480;
         p->APOProcess(1,&sp,1,&dp);
-        if(dst.u32BufferFlags!=BUFFER_SILENT||y[0]!=0.f)return false;
-        if(FAILED(p->UnlockForProcess()))return false;
-        if(FAILED(p->LockForProcess(1,&ap,1,&bp)))return false;
+        if(dst.u32BufferFlags!=BUFFER_SILENT||y[0]!=0.f)return fail(__LINE__);
+        if(FAILED(p->UnlockForProcess()))return fail(__LINE__);
+        if(FAILED(p->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
         p->APOProcess(1,&sp,1,&dp);
         return dst.u32ValidFrameCount==480&&dst.u32BufferFlags==BUFFER_SILENT&&SUCCEEDED(p->UnlockForProcess());
     };
@@ -240,6 +262,7 @@ int wmain(int argc,wchar_t** argv){
     HRESULT hr=CreateAudioMediaTypeFromUncompressedAudioFormat(&fmt,&good);
     fmt.fFramesPerSecond=44100;
     if(SUCCEEDED(hr))hr=CreateAudioMediaTypeFromUncompressedAudioFormat(&fmt,&bad);
+    if(FAILED(hr))std::printf("CreateAudioMediaType failed: 0x%08lx\n",static_cast<unsigned long>(hr));
     bool ok=SUCCEEDED(hr)&&run(api,good,bad);
     if(good)good->Release();if(bad)bad->Release();
     CoUninitialize();FreeLibrary(m);
