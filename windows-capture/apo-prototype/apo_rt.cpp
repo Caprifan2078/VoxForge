@@ -17,6 +17,7 @@
 #include <objbase.h>
 #include "../capture_host.h"
 #include "voice_control.h"
+#include "endpoint_lease.h"
 #include <mutex>
 
 namespace {
@@ -54,7 +55,7 @@ constexpr GUID labClsid={0x9a2b8541,0x1637,0x47d3,{0x96,0x42,0x27,0x13,0x9c,0x43
 // Microsoft AUDIO_SIGNALPROCESSINGMODE_RAW; never enable a voice effect in raw mode.
 constexpr GUID rawModeId={0x9e90ea20,0xb493,0x4fd1,{0xa1,0xa8,0x7e,0x13,0x61,0xa9,0x56,0xcf}};
 constexpr GUID voiceEffectId={0x8be4c744,0xaf69,0x45dc,{0x8a,0x1c,0x5b,0x11,0x79,0xc0,0x44,0x21}};
-class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjectRT,public IAudioProcessingObjectConfiguration,public IVoxLabVoiceControl,public IAudioSystemEffects3 {
+class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjectRT,public IAudioProcessingObjectConfiguration,public IVoxLabVoiceControl,public IAudioSystemEffects3,public IAudioProcessingObjectNotifications {
     const Api api_;
     HMODULE ownedModule_=nullptr;
     std::atomic<ULONG> refs_{1};
@@ -63,7 +64,17 @@ class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjec
     bool initialized_=false;
     bool discoveryOnly_=false,systemMode_=false,rawMode_=false;
     // Legacy direct lab stays silent until armed. CAPX experiment defaults to dry.
-    std::atomic<unsigned> systemControl_{0}; // 0=unarmed/dry, 1=armed/dry, 3=armed/wet
+    std::atomic<unsigned> systemControl_{0}; // low two bits: 0=unarmed/dry, 1=armed/dry, 3=armed/wet
+    IMMDevice* endpoint_=nullptr; // Owned only for real CAPX endpoint initialization.
+    voxlease::Gate lease_;
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free,"64-bit lease state must be lock-free");
+    unsigned systemState()const noexcept{return systemControl_.load(std::memory_order_acquire)&3u;}
+    bool publishState(unsigned value)noexcept{
+        const auto old=systemControl_.load(std::memory_order_relaxed);
+        if((old&3u)==value)return false;
+        systemControl_.store(((old+4u)&~3u)|value,std::memory_order_release);return true;
+    }
+    bool authorized() noexcept{return !endpoint_||lease_.live(GetTickCount64());}
     static_assert(std::atomic<unsigned>::is_always_lock_free,"RT state must be lock-free");
     std::array<float,2880*2> dryDelay_{};
     std::array<float,4096*2> dryPacket_{};
@@ -91,7 +102,18 @@ class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjec
         if((!systemMode_&&!armed_)||faulted_.load(std::memory_order_acquire))api_.stop(h);
         return true;
     }
+    void applyLease(const voxlease::Command& cmd,std::uint64_t now){
+        if(!cmd.enabled){
+            const bool changed=armed_;armed_=false;publishState(0);lease_.off();if(changed)notifyEffects();return;
+        }
+        if(faulted_.load(std::memory_order_acquire)||!lease_.renew(now,cmd.deadline))return;
+        if(host_&&!api_.configure(host_,cmd.pitch,cmd.formant,cmd.mix,cmd.effect)){fault();return;}
+        pitch_=cmd.pitch;formant_=cmd.formant;mix_=cmd.mix;effect_=cmd.effect;
+        // Refreshing a lease must not override a system/user OFF toggle.
+        if(!armed_){armed_=true;publishState(3);notifyEffects();}
+    }
     ~Prototype(){
+        if(endpoint_)endpoint_->Release();
         if(effectsEvent_)CloseHandle(effectsEvent_);
         if(host_)api_.destroy(host_);
         if(ownedModule_)FreeLibrary(ownedModule_);
@@ -107,6 +129,8 @@ public:
             *out=static_cast<IAudioProcessingObjectRT*>(this);
         else if(iid==__uuidof(IAudioProcessingObjectConfiguration))
             *out=static_cast<IAudioProcessingObjectConfiguration*>(this);
+        else if(iid==__uuidof(IAudioProcessingObjectNotifications))
+            *out=static_cast<IAudioProcessingObjectNotifications*>(this);
         else if(iid==__uuidof(IAudioSystemEffects3))
             *out=static_cast<IAudioSystemEffects3*>(this);
         else if(iid==__uuidof(IAudioSystemEffects2))
@@ -134,7 +158,7 @@ public:
             return HRESULT_FROM_WIN32(GetLastError());
         }
         GUID* list=nullptr;
-        if(!rawMode_&&!discoveryOnly_&&(systemMode_?systemControl_.load(std::memory_order_acquire)==3:armed_)){
+        if(!rawMode_&&!discoveryOnly_&&(systemMode_?(systemState()==3&&!faulted_.load(std::memory_order_acquire)&&authorized()):armed_)){
             list=static_cast<GUID*>(CoTaskMemAlloc(sizeof(GUID)));
             if(!list){if(copy)CloseHandle(copy);return E_OUTOFMEMORY;}
             *list=voiceEffectId;
@@ -157,8 +181,9 @@ public:
             if(!list){if(copy)CloseHandle(copy);return E_OUTOFMEMORY;}
             const bool fault=faulted_.load(std::memory_order_acquire);
             list->id=voiceEffectId;
-            list->canSetState=armed_&&!discoveryOnly_&&!fault;
-            list->state=systemControl_.load(std::memory_order_acquire)==3&&!fault?
+            const bool allowed=armed_&&!discoveryOnly_&&!fault&&authorized();
+            list->canSetState=allowed;
+            list->state=systemState()==3&&allowed?
                 AUDIO_SYSTEMEFFECT_STATE_ON:AUDIO_SYSTEMEFFECT_STATE_OFF;
         }
         if(effectsEvent_)CloseHandle(effectsEvent_);
@@ -169,23 +194,49 @@ public:
         if(!IsEqualGUID(id,voiceEffectId))return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
         if(state!=AUDIO_SYSTEMEFFECT_STATE_OFF&&state!=AUDIO_SYSTEMEFFECT_STATE_ON)return E_INVALIDARG;
         if(!initialized_||!systemMode_||rawMode_||discoveryOnly_)return E_UNEXPECTED;
-        if(state==AUDIO_SYSTEMEFFECT_STATE_ON&&(!armed_||faulted_.load(std::memory_order_acquire)))return E_UNEXPECTED;
+        if(state==AUDIO_SYSTEMEFFECT_STATE_ON&&(!armed_||faulted_.load(std::memory_order_acquire)||!authorized()))return E_UNEXPECTED;
         const unsigned desired=armed_?(state==AUDIO_SYSTEMEFFECT_STATE_ON?3u:1u):0u;
-        if(systemControl_.exchange(desired,std::memory_order_acq_rel)!=desired)notifyEffects();
+        if(publishState(desired))notifyEffects();
         return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetApoNotificationRegistrationInfo(APO_NOTIFICATION_DESCRIPTOR** out,DWORD* count) override {
+        if(out)*out=nullptr;if(count)*count=0;
+        if(!out||!count)return E_POINTER;
+        std::lock_guard<std::mutex> guard(controlMutex_);
+        if(!initialized_)return E_UNEXPECTED;
+        if(!endpoint_||rawMode_||discoveryOnly_)return S_OK;
+        auto* desc=static_cast<APO_NOTIFICATION_DESCRIPTOR*>(CoTaskMemAlloc(sizeof(APO_NOTIFICATION_DESCRIPTOR)));
+        if(!desc)return E_OUTOFMEMORY;
+        std::memset(desc,0,sizeof(*desc));desc->type=APO_NOTIFICATION_TYPE_AUDIO_SYSTEM_EFFECTS_PROPERTY_CHANGE;
+        endpoint_->AddRef();desc->audioSystemEffectsPropertyChange.device=endpoint_;
+        desc->audioSystemEffectsPropertyChange.propertyStoreContext=voxlease::contextId;
+        *out=desc;*count=1;return S_OK;
+    }
+    void STDMETHODCALLTYPE HandleNotification(APO_NOTIFICATION* notification) override {
+        if(!notification||notification->type!=APO_NOTIFICATION_TYPE_AUDIO_SYSTEM_EFFECTS_PROPERTY_CHANGE)return;
+        std::lock_guard<std::mutex> guard(controlMutex_);
+        if(!endpoint_||rawMode_||discoveryOnly_)return;
+        const auto& change=notification->audioSystemEffectsPropertyChange;
+        if(change.propertyStoreType!=AUDIO_SYSTEMEFFECTS_PROPERTYSTORE_TYPE_VOLATILE||
+           !IsEqualGUID(change.propertyStoreContext,voxlease::contextId)||!voxlease::sameKey(change.propertyKey)||
+           !voxlease::sameDevice(endpoint_,change.endpoint))return;
+        voxlease::Command cmd;const auto now=GetTickCount64();
+        const auto hr=voxlease::read(change.propertyStore,now,cmd);
+        if(hr==S_OK)applyLease(cmd,now);
+        else if(armed_){lease_.invalidate();notifyEffects();}
     }
     HRESULT STDMETHODCALLTYPE Arm(INT p,INT f,INT m,INT e) override {
         std::lock_guard<std::mutex> guard(controlMutex_);
-        if(!initialized_||discoveryOnly_||rawMode_||host_)return E_UNEXPECTED;
+        if(!initialized_||discoveryOnly_||rawMode_||endpoint_||host_)return E_UNEXPECTED;
         if(!validVoice(p,f,m,e))return E_INVALIDARG;
         pitch_=p;formant_=f;mix_=m;effect_=e;faulted_.store(false,std::memory_order_release);
-        const bool changed=!armed_||(systemMode_&&systemControl_.load()!=3);
-        armed_=true;if(systemMode_)systemControl_.store(3,std::memory_order_release);
+        const bool changed=!armed_||(systemMode_&&systemState()!=3);
+        armed_=true;if(systemMode_)publishState(3);
         if(changed)notifyEffects();return S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetVoice(INT p,INT f,INT m,INT e) override {
         std::lock_guard<std::mutex> guard(controlMutex_);
-        if(!initialized_||discoveryOnly_||!armed_||faulted_.load(std::memory_order_acquire))return E_UNEXPECTED;
+        if(!initialized_||discoveryOnly_||endpoint_||!armed_||faulted_.load(std::memory_order_acquire))return E_UNEXPECTED;
         if(!validVoice(p,f,m,e))return E_INVALIDARG;
         if(host_&&!api_.configure(host_,p,f,m,e))return E_FAIL;
         pitch_=p;formant_=f;mix_=m;effect_=e;return S_OK;
@@ -193,7 +244,7 @@ public:
     HRESULT STDMETHODCALLTYPE StopVoice() override {
         std::lock_guard<std::mutex> guard(controlMutex_);
         const bool changed=armed_;armed_=false;
-        if(systemMode_)systemControl_.store(0,std::memory_order_release);
+        if(systemMode_){publishState(0);lease_.off();}
         else if(host_)api_.stop(host_);
         if(changed)notifyEffects();return S_OK;
     }
@@ -215,6 +266,18 @@ public:
             if(payload.InitializeForDiscoveryOnly!=TRUE&&payload.InitializeForDiscoveryOnly!=FALSE)return E_INVALIDARG;
             discovery=payload.InitializeForDiscoveryOnly==TRUE;
             systemMode_=true;rawMode_=IsEqualGUID(payload.AudioProcessingMode,rawModeId);
+            if(payload.pDeviceCollection&&!discovery&&!rawMode_){
+                // The system owns the collection; retain only the last capture endpoint.
+                IMMDevice* endpoint=nullptr;auto hr=voxlease::lastCapture(payload.pDeviceCollection,&endpoint);
+                if(FAILED(hr))return hr;
+                endpoint_=endpoint;
+                IPropertyStore* store=nullptr;
+                if(SUCCEEDED(voxlease::openReadOnly(endpoint_,&store))&&store){
+                    voxlease::Command cmd;auto now=GetTickCount64();
+                    if(voxlease::read(store,now,cmd)==S_OK)applyLease(cmd,now);
+                    store->Release();
+                }
+            }
         }else if(size==sizeof(APOInitSystemEffects2)){
             APOInitSystemEffects2 payload{};
             std::memcpy(&payload,data,sizeof(payload));
@@ -335,17 +398,20 @@ public:
                       for(UINT32 i=0;i<count;++i)if(!std::isfinite(output[i]))output[i]=0.f;}
             }else{
                 const auto state=systemControl_.load(std::memory_order_acquire);
+                const bool on=(state&3u)==3u;
+                const bool allowed=(state&1u)&&authorized();
                 // Keep dry delay aligned even when wet output is selected.
                 delayDry(input,n,silent);
                 // Keep an explicitly armed DSP warm during OFF, but do not
                 // run DSP on unarmed microphone audio.
-                if((state&1u)&&!api_.process(host_,input,output,n,silent?1:0))fault();
-                if(state!=3)std::copy_n(dryPacket_.data(),count,output);
+                if(allowed&&!api_.process(host_,input,output,n,silent?1:0))fault();
+                if(!on)std::copy_n(dryPacket_.data(),count,output);
+                else if(!allowed)std::fill_n(output,count,0.f);
                 // A concurrent state change is silent for this packet, not
                 // an unexpected dry/processed voice. Already delivered audio
                 // cannot be recalled.
                 if(faulted_.load(std::memory_order_acquire)||
-                   state!=systemControl_.load(std::memory_order_acquire))
+                   (on&&!authorized())||state!=systemControl_.load(std::memory_order_acquire))
                     std::fill_n(output,count,0.f);
             }
         }else{
@@ -387,7 +453,7 @@ public:
         if(!out)return E_POINTER;*out=nullptr;
         if(outer)return CLASS_E_NOAGGREGATION;
         if(iid!=__uuidof(IUnknown)&&iid!=__uuidof(IAudioProcessingObject)&&
-           iid!=__uuidof(IAudioProcessingObjectRT)&&iid!=__uuidof(IAudioProcessingObjectConfiguration)&&iid!=__uuidof(IVoxLabVoiceControl)&&iid!=__uuidof(IAudioSystemEffects)&&iid!=__uuidof(IAudioSystemEffects2)&&iid!=__uuidof(IAudioSystemEffects3))return E_NOINTERFACE;
+           iid!=__uuidof(IAudioProcessingObjectRT)&&iid!=__uuidof(IAudioProcessingObjectConfiguration)&&iid!=__uuidof(IVoxLabVoiceControl)&&iid!=__uuidof(IAudioSystemEffects)&&iid!=__uuidof(IAudioSystemEffects2)&&iid!=__uuidof(IAudioSystemEffects3)&&iid!=__uuidof(IAudioProcessingObjectNotifications))return E_NOINTERFACE;
         HMODULE m=loadSibling();
         if(!m){auto err=GetLastError();return HRESULT_FROM_WIN32(err?err:ERROR_MOD_NOT_FOUND);}
         Api api;

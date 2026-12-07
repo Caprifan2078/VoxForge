@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cwchar>
 #include <memory>
+#include "endpoint_lease.h"
 
 namespace {
 constexpr GUID floatFormat={3,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
@@ -54,10 +55,18 @@ int probe(){
     if(FAILED(hr)){std::printf("ENUMERATION_UNAVAILABLE 0x%08lx\n",static_cast<unsigned long>(hr));return 3;}
     UINT n=0;hr=devices->GetCount(&n);
     if(FAILED(hr)){std::printf("COUNT_UNAVAILABLE 0x%08lx\n",static_cast<unsigned long>(hr));return 3;}
-    UINT compatible=0,unreadable=0;
+    UINT compatible=0,unreadable=0,contexts=0;
     for(UINT i=0;i<n;++i){
         IMMDevice* item=nullptr;hr=devices->Item(i,&item);
         ComPtr<IMMDevice> device(item);
+        if(SUCCEEDED(hr)){
+            IPropertyStore* store=nullptr;auto settings=voxlease::openReadOnly(device.get(),&store);
+            ComPtr<IPropertyStore> held(store);
+            if(SUCCEEDED(settings)&&store){
+                ++contexts;voxlease::Command cmd;auto read=voxlease::read(store,GetTickCount64(),cmd);
+                std::printf("CAPX %u context=present command=%s\n",i,read==S_OK?(cmd.enabled?"active":"off"):read==S_FALSE?"absent":"invalid_or_expired");
+            }else std::printf("CAPX %u context=unavailable 0x%08lx\n",i,static_cast<unsigned long>(settings));
+        }
         IAudioClient* rawClient=nullptr;
         if(SUCCEEDED(hr))hr=device->Activate(__uuidof(IAudioClient),CLSCTX_INPROC_SERVER,nullptr,reinterpret_cast<void**>(&rawClient));
         ComPtr<IAudioClient> client(rawClient);
@@ -72,7 +81,7 @@ int probe(){
             static_cast<unsigned long>(format->nSamplesPerSec),unsigned(format->nChannels),
             unsigned(format->wBitsPerSample),unsigned(format->wFormatTag),unsigned(good));
     }
-    std::printf("CAPTURE_PROBE active=%u mix_format_matches=%u unreadable=%u\n",n,compatible,unreadable);
+    std::printf("CAPTURE_PROBE active=%u mix_format_matches=%u unreadable=%u capx_contexts=%u\n",n,compatible,unreadable,contexts);
     return 0;
 }
 }
