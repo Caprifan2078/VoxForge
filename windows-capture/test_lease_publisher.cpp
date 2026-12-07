@@ -30,5 +30,8 @@ int main(){
     {Store s;Publisher p;REQ(p.start(s,bass,2000));REQ(!p.renew(s,0));REQ(p.stop(s,2001));}
     {Store s;Publisher p;REQ(!p.start(s,bass,UINT64_MAX-1)&&s.writes==0);}
     {Store s;Publisher p;REQ(p.start(s,bass,0));s.failRead=true;REQ(!p.stop(s,1));s.failRead=false;REQ(p.stop(s,2));}
-    std::puts("LEASE_PUBLISHER_PASS: 11 scenarios, ownership, expiry, uncertain writes, no automatic rearm");
+    {Store s;Publisher p,q;REQ(p.start(s,bass,0));REQ(!recoverExpired(s,7999)&&s.writes==1);REQ(recoverExpired(s,8000));REQ(decode(*s.value,8000,decoded)&&!decoded.enabled);REQ(q.start(s,bass,8001));REQ(!p.stop(s,8001));REQ(q.stop(s,8002));}
+    {Store s;REQ(!recoverExpired(s,1000));s.value=123;REQ(!recoverExpired(s,1000)&&s.writes==0);}
+    {Store s;Publisher p;REQ(p.start(s,bass,0));s.failWrite=true;REQ(!recoverExpired(s,8001));s.failWrite=false;REQ(recoverExpired(s,8002));}
+    std::puts("LEASE_PUBLISHER_PASS: 14 scenarios, ownership, expiry, uncertain writes, explicit crash recovery");
 }

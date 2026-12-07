@@ -5,6 +5,19 @@ namespace voxlease {
 // Single cooperative writer, non-RT. Read/compare/write is NOT atomic CAS.
 // Store::read returns a raw value (even expired), absent, or error.
 enum class ReadResult { absent, present, error };
+// Explicit crash recovery: only a structurally valid, already expired ON
+// command is eligible. Never clear an active or malformed foreign command.
+template<class Store> bool recoverExpired(Store& store,std::uint64_t now){
+    std::uint64_t wire=0,check=0,off=0;
+    if(store.read(wire)!=ReadResult::present)return false;
+    const auto end=(wire>>32)*1000;
+    Command old;
+    if(!end||now<end||!decode(wire,end-1,old)||!old.enabled)return false;
+    if(store.read(check)!=ReadResult::present||check!=wire)return false;
+    old.enabled=false;old.deadline=0;
+    return encode(old,now,off)&&store.write(off)&&
+        store.read(check)==ReadResult::present&&check==off;
+}
 class Publisher {
     std::optional<std::uint64_t> last_, attempted_;
     bool running_=false;

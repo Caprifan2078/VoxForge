@@ -60,6 +60,9 @@ bool selftest(){
     if(!p.start(store,c,1000)||!p.renew(store,3000)||
        store.read(wire)!=voxlease::ReadResult::present||!voxlease::decode(wire,3000,d)||d.deadline!=11000||
        !p.stop(store,4000)||voxlease::read(ptr.get(),4000,d)!=S_OK||d.enabled)return false;
+    voxlease::Publisher crashed;
+    if(!crashed.start(store,c,5000)||voxlease::recoverExpired(store,12999)||
+       !voxlease::recoverExpired(store,13000)||voxlease::read(ptr.get(),13000,d)!=S_OK||d.enabled)return false;
     PROPVARIANT bad{};bad.vt=VT_UI4;bad.ulVal=1;
     return SUCCEEDED(ptr->SetValue(voxlease::commandKey,bad))&&SUCCEEDED(ptr->Commit())&&
         store.read(wire)==voxlease::ReadResult::error&&!p.start(store,c,5000);
@@ -103,11 +106,12 @@ BOOL WINAPI ctrl(DWORD type){
     if(type==CTRL_C_EVENT||type==CTRL_BREAK_EVENT){InterlockedExchange(&interrupted,1);return TRUE;}
     return FALSE;
 }
-int hold(){
+int hold(bool recover){
     // Only one cooperative writer in this interactive session.
     std::unique_ptr<void,HandleClose> mutex(CreateMutexW(nullptr,FALSE,L"Local\\VoxForge-CAPX-Lab-Writer"));
     if(!mutex){std::puts("WRITER_MUTEX_UNAVAILABLE");return 3;}
-    if(WaitForSingleObject(mutex.get(),0)!=WAIT_OBJECT_0){std::puts("WRITER_BUSY");return 3;}
+    const auto acquired=WaitForSingleObject(mutex.get(),0);
+    if(acquired!=WAIT_OBJECT_0&&acquired!=WAIT_ABANDONED){std::puts("WRITER_BUSY");return 3;}
     IMMDeviceEnumerator* raw=nullptr;
     auto hr=CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_INPROC_SERVER,__uuidof(IMMDeviceEnumerator),reinterpret_cast<void**>(&raw));
     ComPtr<IMMDeviceEnumerator> en(raw);if(FAILED(hr)||!en)return 3;
@@ -118,16 +122,24 @@ int hold(){
     LPWSTR id=nullptr;hr=device->GetId(&id);
     std::unique_ptr<wchar_t,TaskFree> identity(id);
     if(FAILED(hr)||!identity)return 3;
-    std::wcout<<L"Default communications capture endpoint: "<<identity.get()<<L"\n"
-              <<L"Experimental 30-second bass effect on this endpoint only.\n"
-              <<L"Other apps may receive the processed signal. Ctrl+C stops.\n"
-              <<L"Type ENABLE to authorize this test: "<<std::flush;
-    std::wstring line;if(!std::getline(std::wcin,line)||line!=L"ENABLE")return 2;
+    std::wcout<<L"Default communications capture endpoint: "<<identity.get()<<L"\n";
+    if(recover)std::wcout<<L"Clear only an expired VoxForge command. Does not enable the effect.\n"
+                         <<L"Type RECOVER to authorize: "<<std::flush;
+    else std::wcout<<L"Experimental 30-second bass effect on this endpoint only.\n"
+                   <<L"Other apps may receive the processed signal. Ctrl+C stops.\n"
+                   <<L"Type ENABLE to authorize this test: "<<std::flush;
+    std::wstring line;if(!std::getline(std::wcin,line)||line!=(recover?L"RECOVER":L"ENABLE"))return 2;
     if(!defaultMatches(en.get(),device.get())){std::puts("ENDPOINT_CHANGED");return 3;}
     IPropertyStore* rawStore=nullptr;hr=openWritable(device.get(),&rawStore);
     ComPtr<IPropertyStore> storePtr(rawStore);
     if(FAILED(hr)||!storePtr){std::printf("CAPX_WRITE_UNAVAILABLE 0x%08lx\n",static_cast<unsigned long>(hr));return 3;}
     Store store{storePtr.get()};
+    if(recover){
+        if(!defaultMatches(en.get(),device.get()))return 3;
+        const bool ok=voxlease::recoverExpired(store,GetTickCount64());
+        std::puts(ok?"EXPIRED_LEASE_CLEARED: effect not enabled":"RECOVERY_REFUSED_OR_UNCONFIRMED");
+        return ok?0:1;
+    }
     if(!SetConsoleCtrlHandler(ctrl,TRUE))return 3;
     voxlease::Publisher publisher;voxlease::Command bass;
     const auto started=GetTickCount64();
@@ -157,11 +169,12 @@ int hold(){
 int wmain(int argc,wchar_t** argv){
     if(argc!=2)return 2;
     bool test=!wcscmp(argv[1],L"--self-test");
-    if(!test&&wcscmp(argv[1],L"--hold-default-communications"))return 2;
+    bool recover=!wcscmp(argv[1],L"--recover-default-communications");
+    if(!test&&!recover&&wcscmp(argv[1],L"--hold-default-communications"))return 2;
     auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
     if(FAILED(hr))return 3;
     int result;
     if(test){bool ok=selftest();std::puts(ok?"CAPX_WRITER_MEMORY_PASS":"CAPX_WRITER_MEMORY_FAIL");result=ok?0:1;}
-    else result=hold();
+    else result=hold(recover);
     CoUninitialize();return result;
 }
