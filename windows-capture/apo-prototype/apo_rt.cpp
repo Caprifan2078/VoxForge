@@ -50,6 +50,7 @@ class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjec
     void* host_=nullptr;
     UINT32 maximum_=0;
     bool initialized_=false;
+    bool discoveryOnly_=false;
     ~Prototype(){
         if(host_)api_.destroy(host_);
         if(ownedModule_)FreeLibrary(ownedModule_);
@@ -71,10 +72,28 @@ public:
     ULONG STDMETHODCALLTYPE AddRef() override{return ++refs_;}
     ULONG STDMETHODCALLTYPE Release() override {auto n=--refs_;if(!n)delete this;return n;}
     HRESULT STDMETHODCALLTYPE Initialize(UINT32 size,BYTE* data) override {
-        // Research-only initialization contract; do not accept system init payloads.
         if(initialized_||host_)return E_UNEXPECTED;
-        if(size!=0||data!=nullptr)return E_INVALIDARG;
-        initialized_=true;return S_OK;
+        if(size==0&&data==nullptr){initialized_=true;return S_OK;} // direct lab
+        if(!data||(size!=sizeof(APOInitSystemEffects)&&size!=sizeof(APOInitSystemEffects2)))return E_INVALIDARG;
+        APOInitBaseStruct header{};
+        std::memcpy(&header,data,sizeof(header));
+        if(header.cbSize!=size||!IsEqualGUID(header.clsid,labClsid))return E_INVALIDARG;
+        // Validate the SDK payload without retaining or dereferencing host pointers.
+        // Endpoint identity, property-store settings and APOInitSystemEffects3
+        // are not implemented yet; this is only an isolated initialization gate.
+        bool discovery=false;
+        if(size==sizeof(APOInitSystemEffects2)){
+            APOInitSystemEffects2 payload{};
+            std::memcpy(&payload,data,sizeof(payload));
+            if(payload.pReserved!=nullptr||
+               (payload.InitializeForDiscoveryOnly!=TRUE&&payload.InitializeForDiscoveryOnly!=FALSE))return E_INVALIDARG;
+            discovery=payload.InitializeForDiscoveryOnly==TRUE;
+        }else{
+            APOInitSystemEffects payload{};
+            std::memcpy(&payload,data,sizeof(payload));
+            if(payload.pReserved!=nullptr)return E_INVALIDARG;
+        }
+        discoveryOnly_=discovery;initialized_=true;return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Reset() override {
         if(!initialized_)return E_UNEXPECTED;
@@ -127,7 +146,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE LockForProcess(UINT32 ni,APO_CONNECTION_DESCRIPTOR** in,
                                           UINT32 no,APO_CONNECTION_DESCRIPTOR** out) override {
-        if(!initialized_||host_)return E_UNEXPECTED;
+        if(!initialized_||host_||discoveryOnly_)return E_UNEXPECTED;
         if(ni!=1||no!=1||!in||!out||!in[0]||!out[0])return E_INVALIDARG;
         const auto& a=*in[0];const auto& b=*out[0];
         if(!supported(a.pFormat)||!supported(b.pFormat))return E_INVALIDARG;
@@ -270,7 +289,16 @@ bool run(IAudioProcessingObject* p,IAudioMediaType* good,IAudioMediaType* bad){
         if(p->IsOutputFormatSupported(good,bad,&selected)!=APOERR_FORMAT_NOT_SUPPORTED||selected)return fail(__LINE__);
         selected=good; // borrowed sentinel, not an owned reference
         if(p->IsInputFormatSupported(good,nullptr,&selected)!=E_POINTER||selected)return fail(__LINE__);
-        if(FAILED(p->Initialize(0,nullptr))||SUCCEEDED(p->Initialize(0,nullptr)))return fail(__LINE__);
+        APOInitSystemEffects2 init{};
+        init.APOInit.cbSize=sizeof(init);init.APOInit.clsid=labClsid;
+        init.APOInit.cbSize-=1;
+        if(p->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init))!=E_INVALIDARG)return fail(__LINE__);
+        init.APOInit.cbSize=sizeof(init);init.APOInit.clsid=GUID{};
+        if(p->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init))!=E_INVALIDARG)return fail(__LINE__);
+        init.APOInit.clsid=labClsid;
+        if(p->Initialize(sizeof(init)-1,reinterpret_cast<BYTE*>(&init))!=E_INVALIDARG)return fail(__LINE__);
+        if(p->Initialize(sizeof(init),nullptr)!=E_INVALIDARG)return fail(__LINE__);
+        if(FAILED(p->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init)))||SUCCEEDED(p->Initialize(0,nullptr)))return fail(__LINE__);
         APO_CONNECTION_DESCRIPTOR a{},b{};
         a.pFormat=good;b.pFormat=bad;a.u32MaxFrameCount=b.u32MaxFrameCount=480;
         APO_CONNECTION_DESCRIPTOR* ap=&a;APO_CONNECTION_DESCRIPTOR* bp=&b;
@@ -382,6 +410,18 @@ int wmain(int argc,wchar_t** argv){
     if(SUCCEEDED(hr))hr=CreateAudioMediaTypeFromUncompressedAudioFormat(&fmt,&bad);
     if(FAILED(hr))std::printf("CreateAudioMediaType failed: 0x%08lx\n",static_cast<unsigned long>(hr));
     bool ok=SUCCEEDED(hr)&&run(new(std::nothrow) Prototype(api),good,bad);
+    if(ok){
+        // A discovery-only object must not acquire processing state.
+        auto* raw=new(std::nothrow) Prototype(api);
+        ComPtr<IAudioProcessingObject> discovery(raw);
+        APOInitSystemEffects2 init{};
+        init.APOInit.cbSize=sizeof(init);init.APOInit.clsid=labClsid;init.InitializeForDiscoveryOnly=TRUE;
+        APO_CONNECTION_DESCRIPTOR desc{};desc.pFormat=good;desc.u32MaxFrameCount=480;
+        APO_CONNECTION_DESCRIPTOR* ptr=&desc;
+        ok=raw&&SUCCEEDED(raw->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init)))&&
+            raw->LockForProcess(1,&ptr,1,&ptr)==E_UNEXPECTED;
+        std::puts(ok?"APO_DISCOVERY_GATE_PASS":"APO_DISCOVERY_GATE_FAIL");
+    }
     FreeLibrary(m);
     if(ok){
         wchar_t dll[32768]{};

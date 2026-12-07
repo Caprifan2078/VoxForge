@@ -12,6 +12,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
+      - run: python3 windows-capture/test_chain_plan.py
       - run: VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
       - run: cmake -S windows-capture -B build-adapter -DCMAKE_BUILD_TYPE=Release && cmake --build build-adapter --target vox_capture_adapter_test vox_capture_host_test --parallel 2
       - run: ctest --test-dir build-adapter -R '^capture_(adapter|host)$' --verbose
@@ -57,3 +58,8 @@ jobs:
           if ($probe -eq 3) { Write-Warning "Endpoint enumeration unavailable on CI host; hardware not verified" }
           elseif ($probe -ne 0) { exit $probe }
           exit 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Capture-Probe-Lab
+          path: build-apo/Release/vox_capture_probe.exe
+          if-no-files-found: error
