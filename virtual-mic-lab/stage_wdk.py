@@ -189,6 +189,59 @@ def overlay(files):
     if "KeAcquireSpinLock" in read or "KeAcquireSpinLock" in write or "KeReleaseSpinLock" in read or "KeReleaseSpinLock" in write:
         raise ValueError("unexpected nested packet lock")
     src=src[:start]+write+src[end:]
+    # Notification list is shared with TimerNotifyRT at DISPATCH_LEVEL.
+    # Allocate/free at PASSIVE_LEVEL; publish/remove under position lock.
+    start=src.index("NTSTATUS CMiniportWaveRTStream::RegisterNotificationEvent")
+    end=src.index("NTSTATUS CMiniportWaveRTStream::GetClockRegister",start)
+    events=src[start:end]
+    a_events=events.index("    // Fail if the notification event")
+    b_events=events.index("    return STATUS_SUCCESS;",a_events)
+    events=events[:a_events]+"""    if(!NotificationEvent_){
+        ExFreePoolWithTag(nleNew,MINWAVERTSTREAM_POOLTAG);
+        return STATUS_INVALID_PARAMETER;
+    }
+    bool duplicate=false;
+    {
+        VoxPositionGuard guard(&m_PositionSpinLock);
+        for(auto current=m_NotificationList.Flink;current!=&m_NotificationList;current=current->Flink){
+            auto entry=CONTAINING_RECORD(current,NotificationListEntry,ListEntry);
+            if(entry->NotificationEvent==NotificationEvent_){duplicate=true;break;}
+        }
+        if(!duplicate)InsertTailList(&m_NotificationList,&nleNew->ListEntry);
+    }
+    if(duplicate){ExFreePoolWithTag(nleNew,MINWAVERTSTREAM_POOLTAG);return STATUS_UNSUCCESSFUL;}
+"""+events[b_events:]
+    a_events=events.index("    if (!IsListEmpty",events.index("NTSTATUS CMiniportWaveRTStream::UnregisterNotificationEvent"))
+    b_events=events.index("    return STATUS_NOT_FOUND;",a_events)
+    events=events[:a_events]+"""    NotificationListEntry* detached=nullptr;
+    {
+        VoxPositionGuard guard(&m_PositionSpinLock);
+        for(auto current=m_NotificationList.Flink;current!=&m_NotificationList;current=current->Flink){
+            auto entry=CONTAINING_RECORD(current,NotificationListEntry,ListEntry);
+            if(entry->NotificationEvent==NotificationEvent_){RemoveEntryList(current);detached=entry;break;}
+        }
+    }
+    if(detached){ExFreePoolWithTag(detached,MINWAVERTSTREAM_POOLTAG);return STATUS_SUCCESS;}
+"""+events[b_events:]
+    src=src[:start]+events+src[end:]
+    # Timer callbacks can be coalesced or delayed. Derive packet number
+    # directly from linear position after update, instead of incrementing once.
+    start=src.index("    qpc = KeQueryPerformanceCounter(&qpcFrequency);",src.index("    KeAcquireSpinLock(&_this->m_PositionSpinLock, &oldIrql);"))
+    end=src.index("    if (_this->m_KsState != KSSTATE_RUN)",start)
+    src=src[:start]+"""    qpc = KeQueryPerformanceCounter(&qpcFrequency);
+    _this->UpdatePosition(qpc);
+    if(!_this->m_bEoSReceived){
+        voxmic::U64 completed=0;
+        if(!voxmic::completedPackets(_this->m_ullLinearPosition,
+            _this->m_ulDmaBufferSize,_this->m_ulNotificationsPerBuffer,completed))goto End;
+        if(completed>static_cast<voxmic::U64>(_this->m_llPacketCounter)){
+            _this->m_llPacketCounter=static_cast<LONGLONG>(completed);
+            bufferCompleted=TRUE;
+        }
+    }
+    if(!bufferCompleted&&!_this->m_bLastBufferRendered)goto End;
+
+"""+src[end:]
     a = src.index("VOID CMiniportWaveRTStream::WriteBytes")
     b = src.index("VOID CMiniportWaveRTStream::ReadBytes", a)
     c = src.index('#pragma code_seg("PAGE")', b)

@@ -3,6 +3,15 @@ namespace voxmic {
 using U64=unsigned long long;
 constexpr U64 maxU64=~U64{0};
 constexpr U64 hnsPerSecond=10000000;
+// Position is already frame aligned. Derive completed packets from the
+// absolute linear byte position, not the number of timer callbacks.
+inline bool completedPackets(U64 linear,unsigned buffer,unsigned notifications,U64& out) noexcept {
+    if(!buffer||!notifications||buffer%notifications)return false;
+    const auto packet=buffer/notifications;
+    if(!packet)return false;
+    out=linear/packet;
+    return out<=maxU64/2;
+}
 inline bool mulDiv(U64 v,U64 m,U64 d,U64& out) noexcept {
     if(!d)return false;
     const auto q=v/d,r=v%d;

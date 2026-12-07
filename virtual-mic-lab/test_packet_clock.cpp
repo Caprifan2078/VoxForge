@@ -20,5 +20,16 @@ int main(){
         auto t=day*86400*hnsPerSecond+50000;
         REQ(packetQpc(2,1920,4032,0,192000,t,10000000,x)&&x==t-10000);
     }
+    REQ(completedPackets(0,3840,2,x)&&x==0);
+    REQ(completedPackets(1919,3840,2,x)&&x==0);
+    REQ(completedPackets(1920,3840,2,x)&&x==1);
+    REQ(completedPackets(19200+1919,3840,2,x)&&x==10);
+    REQ(completedPackets(1920ull*(1ull<<32),3840,2,x)&&x==(1ull<<32));
+    REQ(!completedPackets(0,0,2,x));REQ(!completedPackets(0,3840,0,x));
+    REQ(!completedPackets(0,3841,2,x));REQ(!completedPackets(maxU64,1,1,x));
+    for(unsigned n=1;n<100;n++)for(unsigned k=0;k<1000;k++){
+        unsigned packet=n*48*4;
+        REQ(completedPackets(static_cast<U64>(k)*packet+packet-1,packet*2,2,x)&&x==k);
+    }
     std::puts("PACKET_CLOCK_PASS: long uptime, invalid geometry, overflow boundaries, 3651 day cases");
 }
