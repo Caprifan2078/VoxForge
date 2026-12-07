@@ -42,6 +42,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build-apo --config Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $dll = (Resolve-Path build-adapter/vox_capture_host.dll).Path
-          & build-apo/Release/vox_apo_prototype.exe $dll
+          Copy-Item build-adapter/vox_capture_host.dll,build-adapter/libwinpthread-1.dll build-apo/Release/
+          $dll = (Resolve-Path build-apo/Release/vox_capture_host.dll).Path
+          $server = (Resolve-Path build-apo/Release/vox_apo_lab.dll).Path
+          & build-apo/Release/vox_apo_prototype.exe $dll $server
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

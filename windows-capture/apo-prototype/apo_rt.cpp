@@ -12,9 +12,12 @@
 #include <array>
 #include <cstring>
 #include <cwchar>
+#include <memory>
+#include <objbase.h>
 #include "../capture_host.h"
 
 namespace {
+std::atomic<ULONG> serverObjects{0},serverLocks{0};
 struct Api {
     decltype(&vox_capture_create) create=nullptr;
     decltype(&vox_capture_destroy) destroy=nullptr;
@@ -42,13 +45,18 @@ bool supported(IAudioMediaType* type) {
 constexpr GUID labClsid={0x9a2b8541,0x1637,0x47d3,{0x96,0x42,0x27,0x13,0x9c,0x43,0x8e,0xc2}};
 class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjectRT,public IAudioProcessingObjectConfiguration {
     const Api api_;
+    HMODULE ownedModule_=nullptr;
     std::atomic<ULONG> refs_{1};
     void* host_=nullptr;
     UINT32 maximum_=0;
     bool initialized_=false;
-    ~Prototype(){if(host_)api_.destroy(host_);}
+    ~Prototype(){
+        if(host_)api_.destroy(host_);
+        if(ownedModule_)FreeLibrary(ownedModule_);
+        --serverObjects;
+    }
 public:
-    explicit Prototype(Api api):api_(api){}
+    explicit Prototype(Api api,HMODULE owned=nullptr):api_(api),ownedModule_(owned){++serverObjects;}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void** out) override {
         if(!out)return E_POINTER;*out=nullptr;
         if(iid==__uuidof(IUnknown)||iid==__uuidof(IAudioProcessingObject))
@@ -165,14 +173,88 @@ public:
         dst.u32BufferFlags=std::all_of(output,output+n,[](float v){return v==0.f;})?BUFFER_SILENT:BUFFER_VALID;
     }
 };
-// Direct test factory, intentionally not a registered COM server.
-bool run(const Api& api,IAudioMediaType* good,IAudioMediaType* bad){
-    auto* p=new(std::nothrow) Prototype(api);if(!p)return false;
+#ifdef VOX_APO_SERVER
+// Resolve only the trusted sibling of this lab DLL, not the working directory.
+HMODULE loadSibling(){
+    HMODULE self=nullptr;
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&serverObjects),&self))return nullptr;
+    wchar_t path[32768]{};
+    const DWORD n=GetModuleFileNameW(self,path,32768);
+    if(!n||n>=32768)return nullptr;
+    auto* tail=wcsrchr(path,L'\\');
+    if(!tail)return nullptr;
+    ++tail;
+    if(wcscpy_s(tail,32768-(tail-path),L"vox_capture_host.dll"))return nullptr;
+    return LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+class Factory final:public IClassFactory {
+    std::atomic<ULONG> refs_{1};
+    ~Factory(){--serverObjects;}
+public:
+    Factory(){++serverObjects;}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void** out) override {
+        if(!out)return E_POINTER;*out=nullptr;
+        if(iid!=__uuidof(IUnknown)&&iid!=__uuidof(IClassFactory))return E_NOINTERFACE;
+        *out=static_cast<IClassFactory*>(this);AddRef();return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override{return ++refs_;}
+    ULONG STDMETHODCALLTYPE Release() override{auto n=--refs_;if(!n)delete this;return n;}
+    HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* outer,REFIID iid,void** out) override {
+        if(!out)return E_POINTER;*out=nullptr;
+        if(outer)return CLASS_E_NOAGGREGATION;
+        if(iid!=__uuidof(IUnknown)&&iid!=__uuidof(IAudioProcessingObject)&&
+           iid!=__uuidof(IAudioProcessingObjectRT)&&iid!=__uuidof(IAudioProcessingObjectConfiguration))return E_NOINTERFACE;
+        HMODULE m=loadSibling();
+        if(!m){auto err=GetLastError();return HRESULT_FROM_WIN32(err?err:ERROR_MOD_NOT_FOUND);}
+        Api api;
+        if(!api.bind(m)){FreeLibrary(m);return HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);}
+        auto* p=new(std::nothrow) Prototype(api,m);
+        if(!p){FreeLibrary(m);return E_OUTOFMEMORY;}
+        const auto hr=p->QueryInterface(iid,out);p->Release();return hr;
+    }
+    HRESULT STDMETHODCALLTYPE LockServer(BOOL lock) override {
+        if(lock){++serverLocks;return S_OK;}
+        auto n=serverLocks.load();
+        do{if(!n)return E_UNEXPECTED;}while(!serverLocks.compare_exchange_weak(n,n-1));
+        return S_OK;
+    }
+};
+} // namespace
+extern "C" __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid,REFIID iid,void** out){
+    if(!out)return E_POINTER;*out=nullptr;
+    if(!IsEqualGUID(clsid,labClsid))return CLASS_E_CLASSNOTAVAILABLE;
+    auto* f=new(std::nothrow) Factory;
+    if(!f)return E_OUTOFMEMORY;
+    const auto hr=f->QueryInterface(iid,out);f->Release();return hr;
+}
+extern "C" __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow(){
+    return serverObjects.load()==0&&serverLocks.load()==0?S_OK:S_FALSE;
+}
+// Deliberately no DllRegisterServer or endpoint registration.
+#else
+struct ReleaseCom {
+    void operator()(IUnknown* p) const noexcept{if(p)p->Release();}
+};
+template<class T>using ComPtr=std::unique_ptr<T,ReleaseCom>;
+// Run identical lifecycle/audio assertions through the real COM interfaces.
+bool run(IAudioProcessingObject* p,IAudioMediaType* good,IAudioMediaType* bad){
+    if(!p)return false;
+    ComPtr<IAudioProcessingObject> owner(p);
     auto fail=[](int line){std::printf("APO assertion failed at line %d\n",line);return false;};
     auto test=[&](){
         IAudioProcessingObjectConfiguration* config=nullptr;
         if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObjectConfiguration),reinterpret_cast<void**>(&config))))return fail(__LINE__);
-        config->Release();
+        ComPtr<IAudioProcessingObjectConfiguration> cfg(config);
+        IAudioProcessingObjectRT* rawRt=nullptr;
+        if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObjectRT),reinterpret_cast<void**>(&rawRt))))return fail(__LINE__);
+        ComPtr<IAudioProcessingObjectRT> rt(rawRt);
+        IUnknown *id1=nullptr,*id2=nullptr;
+        if(FAILED(p->QueryInterface(__uuidof(IUnknown),reinterpret_cast<void**>(&id1))))return fail(__LINE__);
+        ComPtr<IUnknown> aId(id1);
+        if(FAILED(rt->QueryInterface(__uuidof(IUnknown),reinterpret_cast<void**>(&id2))))return fail(__LINE__);
+        ComPtr<IUnknown> bId(id2);
+        if(id1!=id2)return fail(__LINE__);
         IAudioProcessingObject* main=nullptr;
         if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObject),reinterpret_cast<void**>(&main))))return fail(__LINE__);
         main->Release();
@@ -192,10 +274,10 @@ bool run(const Api& api,IAudioMediaType* good,IAudioMediaType* bad){
         APO_CONNECTION_DESCRIPTOR a{},b{};
         a.pFormat=good;b.pFormat=bad;a.u32MaxFrameCount=b.u32MaxFrameCount=480;
         APO_CONNECTION_DESCRIPTOR* ap=&a;APO_CONNECTION_DESCRIPTOR* bp=&b;
-        if(SUCCEEDED(p->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
+        if(SUCCEEDED(cfg->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
         b.pFormat=good;
-        if(FAILED(p->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
-        if(SUCCEEDED(p->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
+        if(FAILED(cfg->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
+        if(SUCCEEDED(cfg->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
         std::array<float,480> x{},y{};
         for(UINT32 i=0;i<480;++i)x[i]=.4f*std::sin(6.2831853f*180*i/48000);
         APO_CONNECTION_PROPERTY src{},dst{};
@@ -205,7 +287,7 @@ bool run(const Api& api,IAudioMediaType* good,IAudioMediaType* bad){
         APO_CONNECTION_PROPERTY* sp=&src;APO_CONNECTION_PROPERTY* dp=&dst;
         bool nonzero=false;
         for(int i=0;i<100;++i){
-            p->APOProcess(1,&sp,1,&dp);
+            rt->APOProcess(1,&sp,1,&dp);
             if(dst.u32ValidFrameCount!=480)return fail(__LINE__);
             if(i==0&&dst.u32BufferFlags!=BUFFER_SILENT)return fail(__LINE__);
             if(!std::all_of(y.begin(),y.end(),[](float v){return std::isfinite(v)&&std::abs(v)<=1.f;}))return fail(__LINE__);
@@ -216,35 +298,71 @@ bool run(const Api& api,IAudioMediaType* good,IAudioMediaType* bad){
         if(FAILED(p->Reset()))return fail(__LINE__);
         y=x;dst.pBuffer=reinterpret_cast<UINT_PTR>(y.data());
         src.pBuffer=dst.pBuffer;src.u32ValidFrameCount=480;src.u32BufferFlags=BUFFER_VALID;
-        p->APOProcess(1,&sp,1,&dp);
+        rt->APOProcess(1,&sp,1,&dp);
         if(dst.u32ValidFrameCount!=480||dst.u32BufferFlags!=BUFFER_SILENT)return fail(__LINE__);
         y=x;src.u32ValidFrameCount=480;src.u32BufferFlags=BUFFER_VALID;
-        p->APOProcess(1,&sp,1,&sp);
+        rt->APOProcess(1,&sp,1,&sp);
         if(src.u32ValidFrameCount!=480)return fail(__LINE__);
         src.pBuffer=reinterpret_cast<UINT_PTR>(x.data());
         src.u32ValidFrameCount=480;src.u32BufferFlags=BUFFER_VALID;
         if(FAILED(p->Reset()))return fail(__LINE__);
-        p->APOProcess(1,&sp,1,&dp);
+        rt->APOProcess(1,&sp,1,&dp);
         if(dst.u32BufferFlags!=BUFFER_SILENT)return fail(__LINE__);
         src.pBuffer=0;src.u32BufferFlags=BUFFER_SILENT;
-        p->APOProcess(1,&sp,1,&dp);
+        rt->APOProcess(1,&sp,1,&dp);
         if(dst.u32ValidFrameCount!=480)return fail(__LINE__);
         src.u32ValidFrameCount=481;y.fill(1.f);
-        p->APOProcess(1,&sp,1,&dp);
+        rt->APOProcess(1,&sp,1,&dp);
         if(dst.u32ValidFrameCount||dst.u32BufferFlags!=BUFFER_INVALID||y[0]!=1.f)return fail(__LINE__);
         src.u32ValidFrameCount=480;
-        p->APOProcess(1,&sp,1,&dp);
+        rt->APOProcess(1,&sp,1,&dp);
         if(dst.u32BufferFlags!=BUFFER_SILENT||y[0]!=0.f)return fail(__LINE__);
-        if(FAILED(p->UnlockForProcess()))return fail(__LINE__);
-        if(FAILED(p->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
-        p->APOProcess(1,&sp,1,&dp);
-        return dst.u32ValidFrameCount==480&&dst.u32BufferFlags==BUFFER_SILENT&&SUCCEEDED(p->UnlockForProcess());
+        if(FAILED(cfg->UnlockForProcess()))return fail(__LINE__);
+        if(FAILED(cfg->LockForProcess(1,&ap,1,&bp)))return fail(__LINE__);
+        rt->APOProcess(1,&sp,1,&dp);
+        return dst.u32ValidFrameCount==480&&dst.u32BufferFlags==BUFFER_SILENT&&SUCCEEDED(cfg->UnlockForProcess());
     };
-    bool ok=test();p->Release();return ok;
+    return test();
+}
+bool runFactory(const wchar_t* path,IAudioMediaType* good,IAudioMediaType* bad){
+    HMODULE m=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!m){std::printf("APO DLL load failed %lu\n",GetLastError());return false;}
+    using GetClass=HRESULT(WINAPI*)(REFCLSID,REFIID,void**);
+    using CanUnload=HRESULT(WINAPI*)();
+    auto get=reinterpret_cast<GetClass>(GetProcAddress(m,"DllGetClassObject"));
+    auto can=reinterpret_cast<CanUnload>(GetProcAddress(m,"DllCanUnloadNow"));
+    bool ok=false;
+    if(get&&can&&!GetProcAddress(m,"DllRegisterServer")){
+        ok=[&](){
+            if(can()!=S_OK)return false;
+            IClassFactory* raw=nullptr;
+            GUID wrong{};
+            if(get(wrong,__uuidof(IClassFactory),reinterpret_cast<void**>(&raw))!=CLASS_E_CLASSNOTAVAILABLE||raw)return false;
+            if(get(labClsid,__uuidof(IClassFactory),reinterpret_cast<void**>(&raw))!=S_OK||!raw)return false;
+            ComPtr<IClassFactory> factory(raw);
+            if(can()!=S_FALSE)return false;
+            void* rejected=nullptr;
+            if(factory->CreateInstance(factory.get(),__uuidof(IAudioProcessingObject),&rejected)!=CLASS_E_NOAGGREGATION||rejected)return false;
+            if(factory->CreateInstance(nullptr,__uuidof(IClassFactory),&rejected)!=E_NOINTERFACE||rejected)return false;
+            if(factory->LockServer(FALSE)!=E_UNEXPECTED||factory->LockServer(TRUE)!=S_OK)return false;
+            IAudioProcessingObject* object=nullptr;
+            const auto created=factory->CreateInstance(nullptr,__uuidof(IAudioProcessingObject),reinterpret_cast<void**>(&object));
+            const bool unlocked=factory->LockServer(FALSE)==S_OK;
+            if(FAILED(created)||!object)return false;
+            factory.reset();
+            const bool held=can()==S_FALSE;
+            const bool processed=run(object,good,bad); // takes ownership
+            return unlocked&&held&&processed&&can()==S_OK;
+        }();
+    }
+    // Never unload while a buggy object or server lock still exists.
+    if(can&&can()==S_OK)FreeLibrary(m);
+    std::puts(ok?"APO_COM_FACTORY_PASS":"APO_COM_FACTORY_FAIL");
+    return ok;
 }
 }
 int wmain(int argc,wchar_t** argv){
-    if(argc!=2)return 2;
+    if(argc!=3)return 2;
     // Explicit absolute DLL from this CI build, never search current/system PATH.
     wchar_t path[32768]{};
     DWORD n=GetFullPathNameW(argv[1],32768,path,nullptr);
@@ -263,9 +381,17 @@ int wmain(int argc,wchar_t** argv){
     fmt.fFramesPerSecond=44100;
     if(SUCCEEDED(hr))hr=CreateAudioMediaTypeFromUncompressedAudioFormat(&fmt,&bad);
     if(FAILED(hr))std::printf("CreateAudioMediaType failed: 0x%08lx\n",static_cast<unsigned long>(hr));
-    bool ok=SUCCEEDED(hr)&&run(api,good,bad);
+    bool ok=SUCCEEDED(hr)&&run(new(std::nothrow) Prototype(api),good,bad);
+    FreeLibrary(m);
+    if(ok){
+        wchar_t dll[32768]{};
+        DWORD count=GetFullPathNameW(argv[2],32768,dll,nullptr);
+        ok=count&&count<32768&&runFactory(dll,good,bad);
+    }
     if(good)good->Release();if(bad)bad->Release();
-    CoUninitialize();FreeLibrary(m);
+    CoUninitialize();
     std::puts(ok?"APO_RT_PROTOTYPE_PASS":"APO_RT_PROTOTYPE_FAIL");
     return ok?0:1;
 }
+
+#endif // VOX_APO_SERVER
