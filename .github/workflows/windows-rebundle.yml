@@ -12,8 +12,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 18
     env:
-      CLASSIC_RUN: '47742295824'
-      CLASSIC_SHA: ac857cd87b5eb0018ba3426c90c3dc91fe426039
+      CLASSIC_SHA: ${{ github.sha }}
       NEURAL_RUN: '47720531677'
       NEURAL_SHA: 2fa745eba62f545ac31c1da9b7c772fb119a6cb4
     steps:
@@ -23,6 +22,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $deadline = (Get-Date).AddMinutes(3)
+          do {
+            $runs = gh api "repos/$env:GITHUB_REPOSITORY/actions/workflows/desktop-lab.yml/runs?head_sha=$env:CLASSIC_SHA&per_page=10" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw "Cannot query Classic source CI" }
+            $match = @($runs.workflow_runs | Where-Object { $_.head_sha -eq $env:CLASSIC_SHA -and $_.event -eq 'push' })
+            if ($match.Count -gt 1) { throw "Ambiguous Classic source CI" }
+            if ($match.Count -eq 1) { break }
+            if ((Get-Date) -ge $deadline) { throw "No Classic source CI for exact commit" }
+            Start-Sleep -Seconds 10
+          } while ($true)
+          $env:CLASSIC_RUN = [string]$match[0].id
+          "CLASSIC_RUN=$env:CLASSIC_RUN" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           foreach ($src in @(@{id=$env:CLASSIC_RUN;sha=$env:CLASSIC_SHA},@{id=$env:NEURAL_RUN;sha=$env:NEURAL_SHA})) {
             $deadline = (Get-Date).AddMinutes(8)
             do {

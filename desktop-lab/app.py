@@ -905,7 +905,7 @@ def main():
             with patch.object(sys,"frozen",True,create=True),patch(__name__+".sibling_executable",return_value=Path(sys.executable)),patch.object(subprocess,"Popen") as launch:
                 launch.return_value.poll.return_value=None
                 app.neural_btn.invoke()
-                if not launch.called or app.neural_btn.cget("state")!="disabled":raise AssertionError("Neural button dispatch")
+                if not launch.called or not app.neural_btn.instate(("disabled",)):raise AssertionError("Neural button dispatch")
             root.destroy()
             report="VOXFORGE_DESKTOP_SELFTEST_PASS"
             code=0

@@ -80,8 +80,8 @@ jobs:
           $report = Join-Path (Get-Location) "desktop-selftest.txt"
           $p = Start-Process -FilePath "dist/VoxForge-LIVE/VoxForge-LIVE.exe" -ArgumentList @("--self-test","--report",('"' + $report + '"')) -PassThru
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "Packaged self-test timed out" }
+          if (Test-Path $report) { Get-Content $report }
           if ($p.ExitCode -ne 0 -or -not (Test-Path $report)) { throw "Packaged self-test failed" }
-          Get-Content $report
           if ((Get-Content $report -Raw).Trim() -ne "VOXFORGE_DESKTOP_SELFTEST_PASS") { throw "Bad self-test result" }
           Copy-Item desktop-lab/README.md,desktop-lab/test-voice.wav dist/VoxForge-LIVE/
           Copy-Item android-lab/app/src/main/assets/licenses dist/VoxForge-LIVE/licenses -Recurse
