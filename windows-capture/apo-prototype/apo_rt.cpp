@@ -207,13 +207,13 @@ public:
         if(!endpoint_||rawMode_||discoveryOnly_)return S_OK;
         auto* desc=static_cast<APO_NOTIFICATION_DESCRIPTOR*>(CoTaskMemAlloc(sizeof(APO_NOTIFICATION_DESCRIPTOR)));
         if(!desc)return E_OUTOFMEMORY;
-        std::memset(desc,0,sizeof(*desc));desc->type=APO_NOTIFICATION_TYPE_AUDIO_SYSTEM_EFFECTS_PROPERTY_CHANGE;
+        std::memset(desc,0,sizeof(*desc));desc->type=APO_NOTIFICATION_TYPE_SYSTEM_EFFECTS_PROPERTY_CHANGE;
         endpoint_->AddRef();desc->audioSystemEffectsPropertyChange.device=endpoint_;
         desc->audioSystemEffectsPropertyChange.propertyStoreContext=voxlease::contextId;
         *out=desc;*count=1;return S_OK;
     }
     void STDMETHODCALLTYPE HandleNotification(APO_NOTIFICATION* notification) override {
-        if(!notification||notification->type!=APO_NOTIFICATION_TYPE_AUDIO_SYSTEM_EFFECTS_PROPERTY_CHANGE)return;
+        if(!notification||notification->type!=APO_NOTIFICATION_TYPE_SYSTEM_EFFECTS_PROPERTY_CHANGE)return;
         std::lock_guard<std::mutex> guard(controlMutex_);
         if(!endpoint_||rawMode_||discoveryOnly_)return;
         const auto& change=notification->audioSystemEffectsPropertyChange;
@@ -766,6 +766,8 @@ public:
         if(!out)return E_POINTER;*out=nullptr;if(mode!=STGM_READ)return E_ACCESSDENIED;
         store_->AddRef();*out=store_;return S_OK;
     }
+    HRESULT STDMETHODCALLTYPE ResetUserPropertyStore()override{return E_NOTIMPL;}
+    HRESULT STDMETHODCALLTYPE ResetVolatilePropertyStore()override{return E_NOTIMPL;}
     HRESULT STDMETHODCALLTYPE RegisterPropertyChangeNotification(IAudioSystemEffectsPropertyChangeNotificationClient*)override{return E_NOTIMPL;}
     HRESULT STDMETHODCALLTYPE UnregisterPropertyChangeNotification(IAudioSystemEffectsPropertyChangeNotificationClient*)override{return E_NOTIMPL;}
 };
@@ -826,7 +828,7 @@ bool runLeaseEndpoint(IAudioProcessingObject* p,IAudioMediaType* fmt){
     if(FAILED(p->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init)))||voice->Arm(-50,-30,0,0)!=E_UNEXPECTED)return fail(__LINE__);
     APO_NOTIFICATION_DESCRIPTOR* descs=nullptr;DWORD count=0;
     if(FAILED(notify->GetApoNotificationRegistrationInfo(&descs,&count))||!descs||count!=1)return fail(__LINE__);
-    const bool registered=descs->type==APO_NOTIFICATION_TYPE_AUDIO_SYSTEM_EFFECTS_PROPERTY_CHANGE&&
+    const bool registered=descs->type==APO_NOTIFICATION_TYPE_SYSTEM_EFFECTS_PROPERTY_CHANGE&&
         descs->audioSystemEffectsPropertyChange.device==endpoint.get()&&
         IsEqualGUID(descs->audioSystemEffectsPropertyChange.propertyStoreContext,voxlease::contextId);
     descs->audioSystemEffectsPropertyChange.device->Release();CoTaskMemFree(descs);
@@ -844,7 +846,7 @@ bool runLeaseEndpoint(IAudioProcessingObject* p,IAudioMediaType* fmt){
     auto dry=[&](){return std::equal(x.begin(),x.begin()+samples,y.begin());};
     auto wet=[&](){return !zeros()&&!dry();};
     if(!process(10)||!dry())return fail(__LINE__);
-    APO_NOTIFICATION notification{};notification.type=APO_NOTIFICATION_TYPE_AUDIO_SYSTEM_EFFECTS_PROPERTY_CHANGE;
+    APO_NOTIFICATION notification{};notification.type=APO_NOTIFICATION_TYPE_SYSTEM_EFFECTS_PROPERTY_CHANGE;
     auto& n=notification.audioSystemEffectsPropertyChange;
     n.endpoint=other.get();n.propertyStoreContext=voxlease::contextId;
     n.propertyStoreType=AUDIO_SYSTEMEFFECTS_PROPERTYSTORE_TYPE_VOLATILE;
