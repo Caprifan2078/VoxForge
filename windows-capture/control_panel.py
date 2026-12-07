@@ -10,15 +10,19 @@ PRESETS = {"Глубокий бас": (-50,-30,0,0), "Светлый голос"
            "Робот": (-20,-10,0,1), "Рация": (0,0,0,2), "Призрак": (-30,-40,0,6)}
 
 class Panel:
-    def __init__(self, root, folder):
+    def __init__(self, root, folder, client_factory=Client):
         self.root = root
         self.folder = folder
         self.client = None
+        self.client_factory = client_factory
+        self.finishing = False
+        self.connected = False
+        self.armed = False
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.busy = False
         self.closing = False
         root.title("VoxForge — лаборатория APO")
-        root.minsize(460, 300)
+        root.minsize(460, 340)
         frame = ttk.Frame(root, padding=18)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text="Проверка управления голосом", font=("Segoe UI", 14, "bold")).pack(anchor="w")
@@ -36,13 +40,20 @@ class Panel:
             self.buttons.append(btn)
         ttk.Label(frame, textvariable=self.status, wraplength=430).pack(anchor="w", pady=10)
         root.protocol("WM_DELETE_WINDOW", self.close)
+        self.sync_buttons()
+
+    def sync_buttons(self):
+        enabled = not self.busy and not self.closing
+        for button, allowed in zip(self.buttons, (True, self.connected, self.connected and self.armed)):
+            button.configure(state="normal" if enabled and allowed else "disabled")
+        self.select.configure(state="readonly" if enabled else "disabled")
 
     def submit(self, fn):
         if self.busy or self.closing:
             return
         self.busy = True
-        for b in self.buttons:
-            b.configure(state="disabled")
+        self.sync_buttons()
+        self.status.set("Проверка…")
         job = self.pool.submit(fn)
         def poll():
             if not job.done():
@@ -53,19 +64,24 @@ class Panel:
                 self.status.set(job.result())
             except Exception as exc:
                 self.status.set("Ошибка: " + str(exc))
+            self.connected = bool(self.client and not self.client.closed)
+            self.armed = bool(self.connected and self.client.armed)
+            self.sync_buttons()
             if self.closing:
                 self.finish_close()
-            else:
-                for b in self.buttons:
-                    b.configure(state="normal")
         self.root.after(40, poll)
 
     def connect(self):
         def work():
             if self.client:
                 self.client.close()
-            self.client = Client(self.folder).open()
-            self.client.measure()
+            self.client = self.client_factory(self.folder)
+            try:
+                self.client.open()
+                self.client.measure()
+            except Exception:
+                self.client.close()
+                raise
             return "Подключено. Обработка выключена."
         self.submit(work)
 
@@ -96,11 +112,17 @@ class Panel:
         self.submit(work)
 
     def close(self):
+        if self.closing:
+            return
         self.closing = True
+        self.sync_buttons()
         if not self.busy:
             self.finish_close()
 
     def finish_close(self):
+        if self.finishing:
+            return
+        self.finishing = True
         job = self.pool.submit(lambda: self.client.close() if self.client else None)
         def poll():
             if not job.done():
