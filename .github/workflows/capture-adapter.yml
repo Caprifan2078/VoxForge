@@ -2,7 +2,7 @@ name: Windows capture DSP adapter lab
 on:
   push:
     branches: ['lab/windows-capture-dsp-adapter-20261207']
-    paths: ['android-lab/native/**', '.github/workflows/capture-adapter.yml']
+    paths: ['android-lab/native/**', 'windows-capture/**', '.github/workflows/capture-adapter.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,8 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
-      - run: cmake -S android-lab/native -B build-adapter -DCMAKE_BUILD_TYPE=Release && cmake --build build-adapter --target vox_capture_adapter_test --parallel 2
-      - run: ctest --test-dir build-adapter -R '^capture_adapter$' --verbose
+      - run: cmake -S windows-capture -B build-adapter -DCMAKE_BUILD_TYPE=Release && cmake --build build-adapter --target vox_capture_adapter_test vox_capture_host_test --parallel 2
+      - run: ctest --test-dir build-adapter -R '^capture_(adapter|host) --verbose
   windows:
     runs-on: windows-latest
     timeout-minutes: 15
@@ -28,6 +28,24 @@ jobs:
       - shell: msys2 {0}
         run: |
           VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
-          cmake -S android-lab/native -B build-adapter -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-adapter --target vox_capture_adapter_test --parallel 2
+          cmake -S windows-capture -B build-adapter -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-adapter --target vox_capture_adapter_test vox_capture_host_test --parallel 2
           ctest --test-dir build-adapter -R '^capture_adapter$' --verbose
+ --verbose
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja git
+      - shell: msys2 {0}
+        run: |
+          VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
+          cmake -S windows-capture -B build-adapter -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-adapter --target vox_capture_adapter_test vox_capture_host_test --parallel 2
+          ctest --test-dir build-adapter -R '^capture_(adapter|host) --verbose
+ --verbose

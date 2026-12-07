@@ -9,3 +9,5 @@ References:
 - https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings
 
 Audit: all 12 modes, explicit silence/tails, missing buffers and 1,200 ten-millisecond callbacks per mode. Counts replaceable global C++ allocation calls on the processing thread (not C malloc, library-private allocation or OS calls); reports p95, max and 10 ms overruns, without claiming hard realtime scheduling on shared CI. Passing is necessary but not sufficient for an APO.
+
+The experimental `windows-capture` shared library now exposes a versioned C ABI to a future host: explicit mono float 48 kHz negotiation, maximum 4,096 frames per call, atomic packed controls, and terminal stop requiring recreation. Processing must have one owner thread; destruction must wait for all callers. Stop cannot recall already submitted host buffers; no microphone is opened and no COM object or endpoint is registered. A bad oversized packet is rejected without touching its buffer; the host must discard it. Other valid-sized errors return silence. CI exercises the actual shared library, not Windows audio engine integration.
