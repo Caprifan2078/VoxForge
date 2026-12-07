@@ -10,7 +10,16 @@ class RouteBuffer {
     const void* adapter_=nullptr;
     const void* render_=nullptr;
     const void* capture_=nullptr;
-    void clear() noexcept {head_=count_=0;}
+    // Erase occupied slots, not only their indices. Consumed slots are
+    // cleared in pull; this is in-memory hygiene, not a forensic wipe.
+    void clear() noexcept {
+        while(count_){
+            const unsigned src=head_*4;
+            for(unsigned j=0;j<4;++j)data_[src+j]=0;
+            head_=(head_+1)%capacity;--count_;
+        }
+        head_=0;
+    }
     bool active(const void* adapter) const noexcept {
         return adapter&&adapter==adapter_&&render_&&capture_;
     }
@@ -46,7 +55,10 @@ public:
         return frames;
     }
     unsigned pull(const void* adapter,const void* stream,unsigned char* dst,unsigned bytes) noexcept {
-        if(!dst||bytes%8||bytes/8>capacity)return 0; // caller must handle invalid packet
+        if(!dst||bytes%8||bytes/8>capacity){
+            if(active(adapter)&&stream==capture_)clear();
+            return 0; // caller must handle invalid packet
+        }
         for(unsigned i=0;i<bytes;++i)dst[i]=0;
         if(!active(adapter)||stream!=capture_)return 0;
         const unsigned frames=bytes/8;
@@ -56,6 +68,7 @@ public:
             // Exact sign-preserving PCM16->PCM32 conversion by byte placement.
             dst[i*8+2]=data_[src];dst[i*8+3]=data_[src+1];
             dst[i*8+6]=data_[src+2];dst[i*8+7]=data_[src+3];
+            for(unsigned j=0;j<4;++j)data_[src+j]=0;
             head_=(head_+1)%capacity;--count_;
         }
         return available;
