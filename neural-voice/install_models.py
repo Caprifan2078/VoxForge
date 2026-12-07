@@ -32,6 +32,7 @@ def read_limited(stream,limit,cancel):
         chunk=stream.read(min(65536,limit+1-len(result)))
         if not chunk:break
         result.extend(chunk)
+    check(cancel)
     if len(result)>limit:raise RuntimeError("Oversized metadata")
     return bytes(result)
 
@@ -48,6 +49,7 @@ def hash_file(path,digest,cancel,progress):
             n+=len(chunk)
             if n>size:return False
             h.update(chunk);progress({"phase":"model_verify","file":path.name,"done":n,"total":size})
+    check(cancel)
     return n==size and h.hexdigest()==digest
 
 def local_verified(dest,cancel,progress):
@@ -64,23 +66,40 @@ def local_verified(dest,cancel,progress):
     except (OSError,ValueError,RuntimeError):return False
     return all(hash_file(dest/Path(name).name,digest,cancel,progress) for name,digest in FILES.items())
 
+def write_atomic(path,data,cancel):
+    # Publish complete metadata only; keep the previous file on write failure.
+    check(cancel)
+    fd,tmp=tempfile.mkstemp(dir=path.parent,suffix=".part")
+    try:
+        with os.fdopen(fd,"wb") as out:
+            out.write(data);out.flush();os.fsync(out.fileno())
+        check(cancel)
+        os.replace(tmp,path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
 def install(dest,*,cancel=lambda:False,progress=lambda _:None):
     dest=Path(dest);dest.mkdir(parents=True,exist_ok=True)
     check(cancel)
     if local_verified(dest,cancel,progress):
+        check(cancel)
         progress({"phase":"model_ready","offline":True});return {"offline":True}
     progress({"phase":"model_metadata"})
     with urllib.request.urlopen("https://huggingface.co/api/models/"+REPO+"?blobs=true",timeout=30) as response:
         meta=json.loads(read_limited(response,2*1024*1024,cancel))
-    if meta.get("id")!=REPO:raise RuntimeError("Unexpected repository")
+    if not isinstance(meta,dict) or meta.get("id")!=REPO:raise RuntimeError("Unexpected repository")
     revision=meta["sha"]
     if not isinstance(revision,str) or not re.fullmatch(r"[a-f0-9]{40,64}",revision):raise RuntimeError("Invalid model revision")
     siblings={f["rfilename"]:f for f in meta["siblings"]}
+    planned=[]
     for name,prefix in FILES.items():
         f=siblings[name];digest=f.get("lfs",{}).get("sha256","")
         if len(digest)!=64 or digest!=prefix:raise RuntimeError("Published model revision changed: "+name)
         size=f.get("size") or f.get("lfs",{}).get("size")
         if not isinstance(size,int) or not 0<size<100_000_000:raise RuntimeError("Unexpected model size")
+        planned.append((name,digest,size))
+    # Validate the entire manifest before replacing any model.
+    for name,digest,size in planned:
         target=dest/Path(name).name
         if target.is_file() and target.stat().st_size==size and hash_file(target,digest,cancel,progress):continue
         check(cancel)
@@ -116,13 +135,13 @@ def install(dest,*,cancel=lambda:False,progress=lambda _:None):
         if len(model_card)>131072:raise RuntimeError("Model card too large")
         if card.get("license")!="mit" and b"MIT License" not in model_card:
             raise RuntimeError("Model license not confirmed")
-        (dest/"MODEL_CARD.md").write_bytes(model_card)
+        write_atomic(dest/"MODEL_CARD.md",model_card,cancel)
         license_url="https://raw.githubusercontent.com/myshell-ai/OpenVoice/main/LICENSE"
     with urllib.request.urlopen(license_url,timeout=30) as src:
         notice=read_limited(src,65536,cancel)
     check(cancel)
     validate_license(notice)
-    (dest/"LICENSE.txt").write_bytes(notice)
-    (dest/"provenance.json").write_text(json.dumps({"repository":REPO,"revision":revision,"license_url":license_url,"files":{k:siblings[k].get("lfs",{}).get("sha256") for k in FILES}},indent=2))
+    write_atomic(dest/"LICENSE.txt",notice,cancel)
+    write_atomic(dest/"provenance.json",json.dumps({"repository":REPO,"revision":revision,"license_url":license_url,"files":FILES},indent=2).encode("utf-8"),cancel)
     progress({"phase":"model_ready","offline":False});return {"offline":False}
 if __name__=="__main__":install(sys.argv[1] if len(sys.argv)>1 else "models/openvoice")
