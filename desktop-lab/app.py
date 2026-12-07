@@ -771,7 +771,11 @@ class App:
     def quit(self):
         if self.clip_job is not None:
             self.closing_clip=True;self.clip_cancel.set()
-            self.stop();self.status.set("Отмена загрузки WAV перед закрытием.");return
+            # Stop the audition too, if both bounded operations are pending.
+            if self.audition_cancel is not None:self.audition_cancel.set()
+            try:self.stop()
+            finally:self.status.set("Отмена загрузки WAV перед закрытием.")
+            return
         if self.wav_job is not None:
             self.close_after_wav=True
             if getattr(self,"audition_cancel",None) is not None:self.audition_cancel.set()

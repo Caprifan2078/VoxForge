@@ -81,9 +81,29 @@ class ModePaths(unittest.TestCase):
         def stop():
             events.append("stop")
             raise RuntimeError("UI cleanup failed")
-        app=SimpleNamespace(wav_job=None,stop=stop,root=SimpleNamespace(destroy=lambda:events.append("destroy")))
+        app=SimpleNamespace(clip_job=None,wav_job=None,stop=stop,root=SimpleNamespace(destroy=lambda:events.append("destroy")))
         with self.assertRaisesRegex(RuntimeError,"UI cleanup failed"):scope["quit"](app)
         self.assertEqual(events,["stop","destroy"])
+
+    def test_clip_load_close_cancels_and_releases_audio(self):
+        from types import SimpleNamespace
+        tree=ast.parse((ROOT/"desktop-lab/app.py").read_text(encoding="utf-8"))
+        nodes=[m for n in tree.body if isinstance(n,ast.ClassDef)
+               for m in n.body if isinstance(m,ast.FunctionDef) and m.name in ("quit","poll_clip")]
+        scope={};exec(compile(ast.Module(body=nodes,type_ignores=[]),"app.py","exec"),scope)
+        events=[]
+        app=SimpleNamespace(clip_job=SimpleNamespace(done=lambda:True),
+            clip_cancel=SimpleNamespace(set=lambda:events.append("cancel")),
+            closing_clip=False,wav_job=None,audition_cancel=None,stop=lambda:events.append("stop"),
+            status=SimpleNamespace(set=lambda _:None),
+            root=SimpleNamespace(destroy=lambda:events.append("destroy")))
+        app.quit=lambda:scope["quit"](app)
+        app.quit()
+        self.assertEqual(events,["cancel","stop"])
+        self.assertTrue(app.closing_clip)
+        scope["poll_clip"](app,"unused","old")
+        self.assertEqual(events,["cancel","stop","stop","destroy"])
+        self.assertIsNone(app.clip_job)
 
     def test_both_modes(self):
         for path in (ROOT/"desktop-lab/app.py",ROOT/"neural-voice/studio.py"):

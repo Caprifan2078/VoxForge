@@ -80,3 +80,5 @@ Move soundboard WAV loading/resampling off Tk into a bounded cancellable worker;
 
 ## Performance: Android 0.15
 Catalog paint caches selected/enabled/favorite state, rebuilds only changed card styling; instrumentation verifies 46 initial, two changed, zero repeat, disabled-state repaint. Filtering avoids redundant visibility/text updates. Silero reuses three input tensors backed by direct buffers across an analysis instead of constructing them per 32ms window; exact FIR order retained with clipped loop limits, recurrent output copied into existing input state. Model reads into one exact-size array with cancellation and oversize rejection. UI separates model preparation from inference. Existing real-model deterministic and emulator regressions required; no physical speed claim before timing. Prior 0.14 full CI 47817152177 succeeded.
+
+First Classic performance run 47820195979: native DSP and 26 feature tests passed, 44.1k->48k one-second resample 174.87ms fallback vs 84.56ms sumprod; path/lifecycle regression fixture lacked new clip_job attribute. Updated fixture and added close-during-load/cancel-between-render-blocks tests; rerun required.

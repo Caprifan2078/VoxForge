@@ -475,6 +475,17 @@ class DesktopDSP(unittest.TestCase):
             with self.assertRaises(ValueError):
                 quick_audition(LIB,fast,None,1,source,None,1,lambda:False,audio=audio,
                     comparison=("Bass",10,-7,-3,0,0))
+    def test_render_cancel_between_blocks(self):
+        from live import render_clip
+        data=bytes(48000*2)
+        calls=0
+        def cancel():
+            nonlocal calls
+            calls+=1
+            return calls>=4
+        with self.assertRaises(InterruptedError):
+            render_clip(LIB,data,("Original",0,0,0,0,0),cancel=cancel)
+        self.assertEqual(calls,4)
     def test_close(self):
         engine=Engine(LIB,0);engine.close();engine.close()
         with self.assertRaises(RuntimeError):engine.process(bytes(960),bytearray(960),1)
