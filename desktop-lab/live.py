@@ -247,11 +247,14 @@ def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=
     if source is None:
         check()
         audio.check_input_settings(device=mic,channels=1,dtype="int16",samplerate=RATE)
+        check()
+        if cancel():raise InterruptedError("Тест отменён")
         parts=[]
         with audio.RawInputStream(device=mic,channels=1,dtype="int16",samplerate=RATE,blocksize=FRAME) as stream:
             for _ in range(300):
                 if cancel():stream.abort();raise InterruptedError("Тест отменён")
                 data,overflow=stream.read(FRAME)
+                if cancel():stream.abort();raise InterruptedError("Тест отменён")
                 if overflow or len(data)!=FRAME*2:raise RuntimeError("Сбой записи микрофона")
                 parts.append(bytes(data))
         pcm=b"".join(parts)
@@ -272,6 +275,7 @@ def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=
     try:audio.check_output_settings(device=output,channels=1,dtype="int16",samplerate=RATE)
     except audio.PortAudioError:
         channels=2;audio.check_output_settings(device=output,channels=2,dtype="int16",samplerate=RATE)
+    check()
     if cancel():raise InterruptedError("Тест отменён")
     with audio.RawOutputStream(device=output,channels=channels,dtype="int16",samplerate=RATE,blocksize=FRAME) as stream:
         for i in range(0,len(result),FRAME*2):
@@ -280,7 +284,9 @@ def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=
             if channels==2:
                 mono=array.array("h",block)
                 block=array.array("h",(v for v in mono for _ in range(2))).tobytes()
-            if stream.write(block):raise RuntimeError("Сбой воспроизведения")
+            underflow=stream.write(block)
+            if cancel():stream.abort();raise InterruptedError("Тест отменён")
+            if underflow:raise RuntimeError("Сбой воспроизведения")
     report={"seconds":len(pcm)/2/RATE,"input_peak":peak}
     if comparison is not None:report["comparison_seconds"]=len(result)/2/RATE
     return report

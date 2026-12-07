@@ -21,6 +21,7 @@ jobs:
       - run: python3 desktop-lab/test_native.py build-desktop/voxdesktop.so
       - run: python3 desktop-lab/test_features.py
       - run: python3 desktop-lab/test_mode_paths.py
+      - run: python3 desktop-lab/test_audition.py
       - run: python3 -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py
       - run: sudo apt-get update -q && sudo apt-get install -y espeak-ng
       - run: espeak-ng -v ru -s 150 -w test-voice.wav 'Это тестовая запись. Сравните обычный голос и выбранный эффект.'
@@ -53,6 +54,7 @@ jobs:
       - run: python desktop-lab/test_native.py build-desktop/voxdesktop.dll
       - run: python desktop-lab/test_features.py
       - run: python desktop-lab/test_mode_paths.py
+      - run: python desktop-lab/test_audition.py
       - run: python -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py
       - uses: actions/download-artifact@v4
         with:
