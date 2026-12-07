@@ -1,0 +1,54 @@
+name: VoxForge complete Windows kit
+on:
+  push:
+    branches: ['fix/windows-classic-discord-picker-20261207']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  classic:
+    uses: ./.github/workflows/desktop-lab.yml
+  neural:
+    uses: ./.github/workflows/neural-voice.yml
+  bundle:
+    needs: [classic, neural]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-LIVE-Windows-x64
+          path: classic
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Neural-Windows-x64
+          path: neural
+      - name: Verify and combine both tested packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path kit | Out-Null
+          Expand-Archive classic/VoxForge-LIVE-Windows-x64.zip kit
+          Expand-Archive neural/VoxForge-Neural-Windows-x64.zip kit
+          foreach ($name in @('LIVE','Neural')) {
+            if (-not (Test-Path "kit/VoxForge-$name/VoxForge-$name.exe")) { throw "Missing $name executable" }
+          }
+          @'
+          @echo off
+          cd /d "%~dp0VoxForge-LIVE"
+          start "" "VoxForge-LIVE.exe"
+          '@ | Set-Content kit/Start-VoxForge.cmd -Encoding ascii
+          @'
+          Extract the entire kit. Start Start-VoxForge.cmd (Classic, local DSP, no AI conversion).
+          Switch to Neural Studio using the header button. Keep both folders together.
+          Discord requires a compatible virtual audio device installed separately. No driver is bundled.
+          Experimental unsigned build. Hardware playback/Discord not verified by CI.
+          '@ | Set-Content kit/START.txt -Encoding utf8
+          Compress-Archive -Path kit/* -DestinationPath VoxForge-Complete-Windows-x64.zip
+          Get-FileHash VoxForge-Complete-Windows-x64.zip -Algorithm SHA256 | Format-List | Out-File SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Complete-Windows-x64
+          path: |
+            VoxForge-Complete-Windows-x64.zip
+            SHA256.txt
+          if-no-files-found: error
