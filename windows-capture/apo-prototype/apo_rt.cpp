@@ -51,15 +51,33 @@ UINT32 supportedChannels(IAudioMediaType* type) {
 }
 constexpr GUID labClsid={0x9a2b8541,0x1637,0x47d3,{0x96,0x42,0x27,0x13,0x9c,0x43,0x8e,0xc2}};
 // Voice transformation has no dedicated standard Windows effect GUID.
+// Microsoft AUDIO_SIGNALPROCESSINGMODE_RAW; never enable a voice effect in raw mode.
+constexpr GUID rawModeId={0x9e90ea20,0xb493,0x4fd1,{0xa1,0xa8,0x7e,0x13,0x61,0xa9,0x56,0xcf}};
 constexpr GUID voiceEffectId={0x8be4c744,0xaf69,0x45dc,{0x8a,0x1c,0x5b,0x11,0x79,0xc0,0x44,0x21}};
-class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjectRT,public IAudioProcessingObjectConfiguration,public IVoxLabVoiceControl,public IAudioSystemEffects2 {
+class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjectRT,public IAudioProcessingObjectConfiguration,public IVoxLabVoiceControl,public IAudioSystemEffects3 {
     const Api api_;
     HMODULE ownedModule_=nullptr;
     std::atomic<ULONG> refs_{1};
     void* host_=nullptr;
     UINT32 maximum_=0,channels_=0;
     bool initialized_=false;
-    bool discoveryOnly_=false;
+    bool discoveryOnly_=false,systemMode_=false,rawMode_=false;
+    // Legacy direct lab stays silent until armed. CAPX experiment defaults to dry.
+    std::atomic<unsigned> systemControl_{0}; // 0=unarmed/dry, 1=armed/dry, 3=armed/wet
+    static_assert(std::atomic<unsigned>::is_always_lock_free,"RT state must be lock-free");
+    std::array<float,2880*2> dryDelay_{};
+    std::array<float,4096*2> dryPacket_{};
+    UINT32 dryPos_=0;
+    void clearDry() noexcept {dryDelay_.fill(0.f);dryPacket_.fill(0.f);dryPos_=0;}
+    void delayDry(const float* in,UINT32 frames,bool silent) noexcept {
+        const UINT32 span=2880*channels_,samples=frames*channels_;
+        for(UINT32 i=0;i<samples;++i){
+            float v=silent?0.f:in[i];
+            dryPacket_[i]=dryDelay_[dryPos_];
+            dryDelay_[dryPos_]=std::isfinite(v)?v:0.f;
+            if(++dryPos_==span)dryPos_=0;
+        }
+    }
     std::mutex controlMutex_; // Non-RT methods only; never acquired in APOProcess.
     bool armed_=false;
     HANDLE effectsEvent_=nullptr; // Owned duplicate, control thread only.
@@ -70,7 +88,7 @@ class Prototype final:public IAudioProcessingObject,public IAudioProcessingObjec
     static bool validVoice(int p,int f,int m,int e){return p>=-120&&p<=120&&f>=-60&&f<=60&&m>=0&&m<=100&&e>=0&&e<=12;}
     bool configureNew(void* h){
         if(!api_.configure(h,pitch_,formant_,mix_,effect_))return false;
-        if(!armed_||faulted_.load(std::memory_order_acquire))api_.stop(h);
+        if((!systemMode_&&!armed_)||faulted_.load(std::memory_order_acquire))api_.stop(h);
         return true;
     }
     ~Prototype(){
@@ -89,6 +107,8 @@ public:
             *out=static_cast<IAudioProcessingObjectRT*>(this);
         else if(iid==__uuidof(IAudioProcessingObjectConfiguration))
             *out=static_cast<IAudioProcessingObjectConfiguration*>(this);
+        else if(iid==__uuidof(IAudioSystemEffects3))
+            *out=static_cast<IAudioSystemEffects3*>(this);
         else if(iid==__uuidof(IAudioSystemEffects2))
             *out=static_cast<IAudioSystemEffects2*>(this);
         else if(iid==__uuidof(IAudioSystemEffects))
@@ -114,7 +134,7 @@ public:
             return HRESULT_FROM_WIN32(GetLastError());
         }
         GUID* list=nullptr;
-        if(armed_&&!discoveryOnly_){
+        if(!rawMode_&&!discoveryOnly_&&(systemMode_?systemControl_.load(std::memory_order_acquire)==3:armed_)){
             list=static_cast<GUID*>(CoTaskMemAlloc(sizeof(GUID)));
             if(!list){if(copy)CloseHandle(copy);return E_OUTOFMEMORY;}
             *list=voiceEffectId;
@@ -122,12 +142,46 @@ public:
         if(effectsEvent_)CloseHandle(effectsEvent_);
         effectsEvent_=copy;*effects=list;*count=list?1:0;return S_OK;
     }
+    HRESULT STDMETHODCALLTYPE GetControllableSystemEffectsList(AUDIO_SYSTEMEFFECT** effects,UINT* count,HANDLE event) override {
+        if(effects)*effects=nullptr;
+        if(count)*count=0;
+        if(!effects||!count)return E_POINTER;
+        std::lock_guard<std::mutex> guard(controlMutex_);
+        if(!initialized_)return E_UNEXPECTED;
+        HANDLE copy=nullptr;
+        if(event&&!DuplicateHandle(GetCurrentProcess(),event,GetCurrentProcess(),&copy,
+                                   EVENT_MODIFY_STATE,FALSE,0))return HRESULT_FROM_WIN32(GetLastError());
+        AUDIO_SYSTEMEFFECT* list=nullptr;
+        if(systemMode_&&!rawMode_){
+            list=static_cast<AUDIO_SYSTEMEFFECT*>(CoTaskMemAlloc(sizeof(AUDIO_SYSTEMEFFECT)));
+            if(!list){if(copy)CloseHandle(copy);return E_OUTOFMEMORY;}
+            const bool fault=faulted_.load(std::memory_order_acquire);
+            list->id=voiceEffectId;
+            list->canSetState=armed_&&!discoveryOnly_&&!fault;
+            list->state=systemControl_.load(std::memory_order_acquire)==3&&!fault?
+                AUDIO_SYSTEMEFFECT_STATE_ON:AUDIO_SYSTEMEFFECT_STATE_OFF;
+        }
+        if(effectsEvent_)CloseHandle(effectsEvent_);
+        effectsEvent_=copy;*effects=list;*count=list?1:0;return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetAudioSystemEffectState(GUID id,AUDIO_SYSTEMEFFECT_STATE state) override {
+        std::lock_guard<std::mutex> guard(controlMutex_);
+        if(!IsEqualGUID(id,voiceEffectId))return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        if(state!=AUDIO_SYSTEMEFFECT_STATE_OFF&&state!=AUDIO_SYSTEMEFFECT_STATE_ON)return E_INVALIDARG;
+        if(!initialized_||!systemMode_||rawMode_||discoveryOnly_)return E_UNEXPECTED;
+        if(state==AUDIO_SYSTEMEFFECT_STATE_ON&&(!armed_||faulted_.load(std::memory_order_acquire)))return E_UNEXPECTED;
+        const unsigned desired=armed_?(state==AUDIO_SYSTEMEFFECT_STATE_ON?3u:1u):0u;
+        if(systemControl_.exchange(desired,std::memory_order_acq_rel)!=desired)notifyEffects();
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE Arm(INT p,INT f,INT m,INT e) override {
         std::lock_guard<std::mutex> guard(controlMutex_);
-        if(!initialized_||discoveryOnly_||host_)return E_UNEXPECTED;
+        if(!initialized_||discoveryOnly_||rawMode_||host_)return E_UNEXPECTED;
         if(!validVoice(p,f,m,e))return E_INVALIDARG;
         pitch_=p;formant_=f;mix_=m;effect_=e;faulted_.store(false,std::memory_order_release);
-        const bool changed=!armed_;armed_=true;if(changed)notifyEffects();return S_OK;
+        const bool changed=!armed_||(systemMode_&&systemControl_.load()!=3);
+        armed_=true;if(systemMode_)systemControl_.store(3,std::memory_order_release);
+        if(changed)notifyEffects();return S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetVoice(INT p,INT f,INT m,INT e) override {
         std::lock_guard<std::mutex> guard(controlMutex_);
@@ -138,7 +192,10 @@ public:
     }
     HRESULT STDMETHODCALLTYPE StopVoice() override {
         std::lock_guard<std::mutex> guard(controlMutex_);
-        const bool changed=armed_;armed_=false;if(host_)api_.stop(host_);if(changed)notifyEffects();return S_OK;
+        const bool changed=armed_;armed_=false;
+        if(systemMode_)systemControl_.store(0,std::memory_order_release);
+        else if(host_)api_.stop(host_);
+        if(changed)notifyEffects();return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Initialize(UINT32 size,BYTE* data) override {
         std::lock_guard<std::mutex> guard(controlMutex_);
@@ -157,6 +214,7 @@ public:
             std::memcpy(&payload,data,sizeof(payload));
             if(payload.InitializeForDiscoveryOnly!=TRUE&&payload.InitializeForDiscoveryOnly!=FALSE)return E_INVALIDARG;
             discovery=payload.InitializeForDiscoveryOnly==TRUE;
+            systemMode_=true;rawMode_=IsEqualGUID(payload.AudioProcessingMode,rawModeId);
         }else if(size==sizeof(APOInitSystemEffects2)){
             APOInitSystemEffects2 payload{};
             std::memcpy(&payload,data,sizeof(payload));
@@ -178,12 +236,12 @@ public:
         auto h=api_.create(4,48000,channels_,maximum_);
         if(!h)return E_OUTOFMEMORY;
         if(!configureNew(h)){api_.destroy(h);return E_FAIL;}
-        api_.destroy(host_);host_=h;return S_OK;
+        api_.destroy(host_);host_=h;clearDry();return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetLatency(HNSTIME* time) override {
         if(!time)return E_POINTER;
         // Fast mode (2400 samples) plus adapter (480); 100 ns units.
-        *time=600000;return S_OK;
+        *time=rawMode_?0:600000;return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetInputChannelCount(UINT32* channels) override {
         if(!channels)return E_POINTER;
@@ -233,14 +291,14 @@ public:
            b.u32MaxFrameCount<a.u32MaxFrameCount||b.u32MaxFrameCount>4096)return E_INVALIDARG;
         auto h=api_.create(4,48000,channels,a.u32MaxFrameCount);
         if(!h)return E_OUTOFMEMORY;
-        // Unarmed instances are deliberately silent in this isolated lab.
+        // Legacy lab is silent; CAPX experiment uses aligned dry bypass.
         if(!configureNew(h)){api_.destroy(h);return E_FAIL;}
-        host_=h;maximum_=a.u32MaxFrameCount;channels_=channels;return S_OK;
+        host_=h;maximum_=a.u32MaxFrameCount;channels_=channels;clearDry();return S_OK;
     }
     HRESULT STDMETHODCALLTYPE UnlockForProcess() override {
         std::lock_guard<std::mutex> guard(controlMutex_);
         if(!host_)return E_UNEXPECTED;
-        api_.destroy(host_);host_=nullptr;maximum_=0;channels_=0;return S_OK;
+        api_.destroy(host_);host_=nullptr;maximum_=0;channels_=0;clearDry();return S_OK;
     }
     UINT32 STDMETHODCALLTYPE CalcInputFrames(UINT32 output) override{return output;}
     UINT32 STDMETHODCALLTYPE CalcOutputFrames(UINT32 input) override{return input;}
@@ -266,8 +324,34 @@ public:
         auto* input=reinterpret_cast<const float*>(src.pBuffer);
         if(!output){fault();return;}
         const bool silent=src.u32BufferFlags==BUFFER_SILENT;
-        const bool ok=api_.process(host_,input,output,n,silent?1:0)!=0;
-        if(!ok){fault();std::fill_n(output,n*channels_,0.f);}
+        if(systemMode_){
+            const auto count=n*channels_;
+            if(!silent&&!input)fault();
+            if(faulted_.load(std::memory_order_acquire)){
+                std::fill_n(output,count,0.f);
+            }else if(rawMode_){
+                if(silent)std::fill_n(output,count,0.f);
+                else {std::memmove(output,input,count*sizeof(float));
+                      for(UINT32 i=0;i<count;++i)if(!std::isfinite(output[i]))output[i]=0.f;}
+            }else{
+                const auto state=systemControl_.load(std::memory_order_acquire);
+                // Keep dry delay aligned even when wet output is selected.
+                delayDry(input,n,silent);
+                // Keep an explicitly armed DSP warm during OFF, but do not
+                // run DSP on unarmed microphone audio.
+                if((state&1u)&&!api_.process(host_,input,output,n,silent?1:0))fault();
+                if(state!=3)std::copy_n(dryPacket_.data(),count,output);
+                // A concurrent state change is silent for this packet, not
+                // an unexpected dry/processed voice. Already delivered audio
+                // cannot be recalled.
+                if(faulted_.load(std::memory_order_acquire)||
+                   state!=systemControl_.load(std::memory_order_acquire))
+                    std::fill_n(output,count,0.f);
+            }
+        }else{
+            const bool ok=api_.process(host_,input,output,n,silent?1:0)!=0;
+            if(!ok){fault();std::fill_n(output,n*channels_,0.f);}
+        }
         dst.u32ValidFrameCount=n;
         dst.u32BufferFlags=std::all_of(output,output+n*channels_,[](float v){return v==0.f;})?BUFFER_SILENT:BUFFER_VALID;
     }
@@ -303,7 +387,7 @@ public:
         if(!out)return E_POINTER;*out=nullptr;
         if(outer)return CLASS_E_NOAGGREGATION;
         if(iid!=__uuidof(IUnknown)&&iid!=__uuidof(IAudioProcessingObject)&&
-           iid!=__uuidof(IAudioProcessingObjectRT)&&iid!=__uuidof(IAudioProcessingObjectConfiguration)&&iid!=__uuidof(IVoxLabVoiceControl)&&iid!=__uuidof(IAudioSystemEffects)&&iid!=__uuidof(IAudioSystemEffects2))return E_NOINTERFACE;
+           iid!=__uuidof(IAudioProcessingObjectRT)&&iid!=__uuidof(IAudioProcessingObjectConfiguration)&&iid!=__uuidof(IVoxLabVoiceControl)&&iid!=__uuidof(IAudioSystemEffects)&&iid!=__uuidof(IAudioSystemEffects2)&&iid!=__uuidof(IAudioSystemEffects3))return E_NOINTERFACE;
         HMODULE m=loadSibling();
         if(!m){auto err=GetLastError();return HRESULT_FROM_WIN32(err?err:ERROR_MOD_NOT_FOUND);}
         Api api;
@@ -501,6 +585,80 @@ bool run(IAudioProcessingObject* p,IAudioMediaType* good,IAudioMediaType* bad){
     };
     return test();
 }
+// Real SDK control and processing interfaces, synthetic host only.
+bool runCapx(IAudioProcessingObject* p,IAudioMediaType* fmt,bool raw){
+    if(!p)return false;
+    ComPtr<IAudioProcessingObject> owner(p);
+    auto fail=[](int line){std::printf("CAPX assertion failed at line %d\n",line);return false;};
+    const UINT32 channels=supportedChannels(fmt),samples=480*channels;
+    IAudioSystemEffects3* fx0=nullptr;IVoxLabVoiceControl* v0=nullptr;
+    IAudioProcessingObjectConfiguration* c0=nullptr;IAudioProcessingObjectRT* rt0=nullptr;
+    if(FAILED(p->QueryInterface(__uuidof(IAudioSystemEffects3),reinterpret_cast<void**>(&fx0))))return fail(__LINE__);
+    ComPtr<IAudioSystemEffects3> fx(fx0);
+    if(FAILED(p->QueryInterface(__uuidof(IVoxLabVoiceControl),reinterpret_cast<void**>(&v0))))return fail(__LINE__);
+    ComPtr<IVoxLabVoiceControl> voice(v0);
+    if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObjectConfiguration),reinterpret_cast<void**>(&c0))))return fail(__LINE__);
+    ComPtr<IAudioProcessingObjectConfiguration> cfg(c0);
+    if(FAILED(p->QueryInterface(__uuidof(IAudioProcessingObjectRT),reinterpret_cast<void**>(&rt0))))return fail(__LINE__);
+    ComPtr<IAudioProcessingObjectRT> rt(rt0);
+    APOInitSystemEffects3 init{};init.APOInit.cbSize=sizeof(init);init.APOInit.clsid=labClsid;
+    if(raw)init.AudioProcessingMode=rawModeId;
+    if(FAILED(p->Initialize(sizeof(init),reinterpret_cast<BYTE*>(&init))))return fail(__LINE__);
+    HNSTIME latency=0;
+    if(FAILED(p->GetLatency(&latency))||latency!=(raw?0:600000))return fail(__LINE__);
+    struct CloseEvent{void operator()(void* h)const noexcept{if(h)CloseHandle(h);}};
+    std::unique_ptr<void,CloseEvent> event(CreateEventW(nullptr,FALSE,FALSE,nullptr));
+    if(!event)return fail(__LINE__);
+    auto list=[&](bool on,bool controllable){
+        AUDIO_SYSTEMEFFECT* items=nullptr;UINT count=99;
+        auto hr=fx->GetControllableSystemEffectsList(&items,&count,event.get());
+        bool ok=SUCCEEDED(hr)&&(raw?(count==0&&!items):(count==1&&items&&
+            IsEqualGUID(items->id,voiceEffectId)&&!!items->canSetState==controllable&&
+            items->state==(on?AUDIO_SYSTEMEFFECT_STATE_ON:AUDIO_SYSTEMEFFECT_STATE_OFF)));
+        CoTaskMemFree(items);return ok;
+    };
+    if(!list(false,false)||fx->SetAudioSystemEffectState(voiceEffectId,AUDIO_SYSTEMEFFECT_STATE_ON)!=E_UNEXPECTED)return fail(__LINE__);
+    if(raw&&voice->Arm(-50,-30,0,0)!=E_UNEXPECTED)return fail(__LINE__);
+    APO_CONNECTION_DESCRIPTOR desc{};desc.pFormat=fmt;desc.u32MaxFrameCount=480;
+    APO_CONNECTION_DESCRIPTOR* ptr=&desc;
+    if(FAILED(cfg->LockForProcess(1,&ptr,1,&ptr)))return fail(__LINE__);
+    std::array<float,960> x{},y{};
+    for(UINT32 i=0;i<samples;++i)x[i]=.25f*std::sin(float(i+1)*.063f);
+    APO_CONNECTION_PROPERTY src{},dst{};src.pBuffer=reinterpret_cast<UINT_PTR>(x.data());
+    dst.pBuffer=reinterpret_cast<UINT_PTR>(y.data());src.u32ValidFrameCount=480;src.u32BufferFlags=BUFFER_VALID;
+    APO_CONNECTION_PROPERTY *sp=&src,*dp=&dst;
+    auto process=[&](){rt->APOProcess(1,&sp,1,&dp);return dst.u32ValidFrameCount==480;};
+    auto zeros=[&](){return std::all_of(y.begin(),y.begin()+samples,[](float a){return a==0.f;});};
+    auto dry=[&](){return std::equal(x.begin(),x.begin()+samples,y.begin());};
+    for(int i=0;i<10;++i)if(!process()||((raw||i>=6)?!dry():!zeros()))return fail(__LINE__);
+    if(raw){
+        src.u32BufferFlags=BUFFER_SILENT;src.pBuffer=0;
+        if(!process()||!zeros()||FAILED(cfg->UnlockForProcess()))return fail(__LINE__);
+        std::puts("APO_CAPX_RAW_PASS");return true;
+    }
+    if(FAILED(cfg->UnlockForProcess())||FAILED(voice->Arm(-50,-30,0,0))||
+       WaitForSingleObject(event.get(),0)!=WAIT_OBJECT_0||!list(true,true)||
+       FAILED(cfg->LockForProcess(1,&ptr,1,&ptr)))return fail(__LINE__);
+    for(int i=0;i<40;++i)if(!process())return fail(__LINE__);
+    if(zeros()||dry())return fail(__LINE__);
+    if(fx->SetAudioSystemEffectState(GUID{},AUDIO_SYSTEMEFFECT_STATE_OFF)!=HRESULT_FROM_WIN32(ERROR_NOT_FOUND))return fail(__LINE__);
+    if(FAILED(fx->SetAudioSystemEffectState(voiceEffectId,AUDIO_SYSTEMEFFECT_STATE_OFF))||
+       WaitForSingleObject(event.get(),0)!=WAIT_OBJECT_0||!list(false,true)||!process()||!dry())return fail(__LINE__);
+    if(FAILED(fx->SetAudioSystemEffectState(voiceEffectId,AUDIO_SYSTEMEFFECT_STATE_ON))||
+       WaitForSingleObject(event.get(),0)!=WAIT_OBJECT_0||!list(true,true)||!process()||dry()||zeros())return fail(__LINE__);
+    if(FAILED(voice->StopVoice())||!list(false,false)||!process()||!dry()||
+       fx->SetAudioSystemEffectState(voiceEffectId,AUDIO_SYSTEMEFFECT_STATE_ON)!=E_UNEXPECTED)return fail(__LINE__);
+    // Fault must remain silent, even on dry path, until explicit rearm.
+    src.u32ValidFrameCount=481;rt->APOProcess(1,&sp,1,&dp);
+    if(dst.u32BufferFlags!=BUFFER_INVALID||dst.u32ValidFrameCount!=0)return fail(__LINE__);
+    src.u32ValidFrameCount=480;
+    for(int i=0;i<10;++i)if(!process()||!zeros())return fail(__LINE__);
+    if(FAILED(p->Reset())||!process()||!zeros()||FAILED(cfg->UnlockForProcess())||
+       FAILED(voice->Arm(-50,-30,0,0))||FAILED(cfg->LockForProcess(1,&ptr,1,&ptr)))return fail(__LINE__);
+    for(int i=0;i<40;++i)if(!process())return fail(__LINE__);
+    if(zeros()||FAILED(cfg->UnlockForProcess()))return fail(__LINE__);
+    std::puts("APO_CAPX_BYPASS_PASS");return true;
+}
 bool runFactory(const wchar_t* path,IAudioMediaType* good,IAudioMediaType* bad){
     HMODULE m=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!m){std::printf("APO DLL load failed %lu\n",GetLastError());return false;}
@@ -526,10 +684,15 @@ bool runFactory(const wchar_t* path,IAudioMediaType* good,IAudioMediaType* bad){
             const auto created=factory->CreateInstance(nullptr,__uuidof(IAudioProcessingObject),reinterpret_cast<void**>(&object));
             const bool unlocked=factory->LockServer(FALSE)==S_OK;
             if(FAILED(created)||!object)return false;
-            factory.reset();
-            const bool held=can()==S_FALSE;
             const bool processed=run(object,good,bad); // takes ownership
-            return unlocked&&held&&processed&&can()==S_OK;
+            object=nullptr;
+            if(FAILED(factory->CreateInstance(nullptr,__uuidof(IAudioProcessingObject),reinterpret_cast<void**>(&object))))return false;
+            const bool capx=runCapx(object,good,false);
+            object=nullptr;
+            if(FAILED(factory->CreateInstance(nullptr,__uuidof(IAudioProcessingObject),reinterpret_cast<void**>(&object))))return false;
+            const bool raw=runCapx(object,good,true);
+            factory.reset();
+            return unlocked&&processed&&capx&&raw&&can()==S_OK;
         }();
     }
     // Never unload while a buggy object or server lock still exists.
@@ -592,6 +755,9 @@ int wmain(int argc,wchar_t** argv){
         ok=run(new(std::nothrow) Prototype(api),stereo,bad);
         std::puts(ok?"APO_STEREO_PASS":"APO_STEREO_FAIL");
     }
+    if(ok)ok=runCapx(new(std::nothrow) Prototype(api),good,false)&&
+        runCapx(new(std::nothrow) Prototype(api),stereo,false)&&
+        runCapx(new(std::nothrow) Prototype(api),good,true);
     FreeLibrary(m);
     if(ok){
         wchar_t dll[32768]{};
