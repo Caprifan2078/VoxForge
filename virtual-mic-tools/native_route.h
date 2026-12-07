@@ -56,7 +56,9 @@ inline int run(IMMDevice* input,IMMDevice* output){
     while(received<captured&&GetTickCount64()-began<8000){
         UINT32 padding=0;
         if(FAILED(out.client->GetCurrentPadding(&padding))||padding>out.frames)return 5;
-        if(sent<rendered&&!fill(out.frames-padding))return 5;
+        // Continue feeding silence until capture completes; do not induce a
+        // render underrun merely because the marker window ended.
+        if(sent>rate*10||!fill(out.frames-padding))return 5;
         for(unsigned packets=0;packets<128&&received<captured;++packets){
             UINT32 available=0;if(FAILED(capture->GetNextPacketSize(&available)))return 5;
             if(!available)break;

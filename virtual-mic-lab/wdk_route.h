@@ -1,9 +1,19 @@
 #pragma once
 #include "vox_route_buffer.h"
 #include "vox_dma_limits.h"
+#include "vox_packet_clock.h"
 
 // Nonpaged state, one matching adapter pair. All operations serialized at
 // <= DISPATCH_LEVEL; no user pointers, allocation or file I/O here.
+// Nonpaged RAII guard, used only in packet callbacks that already run at
+// PASSIVE_LEVEL and whose protected operations must not page fault.
+struct VoxPositionGuard {
+    KSPIN_LOCK* lock;KIRQL old;
+    explicit VoxPositionGuard(KSPIN_LOCK* p):lock(p){KeAcquireSpinLock(lock,&old);}
+    ~VoxPositionGuard(){KeReleaseSpinLock(lock,old);}
+    VoxPositionGuard(const VoxPositionGuard&)=delete;
+    VoxPositionGuard& operator=(const VoxPositionGuard&)=delete;
+};
 static KSPIN_LOCK g_voxLock;
 static voxmic::RouteBuffer g_voxRoute{};
 extern "C" void VoxInitializeRoute(){ KeInitializeSpinLock(&g_voxLock); }

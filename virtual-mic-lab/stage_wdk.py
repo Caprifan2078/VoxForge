@@ -157,6 +157,38 @@ def overlay(files):
     src = replace_once(src, "            // Wait until all work items are completed.",
         "            if(m_pNotificationTimer)ExCancelTimer(m_pNotificationTimer,NULL);\n"
         "            // Wait until all work items are completed.")
+    # Keep packet geometry, state and counters stable through the whole
+    # read/write packet operation, including concurrent buffer detachment.
+    start = src.index("NTSTATUS CMiniportWaveRTStream::GetReadPacket")
+    end = src.index("NTSTATUS CMiniportWaveRTStream::SetWritePacket",start)
+    read = src[start:end]
+    read = replace_once(read,"    ULONG availablePacketNumber;","    VoxPositionGuard guard(&m_PositionSpinLock);\n    ULONG availablePacketNumber;")
+    read = replace_once(read,"    if (m_ulNotificationsPerBuffer == 0)","    if (!m_pDmaBuffer || !m_ulDmaBufferSize || !m_ulNotificationsPerBuffer)")
+    read = replace_once(read,"    KIRQL oldIrql;\n    KeAcquireSpinLock(&m_PositionSpinLock, &oldIrql);\n\n","")
+    read = replace_once(read,"    KeReleaseSpinLock(&m_PositionSpinLock, oldIrql);\n\n","")
+    read = replace_once(read,"    LONGLONG packetCounter = m_llPacketCounter;","    LONGLONG packetCounter = m_llPacketCounter;\n    if(packetCounter<=0||m_ullPerformanceCounterFrequency.QuadPart<=0)return STATUS_DEVICE_NOT_READY;")
+    a_clock=read.index("    ULONGLONG linearPositionOfAvailablePacket")
+    b_clock=read.index("    *PerformanceCounterValue = timeOfAvailablePacketInQpc;",a_clock)
+    read = read[:a_clock]+"""    voxmic::U64 timeOfAvailablePacketInQpc=0;
+    if(!voxmic::packetQpc(static_cast<voxmic::U64>(packetCounter),
+        m_ulDmaBufferSize/m_ulNotificationsPerBuffer,ullLinearPosition,
+        hnsElapsedTimeCarryForward,m_ulDmaMovementRate,ullDmaTimeStamp,
+        static_cast<voxmic::U64>(m_ullPerformanceCounterFrequency.QuadPart),
+        timeOfAvailablePacketInQpc))return STATUS_DEVICE_NOT_READY;
+"""+read[b_clock:]
+    src = src[:start]+read+src[end:]
+    start = src.index("NTSTATUS CMiniportWaveRTStream::SetWritePacket")
+    end = src.index("NTSTATUS CMiniportWaveRTStream::GetOutputStreamPresentationPosition",start)
+    write=src[start:end]
+    write=replace_once(write,"    UNREFERENCED_PARAMETER(EosPacketLength);","    VoxPositionGuard guard(&m_PositionSpinLock);\n    UNREFERENCED_PARAMETER(EosPacketLength);")
+    write=replace_once(write,"    if (m_ulNotificationsPerBuffer == 0)","    if (!m_pDmaBuffer || !m_ulDmaBufferSize || !m_ulNotificationsPerBuffer)")
+    write=replace_once(write,"    KIRQL oldIrql;\n    KeAcquireSpinLock(&m_PositionSpinLock, &oldIrql);\n","")
+    write=replace_once(write,"    KeReleaseSpinLock(&m_PositionSpinLock, oldIrql);\n\n","")
+    write=replace_once(write,"        KeAcquireSpinLock(&m_PositionSpinLock, &oldIrql);\n","")
+    write=replace_once(write,"        KeReleaseSpinLock(&m_PositionSpinLock, oldIrql);\n","")
+    if "KeAcquireSpinLock" in read or "KeAcquireSpinLock" in write or "KeReleaseSpinLock" in read or "KeReleaseSpinLock" in write:
+        raise ValueError("unexpected nested packet lock")
+    src=src[:start]+write+src[end:]
     a = src.index("VOID CMiniportWaveRTStream::WriteBytes")
     b = src.index("VOID CMiniportWaveRTStream::ReadBytes", a)
     c = src.index('#pragma code_seg("PAGE")', b)
@@ -208,7 +240,7 @@ def stage(root):
     for name, content in files.items():
         (root/BASE/name).write_bytes(content.encode("utf-8"))
     local = pathlib.Path(__file__).parent
-    for source,target in (("route_buffer.h","vox_route_buffer.h"),("wdk_route.h","vox_wdk_route.h"),("dma_limits.h","vox_dma_limits.h")):
+    for source,target in (("route_buffer.h","vox_route_buffer.h"),("wdk_route.h","vox_wdk_route.h"),("dma_limits.h","vox_dma_limits.h"),("packet_clock.h","vox_packet_clock.h")):
         (root/BASE/target).write_bytes((local/source).read_bytes())
     print("VOXMIC_STAGED", REV)
 
