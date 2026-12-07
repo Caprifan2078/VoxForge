@@ -236,10 +236,12 @@ def export_clip(lib,source,output,preset,blend=None,gain=.25):
     return len(data)//2
 
 
-def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=lambda:None):
+def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=lambda:None,comparison=None):
     """Bounded in-memory sample or 3 s capture, then processed playback.
     Never open input and output concurrently. No recording saved to disk.
     """
+    if comparison is not None and (source is None or blend is not None or preset[1] not in (4,5) or comparison[1]!=preset[1]+6 or comparison[:1]+comparison[2:]!=preset[:1]+preset[2:]):
+        raise ValueError("A/B: нужна одна фраза и одинаковые параметры Быстрого и Баланса без микшера.")
     if cancel():raise InterruptedError("Тест отменён")
     if source is None:
         check()
@@ -259,6 +261,11 @@ def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=
     if cancel():raise InterruptedError("Тест отменён")
     result=render_clip(lib,pcm,preset,blend,min(.25,gain))
     if cancel():raise InterruptedError("Тест отменён")
+    if comparison is not None:
+        second=render_clip(lib,pcm,comparison,None,min(.25,gain))
+        if cancel():raise InterruptedError("Тест отменён")
+        # Same PCM, settings and gain. 600 ms silence makes the split audible.
+        result+=bytes(int(RATE*.6)*2)+second
     check()
     channels=1
     try:audio.check_output_settings(device=output,channels=1,dtype="int16",samplerate=RATE)
@@ -273,4 +280,6 @@ def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=
                 mono=array.array("h",block)
                 block=array.array("h",(v for v in mono for _ in range(2))).tobytes()
             if stream.write(block):raise RuntimeError("Сбой воспроизведения")
-    return {"seconds":len(pcm)/2/RATE,"input_peak":peak}
+    report={"seconds":len(pcm)/2/RATE,"input_peak":peak}
+    if comparison is not None:report["comparison_seconds"]=len(result)/2/RATE
+    return report

@@ -445,6 +445,36 @@ class DesktopDSP(unittest.TestCase):
             quick_audition(LIB,("Original",0,0,0,0,0),None,1,None,0,1,lambda:True,audio=audio)
         audio.RawInputStream.assert_not_called();audio.RawOutputStream.assert_not_called()
 
+    def test_quick_audition_ab_same_source_and_gain(self):
+        import tempfile,wave,math
+        from pathlib import Path
+        from live import quick_audition,render_clip
+        from unittest.mock import Mock
+        pcm=array.array("h",(round(5000*math.sin(2*math.pi*123*i/48000)) for i in range(48000))).tobytes()
+        fast=("Bass",4,-5,-3,0,0);balanced=("Bass",10,-5,-3,0,0)
+        collected=[]
+        class Output:
+            def __enter__(self):return self
+            def __exit__(self,*exc):pass
+            def write(self,block):collected.append(bytes(block));return False
+            def abort(self):pass
+        audio=Mock();audio.PortAudioError=RuntimeError
+        audio.RawOutputStream.return_value=Output()
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/"speech.wav"
+            with wave.open(str(source),"wb") as w:
+                w.setnchannels(1);w.setsampwidth(2);w.setframerate(48000);w.writeframes(pcm)
+            report=quick_audition(LIB,fast,None,1,source,None,1,lambda:False,audio=audio,comparison=balanced)
+            a=render_clip(LIB,pcm,fast,None,.25)
+            b=render_clip(LIB,pcm,balanced,None,.25)
+            self.assertNotEqual(a,b)
+            self.assertEqual(b"".join(collected),a+bytes(28800*2)+b)
+            self.assertAlmostEqual(report["comparison_seconds"],2.6)
+            audio.RawInputStream.assert_not_called()
+            self.assertEqual(audio.RawOutputStream.call_count,1)
+            with self.assertRaises(ValueError):
+                quick_audition(LIB,fast,None,1,source,None,1,lambda:False,audio=audio,
+                    comparison=("Bass",10,-7,-3,0,0))
     def test_close(self):
         engine=Engine(LIB,0);engine.close();engine.close()
         with self.assertRaises(RuntimeError):engine.process(bytes(960),bytearray(960),1)

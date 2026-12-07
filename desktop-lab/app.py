@@ -211,7 +211,7 @@ class App:
         if not self.preset.curselection():
             self.status.set("Выберите голос.");return
         sheet=Sheet(self.root,"Тест голоса","Без Discord и виртуального кабеля. Выберите способ проверки.")
-        for label,value in (("▶ Встроенная фраза","sample"),("● Записать 3 секунды и прослушать","record"),("Сохранить свой WAV","export")):
+        for label,value in (("▶ Встроенная фраза","sample"),("● Записать 3 секунды и прослушать","record"),("Сравнить Быстрый / Баланс","compare"),("Сохранить свой WAV","export")):
             ttk.Button(sheet.body,text=label,command=lambda v=value:sheet.accept(v)).pack(fill="x",pady=4)
         sheet.actions("Закрыть",sheet.close,None)
         mode=sheet.show()
@@ -224,14 +224,19 @@ class App:
         from pathlib import Path
         if self.live is not None or self.wav_job is not None:return
         try:
-            if mode not in ("sample","record"):raise ValueError("Неизвестный тест")
+            if mode not in ("sample","record","compare"):raise ValueError("Неизвестный тест")
             index=self.selected_index();p=self.presets[index]
             pitch,formant,mix,effect,gain=self.voice_settings(index)
             if self.reconcile_mix():raise ValueError("Несовместимый второй голос отключён. Повторите тест.")
             preset=effective_preset((p[0],p[1],pitch,formant,mix,effect),self.dsp_profile)
             blend=effective_blend(self.blend,self.dsp_profile)
-            source=None
-            if mode=="sample":
+            source=None;comparison=None
+            if mode=="compare":
+                if p[1] not in (4,5) or self.blend is not None:
+                    raise ValueError("A/B доступен для обычных изменённых голосов без микшера.")
+                base_preset=(p[0],p[1],pitch,formant,mix,effect)
+                preset=effective_preset(base_preset,"fast");comparison=effective_preset(base_preset,"balanced")
+            if mode in ("sample","compare"):
                 base=Path(sys.executable).parent if getattr(sys,"frozen",False) else Path(__file__).parent
                 source=base/"test-voice.wav"
                 if not source.is_file():
@@ -243,7 +248,7 @@ class App:
             inputs={k:i for k,i in inputs.items() if not virtual(i)}
             outputs={k:i for k,i in outputs.items() if not virtual(i)}
             if not outputs or (mode=="record" and not inputs):raise ValueError("Не найден физический микрофон или выход. Проверьте устройства Windows.")
-            sheet=Sheet(self.root,"Прослушивание без кабеля","Запись будет только в памяти. Выход ограничен 25%. Проверьте выбранные устройства.")
+            sheet=Sheet(self.root,"Прослушивание без кабеля",("Одна фраза: Быстрый (50 мс), затем пауза 0,6 с и Баланс (90 мс). Выход ограничен 25%." if mode=="compare" else "Запись будет только в памяти. Выход ограничен 25%. Проверьте выбранные устройства."))
             # A non-default physical device may be the only available choice.
             # Do not silently select arbitrary hardware; show an actionable error.
             error=tk.StringVar(master=sheet.window)
@@ -272,11 +277,11 @@ class App:
                     if i is not None and (i>=len(current) or rows[i]!=current[i]):
                         raise RuntimeError("Устройство изменилось. Повторите выбор.")
             event=threading.Event()
-            self.wav_job=start_render_task(lambda:quick_audition(self.lib,preset,blend,min(.25,gain),source,input_id,output_id,event.is_set,audio=sd,check=check))
+            self.wav_job=start_render_task(lambda:quick_audition(self.lib,preset,blend,min(.25,gain),source,input_id,output_id,event.is_set,audio=sd,check=check,comparison=comparison))
             self.audition_cancel=event
             for w in (self.wav_test_btn,self.start_btn,self.preview_btn,self.profile_choice):w.configure(state="disabled")
             self.stop_btn.configure(state="normal")
-            self.status.set(("Говорите 3 секунды, затем прозвучит результат." if mode=="record" else "Подготовка и прослушивание примера.")+" · "+p[0])
+            self.status.set(("Говорите 3 секунды, затем прозвучит результат." if mode=="record" else "A/B: Быстрый → пауза → Баланс." if mode=="compare" else "Подготовка и прослушивание примера.")+" · "+p[0])
             self.root.after(80,self.poll_audition)
         except Exception as exc:self.status.set("Тест голоса: "+str(exc))
 
@@ -289,7 +294,9 @@ class App:
         self.stop_btn.configure(state="disabled")
         try:
             report=job.result();peak=report["input_peak"]
-            self.status.set("Тест завершён · "+str(round(report["seconds"],1))+" с"+(f" · пик микрофона {peak/32768*100:.0f}%" if peak is not None else ""))
+            if "comparison_seconds" in report:
+                self.status.set(f"A/B завершён · {report['comparison_seconds']:.1f} с. Выберите понравившийся DSP-профиль в верхней панели.")
+            else:self.status.set("Тест завершён · "+str(round(report["seconds"],1))+" с"+(f" · пик микрофона {peak/32768*100:.0f}%" if peak is not None else ""))
         except Exception as exc:self.status.set(str(exc))
         if self.close_after_wav:self.quit()
 
@@ -906,9 +913,9 @@ def main():
                 root.after(100,click)
                 app.wav_test_btn.invoke()
                 if errors:raise errors[0]
-            for label in ("▶ Встроенная фраза","● Записать 3 секунды и прослушать","Сохранить свой WAV","Закрыть"):
+            for label in ("▶ Встроенная фраза","● Записать 3 секунды и прослушать","Сравнить Быстрый / Баланс","Сохранить свой WAV","Закрыть"):
                 choose(label)
-            if selected!=["sample","record","export"]:raise AssertionError("Voice test modal dispatch")
+            if selected!=["sample","record","compare","export"]:raise AssertionError("Voice test modal dispatch")
             app.begin_audition=original_audition;app.wav_test=original_wav
             # Verify the packaged neural button's dispatch with a controlled
             # process stub, never launch an unrelated executable during CI.
