@@ -684,15 +684,21 @@ bool runFactory(const wchar_t* path,IAudioMediaType* good,IAudioMediaType* bad){
             const auto created=factory->CreateInstance(nullptr,__uuidof(IAudioProcessingObject),reinterpret_cast<void**>(&object));
             const bool unlocked=factory->LockServer(FALSE)==S_OK;
             if(FAILED(created)||!object)return false;
+            factory.reset();
+            const bool held=can()==S_FALSE;
             const bool processed=run(object,good,bad); // takes ownership
+            if(!held||!processed||can()!=S_OK)return false;
+            raw=nullptr;
+            if(get(labClsid,__uuidof(IClassFactory),reinterpret_cast<void**>(&raw))!=S_OK||!raw)return false;
+            factory.reset(raw);
             object=nullptr;
             if(FAILED(factory->CreateInstance(nullptr,__uuidof(IAudioProcessingObject),reinterpret_cast<void**>(&object))))return false;
             const bool capx=runCapx(object,good,false);
             object=nullptr;
             if(FAILED(factory->CreateInstance(nullptr,__uuidof(IAudioProcessingObject),reinterpret_cast<void**>(&object))))return false;
-            const bool raw=runCapx(object,good,true);
+            const bool rawPassed=runCapx(object,good,true);
             factory.reset();
-            return unlocked&&processed&&capx&&raw&&can()==S_OK;
+            return unlocked&&processed&&capx&&rawPassed&&can()==S_OK;
         }();
     }
     // Never unload while a buggy object or server lock still exists.
