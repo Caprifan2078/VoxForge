@@ -61,7 +61,10 @@ namespace VoxForgeMic {
                 byte[] original=new byte[data.Length-tail.Length];Array.Copy(data,original,original.Length);
                 if(Decode(original).IndexOf("voxforge",StringComparison.OrdinalIgnoreCase)>=0)
                     throw new IOException("Обнаружена дополнительная ссылка VoxForge.");
-                if(attach)return data;
+                // Revalidate the original and its allowed Include even on a no-op attach.
+                // A user may have changed example.txt after the original setup.
+                // Detach remains available to recover from a now-complex config.
+                if(attach){ValidateFlat(Decode(original),true,dir);return data;}
                 return original;
             }
             if(text.IndexOf("voxforge",StringComparison.OrdinalIgnoreCase)>=0)
@@ -95,6 +98,10 @@ namespace VoxForgeMic {
                 WriteNew(temp,next);created=true;
                 if(!Equal(Read(root,65536),expected)||!Equal(Plan(expected,attach,dir),next))
                     throw new IOException("Конфигурация изменилась перед записью.");
+                // Recheck the fragment after preparing the replacement and validating
+                // included files. This narrows (but cannot eliminate) the external edit race.
+                if(attach&&VoiceConfig.Parse(ConfigStore.Read(Path.Combine(dir,"voxforge-mic.txt"))).Enabled)
+                    throw new IOException("Эффект был включён во время подготовки. Отключите его и повторите попытку.");
                 File.Replace(temp,root,backup,false);
                 if(!Equal(Read(backup,65536),expected)||!Equal(Read(root,65536),next))
                     throw new IOException("Параллельное изменение. Проверьте резервную копию: "+backup);
@@ -166,7 +173,16 @@ namespace VoxForgeMic {
             Controller.Check(Equal(File.ReadAllBytes(backup),original),"root backup byte exact");
             byte[] linked=Snapshot(config);Controller.Check(Ends(linked,Encoding.ASCII.GetBytes(Block)),"managed link");
             Controller.Check(Change(config,linked,true)==null,"no duplicate link");
-            Change(config,linked,false);Controller.Check(Equal(Snapshot(config),original),"exact detach");
+            string example=Path.Combine(dir,"example.txt");
+            File.WriteAllText(example,"Include: voxforge-mic.txt");
+            bool unsafeRepeat=false;try{Change(config,linked,true);}catch(IOException){unsafeRepeat=true;}
+            Controller.Check(unsafeRepeat&&Equal(Snapshot(config),linked),"changed nested include refused on repeat attach");
+            File.Delete(example);
+            bool missingRepeat=false;try{Change(config,linked,true);}catch(IOException){missingRepeat=true;}
+            Controller.Check(missingRepeat&&Equal(Snapshot(config),linked),"missing include refused on repeat attach");
+            // A broken nested file must not prevent recovery via exact detach.
+            Change(config,linked,false);
+            File.WriteAllText(example,"Filter 1: ON PK Fc 100 Hz Gain -2 dB Q 1");Controller.Check(Equal(Snapshot(config),original),"exact detach");
             foreach(string bad in new[]{"If: 1","Include: nested.txt","Device: USB","Channel: L","Eval: x=1","Include: voxforge-mic.txt"}){
                 bool refused=false;try{Plan(Encoding.ASCII.GetBytes(bad),true,dir);}catch(IOException){refused=true;}
                 Controller.Check(refused,"complex config refused");
