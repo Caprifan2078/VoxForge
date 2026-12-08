@@ -74,6 +74,23 @@ struct Clip {
     std::vector<std::int16_t> pcm;
     ~Clip(){if(!pcm.empty())SecureZeroMemory(pcm.data(),pcm.size()*sizeof(pcm[0]));}
 };
+// Playback-only attenuation: preserve measured capture level, never normalize
+// quiet input upward. Both channels receive the same frame-aligned envelope.
+bool attenuateAudition(std::vector<std::int16_t>& pcm,unsigned rate,unsigned channels){
+    if(!supportedRate(rate)||(channels!=1&&channels!=2)||pcm.empty()||pcm.size()%channels)return false;
+    const std::size_t frames=pcm.size()/channels;
+    if(frames>3u*rate)return false;
+    const std::size_t ramp=std::max<std::size_t>(1,rate/100);
+    for(std::size_t i=0;i<frames;++i){
+        const std::size_t edge=std::min({i,frames-1-i,ramp});
+        for(unsigned c=0;c<channels;++c){
+            // Signed division truncates toward zero: |PCM| never increases.
+            const std::int64_t scaled=std::int64_t(pcm[i*channels+c])*std::int64_t(edge);
+            pcm[i*channels+c]=static_cast<std::int16_t>(scaled/std::int64_t(4*ramp));
+        }
+    }
+    return true;
+}
 struct Wave {
     std::vector<BYTE> bytes;
     ~Wave(){if(!bytes.empty())SecureZeroMemory(bytes.data(),bytes.size());}
@@ -190,6 +207,25 @@ bool selftest(){
     if(!format(&pf,intFormat)||intFormat.bytes!=4)return false;
     BYTE neg32[]={0,0,0,128};if(!sample(neg32,intFormat,y)||y!=-32768)return false;
     integer.Samples.wValidBitsPerSample=33;if(format(&pf,intFormat))return false;
+    // Full-scale and tiny clips at every supported rate; verify shared stereo
+    // ramp, exact central attenuation, no amplification and zero endpoints.
+    for(unsigned rate:{16000u,24000u,32000u,44100u,48000u,88200u,96000u})for(unsigned ch:{1u,2u}){
+        const unsigned n=rate/20;
+        std::vector<std::int16_t> audio(n*ch);
+        for(unsigned i=0;i<n;++i)for(unsigned c=0;c<ch;++c)audio[i*ch+c]=c?32767:-32768;
+        if(!attenuateAudition(audio,rate,ch))return false;
+        for(unsigned c=0;c<ch;++c){
+            if(audio[c]||audio[(n-1)*ch+c]||audio[(n/2)*ch+c]!=(c?8191:-8192))return false;
+            for(unsigned i=0;i<n;++i)if(std::abs(int(audio[i*ch+c]))>8192)return false;
+        }
+        if(!(audio[ch]<0&&audio[ch]>audio[(n/2)*ch]))return false;
+        std::vector<std::int16_t> tiny(ch,32767);
+        if(!attenuateAudition(tiny,rate,ch))return false;
+        for(auto v:tiny)if(v)return false;
+    }
+    std::vector<std::int16_t> bad{1,2,3},empty;
+    if(attenuateAudition(bad,48000,2)||attenuateAudition(bad,22050,1)||attenuateAudition(empty,48000,1))return false;
+    if(bad!=std::vector<std::int16_t>{1,2,3})return false;
     Clip clip;clip.pcm={1,-1,32767,-32768};Wave wave;wav(wave,clip,parsed);
     return wave.bytes.size()==52&&!std::memcmp(wave.bytes.data(),"RIFF",4)&&
         !std::memcmp(wave.bytes.data()+36,"data",4)&&wave.bytes[40]==8&&wave.bytes[46]==255&&wave.bytes[47]==255;
@@ -200,7 +236,7 @@ int run(int argc,wchar_t** argv){
     if((argc!=4&&argc!=5)||std::wcscmp(argv[1],L"--listen")||std::wcscmp(argv[3],L"--confirm-capture")||!parseGuid(argv[2],guid))return 2;
     const bool communications=argc==5;
     if(communications&&std::wcscmp(argv[4],L"--communications"))return 2;
-    if(MessageBoxW(nullptr,communications?L"Будет записано 3 секунды с выбранного микрофона в режиме связи Windows, затем звук воспроизведётся через системный выход. Используйте наушники. Запись не сохраняется. Начать?":L"Сейчас будет записано 3 секунды с выбранного микрофона. После остановки записи звук воспроизведётся через системный выход. Используйте наушники или уменьшите громкость. Запись не сохраняется. Начать?",
+    if(MessageBoxW(nullptr,communications?L"Будет записано 3 секунды с выбранного микрофона в режиме связи Windows, затем звук воспроизведётся через системный выход. Используйте наушники. Запись не сохраняется. Уровень воспроизведения ограничен 25% амплитуды. Начать?":L"Сейчас будет записано 3 секунды с выбранного микрофона. После остановки записи звук воспроизведётся через системный выход. Используйте наушники или уменьшите громкость. Запись не сохраняется. Уровень воспроизведения ограничен 25% амплитуды. Начать?",
         L"VoxForge — проверка микрофона",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK)return 8;
     Apartment apartment;if(FAILED(apartment.hr))return 3;
     auto device=find(guid);if(!device){MessageBoxW(nullptr,L"Выбранный активный микрофон не найден.",L"VoxForge",MB_ICONWARNING);return 3;}
@@ -211,13 +247,14 @@ int run(int argc,wchar_t** argv){
     double energy=0;int peak=0;for(auto x:clip.pcm){const int a=std::abs(int(x));peak=std::max(peak,a);energy+=double(x)*x;}
     const double rms=std::sqrt(energy/clip.pcm.size())/32768.;
     if(peak<32){MessageBoxW(nullptr,L"Сигнал почти отсутствует. Проверьте микрофон и настройки эффекта.",L"VoxForge",MB_ICONWARNING);return 5;}
+    if(!attenuateAudition(clip.pcm,f.rate,f.channels))return 7;
     Wave wave;wav(wave,clip,f);
     // Capture is stopped before playback. No live acoustic feedback loop.
     if(!PlaySoundW(reinterpret_cast<LPCWSTR>(wave.bytes.data()),nullptr,SND_MEMORY|SND_SYNC|SND_NODEFAULT)){
         MessageBoxW(nullptr,L"Не удалось воспроизвести запись через системный выход.",L"VoxForge",MB_ICONWARNING);return 6;
     }
     wchar_t result[350];
-    swprintf_s(result,L"Режим: %ls. Микрофон: %u Гц, %u канал(а).\nУровень RMS: %.1f%%, пик: %.1f%%.\nВы услышали звук системного аудиопотока. Сравните с выключенным эффектом. Сам факт записи не доказывает применение VoxForge.",communications?L"Связь (Communications)":L"Обычный",f.rate,f.channels,rms*100,peak*100./32768.);
+    swprintf_s(result,L"Режим: %ls. Микрофон: %u Гц, %u канал(а).\nИсходный сигнал: RMS %.1f%%, пик %.1f%%.\nВы услышали звук системного аудиопотока. Сравните с выключенным эффектом. Сам факт записи не доказывает применение VoxForge.",communications?L"Связь (Communications)":L"Обычный",f.rate,f.channels,rms*100,peak*100./32768.);
     MessageBoxW(nullptr,result,L"VoxForge — проверка завершена",MB_OK|MB_ICONINFORMATION);
     return 0;
 }
