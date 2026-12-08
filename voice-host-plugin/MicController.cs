@@ -237,6 +237,7 @@ namespace VoxForgeMic {
         readonly Label status=new Label();
         readonly Button save=new Button(),disable=new Button(),undo=new Button(),listen=new Button();
         Process audition;
+        readonly System.Windows.Forms.Timer auditionTimer=new System.Windows.Forms.Timer{Interval=300};
         string target,expected,previous;
         bool loading;
         static NumericUpDown Number(decimal min,decimal max,decimal val){
@@ -322,7 +323,11 @@ namespace VoxForgeMic {
             foreach(var b in new[]{save,disable,undo}){b.AutoSize=true;b.Padding=new Padding(10,6,10,6);b.Enabled=false;buttons.Controls.Add(b);}
             listen.Text="Проверить / прослушать микрофон";listen.AutoSize=true;listen.Padding=new Padding(8,4,8,4);
             listen.Click+=delegate{Listen();};Full(listen);
-            FormClosed+=delegate{StopListen();};
+            auditionTimer.Tick+=delegate{PollListen();};
+            FormClosing+=delegate(object sender,FormClosingEventArgs e){
+                if(!StopListen()){e.Cancel=true;status.Text="Не удалось подтвердить остановку записи. Повторите остановку.";}
+            };
+            FormClosed+=delegate{auditionTimer.Dispose();};
             save.Click+=delegate{Save(true);};disable.Click+=delegate{Save(false);};undo.Click+=delegate{Undo();};Full(buttons);
             status.AutoSize=true;status.MaximumSize=new Size(620,0);status.Text="Выберите отдельный voxforge-mic.txt.";Full(status);
             Full(new Label{Text="Закрытие окна не отключает эффект. Сначала подключите файл через Include в Equalizer APO. Сохранение не подтверждает обработку физического микрофона.",AutoSize=true,MaximumSize=new Size(620,0),ForeColor=SystemColors.GrayText,Margin=new Padding(3,12,3,8)});
@@ -344,33 +349,48 @@ namespace VoxForgeMic {
                 status.Text=(attach?"Подключение записано. Включите эффект отдельно.":"Блок подключения удалён.")+" Резервная копия: "+backup;
             }catch(Exception e){status.Text=e.Message;}
         }
-        void StopListen(){
-            if(audition==null)return;
-            try{if(!audition.HasExited)audition.Kill();}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
-            audition.Dispose();audition=null;
+        void ReleaseListen(){
+            auditionTimer.Stop();
+            if(audition!=null){audition.Dispose();audition=null;}
+            listen.Text="Проверить / прослушать микрофон";
+        }
+        void PollListen(){
+            if(audition==null){auditionTimer.Stop();return;}
+            try{
+                if(!audition.HasExited)return;
+                int result=audition.ExitCode;
+                ReleaseListen();
+                status.Text=result==0?"Проверка завершена. Сравните услышанный голос с исходным.":
+                    result==8?"Проверка отменена до записи.":"Проверка не завершена (код "+result+").";
+            }catch(Exception e){status.Text="Статус проверки неизвестен: "+e.Message;auditionTimer.Stop();}
+        }
+        bool StopListen(){
+            if(audition==null)return true;
+            try{
+                if(!audition.HasExited){
+                    audition.Kill();
+                    if(!audition.WaitForExit(1500))return false;
+                }
+                ReleaseListen();return true;
+            }catch(InvalidOperationException){return false;}
+             catch(System.ComponentModel.Win32Exception){return false;}
         }
         void Listen(){
             try{
                 if(audition!=null&&!audition.HasExited){
-                    StopListen();listen.Text="Проверить / прослушать микрофон";status.Text="Проверка остановлена.";return;
+                    status.Text=StopListen()?"Проверка остановлена.":"Остановка не подтверждена. Повторите попытку.";
+                    return;
                 }
-                if(audition!=null){audition.Dispose();audition=null;}
+                if(audition!=null)ReleaseListen();
                 System.Guid selected;
                 if(!System.Guid.TryParseExact(guid.Text.Trim(),"B",out selected)||selected==System.Guid.Empty)
                     throw new InvalidDataException("Сначала выберите микрофон или введите GUID.");
                 string exe=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"VoxForge-Mic-Listen.exe");
                 if(!File.Exists(exe))throw new IOException("Диагностический EXE отсутствует в комплекте.");
                 audition=Process.Start(new ProcessStartInfo{FileName=exe,Arguments="--listen "+selected.ToString("B")+" --confirm-capture",UseShellExecute=false});
+                if(audition==null)throw new IOException("Не удалось запустить проверку.");
                 listen.Text="Остановить проверку";
-                var timer=new System.Windows.Forms.Timer{Interval=300};
-                timer.Tick+=delegate{
-                    if(audition==null||audition.HasExited){
-                        timer.Stop();timer.Dispose();
-                        if(audition!=null){audition.Dispose();audition=null;}
-                        listen.Text="Проверить / прослушать микрофон";
-                    }
-                };
-                timer.Start();
+                auditionTimer.Start();
             }catch(Exception e){status.Text=e.Message;}
         }
         internal void LoadDevices(List<MicChoice> choices){
@@ -449,6 +469,11 @@ namespace VoxForgeMic {
             string oldGuid=guid.Text;devices.SelectedIndex=0;Check(guid.Text==oldGuid,"unsupported choice unchanged");
             devices.SelectedIndex=1;Check(channels.SelectedIndex==1&&guid.Text.StartsWith("{32345678"),"supported choice");
             save.PerformClick();Check(VoiceConfig.Parse(ConfigStore.Read(path)).Channels==2,"device selection saved");
+            // Exercise the real child process ownership without any recording.
+            audition=Process.Start(new ProcessStartInfo{FileName=Path.Combine(Environment.SystemDirectory,"ping.exe"),Arguments="-n 15 127.0.0.1",UseShellExecute=false,CreateNoWindow=true});
+            Check(audition!=null&&!audition.HasExited,"QA child running");
+            auditionTimer.Start();Check(StopListen()&&audition==null&&!auditionTimer.Enabled,"confirmed child stop");
+            Check(StopListen(),"idempotent child stop");
             Application.DoEvents();
             using(var bitmap=new Bitmap(Width,Height)){DrawToBitmap(bitmap,new Rectangle(0,0,Width,Height));bitmap.Save(screenshot);}
         }

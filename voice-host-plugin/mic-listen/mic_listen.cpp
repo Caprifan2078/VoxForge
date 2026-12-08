@@ -39,17 +39,18 @@ bool parseGuid(const wchar_t* text,GUID& out){
 struct Format {unsigned rate=0,channels=0,bytes=0;bool floating=false;};
 bool format(const WAVEFORMATEX* f,Format& out){
     if(!f||!supportedRate(f->nSamplesPerSec)||(f->nChannels!=1&&f->nChannels!=2)||
-        (f->wBitsPerSample!=16&&f->wBitsPerSample!=32)||f->nBlockAlign!=f->nChannels*f->wBitsPerSample/8||
+        (f->wBitsPerSample!=16&&f->wBitsPerSample!=24&&f->wBitsPerSample!=32)||f->nBlockAlign!=f->nChannels*f->wBitsPerSample/8||
         f->nAvgBytesPerSec!=f->nSamplesPerSec*f->nBlockAlign)return false;
     bool fl=f->wFormatTag==WAVE_FORMAT_IEEE_FLOAT;
     bool integer=f->wFormatTag==WAVE_FORMAT_PCM;
     if(f->wFormatTag==WAVE_FORMAT_EXTENSIBLE){
         if(f->cbSize<22)return false;
         auto* e=reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(f);
-        if(e->Samples.wValidBitsPerSample!=f->wBitsPerSample)return false;
         fl=IsEqualGUID(e->SubFormat,ieee);integer=IsEqualGUID(e->SubFormat,pcm);
+        const unsigned valid=e->Samples.wValidBitsPerSample;
+        if(valid<16||valid>f->wBitsPerSample||(fl&&valid!=32))return false;
     }
-    if(!((fl&&f->wBitsPerSample==32)||(integer&&(f->wBitsPerSample==16||f->wBitsPerSample==32))))return false;
+    if(!((fl&&f->wBitsPerSample==32)||(integer&&(f->wBitsPerSample==16||f->wBitsPerSample==24||f->wBitsPerSample==32))))return false;
     out={f->nSamplesPerSec,f->nChannels,unsigned(f->wBitsPerSample/8),fl};return true;
 }
 bool sample(const BYTE* p,const Format& f,std::int16_t& out){
@@ -58,7 +59,15 @@ bool sample(const BYTE* p,const Format& f,std::int16_t& out){
         if(!std::isfinite(x))return false;
         out=static_cast<std::int16_t>(std::lrint(std::clamp(x*32768.f,-32768.f,32767.f)));
     }else if(f.bytes==2)std::memcpy(&out,p,2);
-    else {std::int32_t x;std::memcpy(&x,p,4);out=static_cast<std::int16_t>(x/65536);}
+    else if(f.bytes==3){
+        // PCM24 and PCM32 valid-bit payloads are left-aligned. Keep the
+        // upper signed 16 bits without signed shift or sign-extension UB.
+        const std::uint16_t high=std::uint16_t(p[1])|(std::uint16_t(p[2])<<8);
+        std::memcpy(&out,&high,2);
+    }else{
+        const std::uint16_t high=std::uint16_t(p[2])|(std::uint16_t(p[3])<<8);
+        std::memcpy(&out,&high,2);
+    }
     return true;
 }
 struct Clip {
@@ -159,6 +168,18 @@ bool selftest(){
     f.nSamplesPerSec=22050;if(format(&f,parsed))return false;f.nSamplesPerSec=44100;
     float x=1.5f;std::int16_t y=0;if(!sample(reinterpret_cast<BYTE*>(&x),parsed,y)||y!=32767)return false;
     x=std::nanf("");if(sample(reinterpret_cast<BYTE*>(&x),parsed,y))return false;
+    WAVEFORMATEXTENSIBLE integer{};auto& pf=integer.Format;
+    pf.wFormatTag=WAVE_FORMAT_EXTENSIBLE;pf.nChannels=1;pf.nSamplesPerSec=48000;
+    pf.nBlockAlign=3;pf.nAvgBytesPerSec=144000;pf.wBitsPerSample=24;pf.cbSize=22;
+    integer.Samples.wValidBitsPerSample=24;integer.SubFormat=pcm;
+    Format intFormat;if(!format(&pf,intFormat)||intFormat.bytes!=3||intFormat.floating)return false;
+    BYTE pos[]={255,255,127},neg[]={0,0,128},minusOne[]={255,255,255};
+    if(!sample(pos,intFormat,y)||y!=32767||!sample(neg,intFormat,y)||y!=-32768||
+        !sample(minusOne,intFormat,y)||y!=-1)return false;
+    pf.nBlockAlign=4;pf.nAvgBytesPerSec=192000;pf.wBitsPerSample=32;
+    if(!format(&pf,intFormat)||intFormat.bytes!=4)return false;
+    BYTE neg32[]={0,0,0,128};if(!sample(neg32,intFormat,y)||y!=-32768)return false;
+    integer.Samples.wValidBitsPerSample=33;if(format(&pf,intFormat))return false;
     Clip clip;clip.pcm={1,-1,32767,-32768};Wave wave;wav(wave,clip,parsed);
     return wave.bytes.size()==52&&!std::memcmp(wave.bytes.data(),"RIFF",4)&&
         !std::memcmp(wave.bytes.data()+36,"data",4)&&wave.bytes[40]==8&&wave.bytes[46]==255&&wave.bytes[47]==255;
@@ -168,7 +189,7 @@ int run(int argc,wchar_t** argv){
     GUID guid{};
     if(argc!=4||std::wcscmp(argv[1],L"--listen")||std::wcscmp(argv[3],L"--confirm-capture")||!parseGuid(argv[2],guid))return 2;
     if(MessageBoxW(nullptr,L"Сейчас будет записано 3 секунды с выбранного микрофона. После остановки записи звук воспроизведётся через системный выход. Используйте наушники или уменьшите громкость. Запись не сохраняется. Начать?",
-        L"VoxForge — проверка микрофона",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK)return 0;
+        L"VoxForge — проверка микрофона",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK)return 8;
     Apartment apartment;if(FAILED(apartment.hr))return 3;
     auto device=find(guid);if(!device){MessageBoxW(nullptr,L"Выбранный активный микрофон не найден.",L"VoxForge",MB_ICONWARNING);return 3;}
     Clip clip;Format f;
