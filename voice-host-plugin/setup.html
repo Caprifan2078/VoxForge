@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VoxForge — микрофон без кабеля</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif;--accent:#2563eb;--muted:light-dark(#505966,#abb5c6);--line:light-dark(#dce1e8,#3c4554);--bg:light-dark(#f5f7fa,#171b23)}*{box-sizing:border-box}body{margin:0;background:var(--bg)}main{max-width:760px;margin:0 auto;padding:24px 20px 48px}h1{font-size:clamp(25px,5vw,36px);line-height:1.15;letter-spacing:-.03em;margin:10px 0}h2{font-size:19px;margin:24px 0 8px}p{margin:8px 0;color:var(--muted)}header{border-bottom:1px solid var(--line);padding-bottom:18px}.eyebrow{font-size:13px;font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}label{display:block;font-weight:600;margin:14px 0 5px}input,select,textarea,button{font:inherit}input[type=text],select,textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:light-dark(#fff,#222832);color:inherit}textarea{font:13px/1.6 ui-monospace,monospace;resize:vertical;min-height:140px}input[type=range]{width:100%;accent-color:var(--accent);margin:7px 0}.range{display:grid;grid-template-columns:1fr auto;align-items:center;gap:12px}.range output{font-variant-numeric:tabular-nums;min-width:85px;text-align:right}button{border:1px solid var(--line);padding:10px 16px;border-radius:8px;cursor:pointer;background:light-dark(#fff,#222832);color:inherit}button.primary{background:var(--accent);color:white;border-color:var(--accent)}button:disabled{opacity:.45;cursor:not-allowed}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #60a5fa;outline-offset:3px}.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.status{min-height:26px;margin-top:8px}small{color:var(--muted)}ol{padding-left:22px}li{margin:7px 0}code{overflow-wrap:anywhere}#notice{border-left:3px solid #b7791f;padding:5px 12px;margin:18px 0;color:inherit}footer{margin-top:24px;border-top:1px solid var(--line);padding-top:16px;color:var(--muted);font-size:14px}
+</style>
+</head>
+<body><main>
+<header><div class="eyebrow">VoxForge · Windows x64 · Preview</div><h1>Микрофон без виртуального кабеля</h1><p>Настройте эффект VoxForge для уже установленного Equalizer APO 1.4.2. Этот помощник работает офлайн, не включает микрофон и не меняет системные файлы.</p></header>
+<div id="notice">Подтверждена обработка WAV через Benchmark Equalizer APO. Работа физического микрофона и Discord ещё не проверена. Сначала испытайте эффект вне важного звонка.</div>
+<h2>1. Подготовка</h2><ol><li>В Device Selector Equalizer APO выберите только нужный микрофон в разделе Capture devices. Перезапустите Windows, если этого требует сам хост.</li><li>Скопируйте обе DLL VoxForge в папку <code>VSTPlugins</code> установленного Equalizer APO. Не заменяйте существующие плагины.</li><li>В Device Selector выделите микрофон и скопируйте команду Device. Из неё вставьте только GUID в поле ниже. В Windows выберите частоту микрофона 48 000 Гц.</li></ol>
+<h2>2. Голос и устройство</h2>
+<label for="guid">GUID микрофона</label><input id="guid" type="text" placeholder="{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}" autocomplete="off" spellcheck="false" maxlength="38" aria-describedby="guid-help"><small id="guid-help">Точный GUID устройства, а не его название. Эффект ограничен стадией записи.</small>
+<label for="channels">Каналы микрофона</label><select id="channels"><option value="1">Моно (1 канал)</option><option value="2">Стерео (2 канала)</option></select>
+<label for="preset">Пресет</label><select id="preset"><option value="bass">Глубокий голос</option><option value="high">Высокий голос</option><option value="mild">Лёгкое изменение</option><option value="custom">Свои настройки</option></select>
+<label for="pitch">Высота</label><div class="range"><input id="pitch" type="range" min="-12" max="12" step="0.5" value="-5"><output for="pitch" id="pitch-value">−5 пт</output></div>
+<label for="formant">Тембр (форманты)</label><div class="range"><input id="formant" type="range" min="-6" max="6" step="0.5" value="-3"><output for="formant" id="formant-value">−3 пт</output></div>
+<label for="gain">Громкость</label><div class="range"><input id="gain" type="range" min="0" max="100" step="1" value="65"><output for="gain" id="gain-value">65%</output></div>
+<h2>3. Конфигурация</h2><label for="config">Содержимое voxforge-mic.txt</label><textarea id="config" readonly spellcheck="false" placeholder="Введите GUID микрофона"></textarea>
+<div class="actions"><button class="primary" id="save" disabled>Сохранить TXT</button><button id="copy" disabled>Копировать</button></div><p id="status" class="status" role="status" aria-live="polite"></p>
+<ol><li>Сохраните файл в папку <code>config</code> Equalizer APO. Сделайте резервную копию существующего <code>config.txt</code>.</li><li>Для отдельного теста откройте конфигурацию с этим файлом через Editor. Чтобы подключить к существующей цепочке, добавьте в самом конце корневого <code>config.txt</code> вне условных блоков две строки:<br><code>Device: all</code><br><code>Include: voxforge-mic.txt</code></li><li>В Discord оставьте выбранным тот же физический микрофон. Проверьте голос средствами проверки микрофона Discord. При необходимости отключите его собственную обработку речи на время теста.</li></ol>
+<h2>Отключение</h2><p>Удалите добавленное подключение Include или восстановите резервную копию config.txt. Не отключайте защиту Windows. При тишине проверьте частоту 48 кГц, выбор устройства и загрузку DLL.</p>
+<footer>Настройки не отправляются в сеть. Генератор не проверяет наличие файлов, регистрацию APO или принадлежность GUID реальному устройству. При иной частоте плагин выдаёт тишину; не используйте его без предварительной проверки.</footer>
+</main><script>
+'use strict';
+const $=id=>document.getElementById(id);
+const GUID=/^\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i;
+const norm=(value,min,max)=>{if(!Number.isFinite(value)||value<min||value>max)throw Error('Недопустимый параметр');return ((value-min)/(max-min)).toFixed(8).replace(/0+$/,'').replace(/\.$/,'');};
+function generate(guid,channels,pitch,formant,gain){
+  if(!GUID.test(guid)||guid.toLowerCase()==='{00000000-0000-0000-0000-000000000000}')throw Error('Введите корректный GUID микрофона в фигурных скобках.');
+  if(channels!=='1'&&channels!=='2')throw Error('Выберите моно или стерео.');
+  const dll=channels==='1'?'VoxForgeMono-vst2.dll':'VoxForgeStereo-vst2.dll';
+  return '# VoxForge Voice Preview - capture only\r\nIf: stage == "capture" and tolower(deviceGuid) == "'+guid.toLowerCase()+'"\r\n  VSTPlugin: Library "'+dll+'" Pitch '+norm(pitch,-12,12)+' Formant '+norm(formant,-6,6)+' Gain '+norm(gain,0,100)+' Effect 0\r\nEndIf:\r\n';
+}
+function refresh(){
+  const pitch=Number($('pitch').value),formant=Number($('formant').value),gain=Number($('gain').value);
+  $('pitch-value').textContent=(pitch>0?'+':'')+pitch+' пт';$('formant-value').textContent=(formant>0?'+':'')+formant+' пт';$('gain-value').textContent=gain+'%';
+  try{$('config').value=generate($('guid').value.trim(),$('channels').value,pitch,formant,gain);$('copy').disabled=$('save').disabled=false;$('status').textContent='Конфигурация готова. Системные файлы не изменены.';}
+  catch(e){$('config').value='';$('copy').disabled=$('save').disabled=true;$('status').textContent=$('guid').value?e.message:'';}
+}
+for(const id of ['guid','channels'])$(id).addEventListener('input',refresh);
+for(const id of ['pitch','formant','gain'])$(id).addEventListener('input',()=>{$('preset').value='custom';refresh()});
+$('preset').addEventListener('change',()=>{const p={bass:[-5,-3,65],high:[6,-3,65],mild:[-2,-1,65]}[$('preset').value];if(p){[$('pitch').value,$('formant').value,$('gain').value]=p;}refresh()});
+$('save').addEventListener('click',()=>{if(!$('config').value)return;const url=URL.createObjectURL(new Blob([$('config').value.replace(/\r?\n/g,'\r\n')],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='voxforge-mic.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);$('status').textContent='Файл передан браузеру для сохранения.'});
+$('copy').addEventListener('click',async()=>{if(!$('config').value)return;try{await navigator.clipboard.writeText($('config').value);$('status').textContent='Скопировано.';}catch{$('config').focus();$('config').select();$('status').textContent='Текст выделен. Нажмите Ctrl+C для копирования.';}});
+refresh();
+</script></body></html>
