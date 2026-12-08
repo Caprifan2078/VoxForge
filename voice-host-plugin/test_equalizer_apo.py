@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -79,6 +80,10 @@ def run_case(root,exe,plugin,rate,channels,tag,params,guid=None,speech=None):
              "dominant_hz":peak_freq(middle,rate),
              "difference_rms":rms(out-reference),
              "right_peak":float(np.max(np.abs(out[:,1]))) if channels==2 else 0}
+    timing=re.search(r"(\d+) samples processed in ([0-9.]+) seconds",log)
+    if timing:
+        metrics["processing_ms"]=float(timing.group(2))*1000
+        metrics["cpu_one_core_percent"]=100*float(timing.group(2))*rate/len(pcm)
     print(json.dumps(metrics))
     return metrics
 
@@ -101,13 +106,23 @@ def main():
         command='VSTPlugin: Library "'+str(dll)+'"'
         lower=run_case(root,exe,dll,48000,channels,kind+"-bass",command)
         upper=run_case(root,exe,dll,48000,channels,kind+"-high",command+" Pitch 0.75")
-        muted=run_case(root,exe,dll,44100,channels,kind+"-unsupported",command)
+        muted=run_case(root,exe,dll,22050,channels,kind+"-unsupported",command)
         for row in (lower,upper):
             assert .005<row["rms"]<.5 and row["peak"]<.99 and row["difference_rms"]>.015,row
             assert row["right_peak"]<.00015,row
         assert lower["dominant_hz"]<185 and upper["dominant_hz"]>200,(lower,upper)
         assert muted["peak"]<.00015,muted
         results.extend((lower,upper,muted))
+        for rate in (16000,24000,32000,44100,88200,96000):
+            lo=run_case(root,exe,dll,rate,channels,f"{kind}-{rate}-bass",command)
+            hi=run_case(root,exe,dll,rate,channels,f"{kind}-{rate}-high",command+" Pitch 0.75")
+            for row in (lo,hi):
+                assert .005<row["rms"]<.5 and row["peak"]<.99 and row["difference_rms"]>.015,row
+                assert row["right_peak"]<.00015,row
+            assert abs(lo["dominant_hz"]-lower["dominant_hz"])<=3,(rate,lo)
+            assert abs(hi["dominant_hz"]-upper["dominant_hz"])<=3,(rate,hi)
+            results.extend((lo,hi))
+
     # Reproduce the setup helper's exact condition and relative plugin path.
     # Benchmark is a playback/post-mix stage, so the real capture guard must
     # never affect it even with the correct GUID. A test-only post-mix guard

@@ -20,7 +20,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: VoxForge-Voice-Host-Preview-x64
-          run-id: 47983621332
+          run-id: 47987378244
           github-token: ${{ github.token }}
           path: host-plugin-archive
       - uses: actions/download-artifact@v4
@@ -33,7 +33,7 @@ jobs:
         shell: pwsh
         run: |
           Expand-Archive -LiteralPath host-plugin-archive/VoxForge-Voice-Host-Preview-x64.zip -DestinationPath host-plugin
-          if((Get-Content host-plugin/BUILD.txt -Raw) -notmatch 'source=8159ec09332b9c59e933d9f17c60cc61da4999cc'){throw 'Unexpected plugin source'}
+          if((Get-Content host-plugin/BUILD.txt -Raw) -notmatch 'source=a0e1457fcd63ab0cfc46dbd327df890bbc3fcba5'){throw 'Unexpected plugin source'}
       - name: Verify offline setup generator
         run: node voice-host-plugin/test_setup.cjs
       - name: Exercise official Equalizer APO benchmark without installing it
@@ -53,9 +53,10 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item voice-host-plugin/setup.html host-plugin/VoxForge-Mic-Setup.html
-          "Setup source=$env:GITHUB_SHA; DSP binaries=8159ec09332b9c59e933d9f17c60cc61da4999cc" | Set-Content host-plugin/SETUP-BUILD.txt
+          Copy-Item voice-host-plugin/README-RU.txt host-plugin/README-RU.txt -Force
+          "Setup source=$env:GITHUB_SHA; DSP binaries=a0e1457fcd63ab0cfc46dbd327df890bbc3fcba5" | Set-Content host-plugin/SETUP-BUILD.txt
           Get-FileHash host-plugin/VoxForge-Mic-Setup.html -Algorithm SHA256 | Format-List | Out-File host-plugin/SETUP-SHA256.txt
-          Compress-Archive -Path host-plugin/* -DestinationPath VoxForge-Voice-Mic-Preview-x64.zip
+          Compress-Archive -Path host-plugin/* -DestinationPath VoxForge-Voice-Mic-0.2-Preview-x64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: VoxForge-Voice-Mic-Preview-x64
