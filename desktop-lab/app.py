@@ -714,7 +714,15 @@ class App:
                     raise ValueError("Наушники изменились. Настройте мониторинг заново.")
             except (ValueError,IndexError):
                 self.reset_monitor();raise
-            self.live=Live(self.lib,i,o,channels,self.settings(),effective_preset(self.presets[self.selected_index()],self.dsp_profile)[1],effective_blend(self.blend,self.dsp_profile),monitor,audio=sd)
+            guard=None
+            if lab_name(latest[o][1]):
+                def guard():
+                    rows,_,_=device_catalog(sd.query_devices(),sd.query_hostapis())
+                    confirm_cable_route(latest,rows,i,o)
+                    require_verified_lab_route(sd,rows,i,o)
+                    if monitor is not None and rows[monitor[0]]!=latest[monitor[0]]:
+                        raise ValueError("Устройство мониторинга изменилось.")
+            self.live=Live(self.lib,i,o,channels,self.settings(),effective_preset(self.presets[self.selected_index()],self.dsp_profile)[1],effective_blend(self.blend,self.dsp_profile),monitor,audio=sd,route_guard=guard)
             if monitor_warning:self.live.monitor_error=monitor_warning
             self.active_voice=self.selected_index()
             for w in (self.input,self.output,self.refresh_btn,self.discord_btn,self.safe_cb,self.start_btn,self.add_preset,self.remove_preset,self.mix_btn,self.preview_btn,self.monitor_btn,self.wav_test_btn,self.profile_choice):w.configure(state="disabled")

@@ -31,10 +31,13 @@ class LiveShutdownError(RuntimeError):
 
 
 class Live:
-    def __init__(self,lib,input_id,output_id,channels,settings,mode,blend=None,monitor=None,*,audio):
+    def __init__(self,lib,input_id,output_id,channels,settings,mode,blend=None,monitor=None,*,audio,route_guard=None):
         self.audio=audio
         self.stop_event=threading.Event()
         self.error=None
+        self.route_guard=route_guard
+        self._route_deadline=0.
+        self._route_due=0.
         self.blocks=0
         self.xruns=0
         self.max_ms=0.
@@ -50,6 +53,7 @@ class Live:
         self._output_state=(False,None)
         self.silence=bytes(FRAME*channels*2)
         try:
+            self._refresh_route(force=True)
             if blend is not None:
                 if mode not in (2,4,8,10) or blend[0][1]!=mode:raise ValueError("Микшер требует одинаковый DSP без шумоподавления")
                 self.second=Engine(lib,mode)
@@ -67,13 +71,34 @@ class Live:
                     # Optional monitoring may fail independently. If cleanup
                     # itself fails, do not open the primary route.
                     self._close_stream("monitor_stream")
+            self._refresh_route(force=True)
             self.stream=self.audio.RawStream(device=(input_id,output_id),channels=(1,channels),
                 dtype="int16",samplerate=RATE,blocksize=FRAME,latency="low",callback=self.callback)
+            self._refresh_route(force=True)
             self.stream.start()
         except BaseException as exc:
             try:self.close()
             except LiveShutdownError as cleanup:raise cleanup from exc
             raise
+    def _refresh_route(self,force=False):
+        if self.route_guard is None:return
+        if self.stop_event.is_set():raise RuntimeError(self.error or "LIVE остановлен")
+        now=time.monotonic()
+        if not force and now<self._route_due:return
+        self.route_guard()
+        # A long verification cannot grant a new lease from its end time.
+        if self.stop_event.is_set() or time.monotonic()>=now+2.:
+            raise RuntimeError("VoxForge Lab: истекло подтверждение маршрута")
+        self._route_deadline=now+2.
+        self._route_due=now+.75
+
+    def _route_expired(self):
+        if self.route_guard is None:return False
+        if time.monotonic()<self._route_deadline:return False
+        self.error="VoxForge Lab: подтверждение маршрута истекло"
+        self.stop_event.set()
+        return True
+
     @property
     def monitor_buffer(self):return self._output_state[1]
     @property
@@ -98,7 +123,7 @@ class Live:
             self.stop_event.set()
             raise self.audio.CallbackAbort
         outdata[:]=self.silence
-        if self.stop_event.is_set(): raise self.audio.CallbackAbort
+        if self.stop_event.is_set() or self._route_expired(): raise self.audio.CallbackAbort
         try:
             started=time.perf_counter()
             output_state=self._output_state
@@ -117,7 +142,7 @@ class Live:
             elif output_state[1] is not None and not self.monitor_error:
                 try:output_state[1].push(outdata)
                 except Exception as e:self.monitor_error=str(e)
-            if self._output_state is not output_state or self.stop_event.is_set():outdata[:]=self.silence
+            if self._output_state is not output_state or self.stop_event.is_set() or self._route_expired():outdata[:]=self.silence
             self.max_ms=max(self.max_ms,(time.perf_counter()-started)*1000)
             self.blocks+=1
             if status: self.xruns+=1
@@ -131,11 +156,11 @@ class Live:
         if buffer is None or frames!=FRAME or len(outdata)!=len(buffer.silence):
             outdata[:]=bytes(len(outdata));self.monitor_error="Unexpected monitor block size";raise self.audio.CallbackAbort
         outdata[:]=buffer.silence
-        if self.stop_event.is_set() or self.monitor_error:raise self.audio.CallbackAbort
+        if self.stop_event.is_set() or self.monitor_error or self._route_expired():raise self.audio.CallbackAbort
         try:
             if status:self.monitor_xruns+=1
             if not state[0]:outdata[:]=buffer.pull()
-            if self._output_state is not state or self.stop_event.is_set() or self.monitor_error:outdata[:]=buffer.silence
+            if self._output_state is not state or self.stop_event.is_set() or self.monitor_error or self._route_expired():outdata[:]=buffer.silence
         except Exception as e:
             outdata[:]=buffer.silence;self.monitor_error=str(e);raise self.audio.CallbackAbort
     def health(self):
@@ -145,6 +170,12 @@ class Live:
         """
         if self._close_failure is not None:
             return str(self._close_failure),self.monitor_error
+        if not self.error and self.route_guard is not None:
+            try:
+                if not self._route_expired():self._refresh_route()
+            except Exception as exc:
+                self.error=f"VoxForge Lab: маршрут больше не подтверждён: {exc}"
+                self.stop_event.set()
         if not self.error:
             try:
                 if self.stream is None or not self.stream.active:
