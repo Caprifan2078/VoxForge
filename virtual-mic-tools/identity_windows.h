@@ -89,4 +89,38 @@ bool enumerate(IMMDeviceEnumerator* en,EDataFlow flow,voxid::Side& side,ComPtr<I
     return true;
 }
 
+
+inline bool neverDefault(IMMDevice* device){
+    // PKEY_AudioDevice_NeverSetAsDefaultEndpoint, all roles and flows.
+    static const PROPERTYKEY key{{0xf3e80bef,0x1723,0x4ff2,{0xbc,0xc4,0x7f,0x83,0xdc,0x5e,0x46,0xd4}},3};
+    IPropertyStore* raw=nullptr;
+    auto hr=device->OpenPropertyStore(STGM_READ,&raw);
+    ComPtr<IPropertyStore> store(raw);Variant value;
+    return SUCCEEDED(hr)&&store&&SUCCEEDED(store->GetValue(key,&value.value))&&
+        value.value.vt==VT_UI4&&(value.value.ulVal&0x307u)==0x307u;
+}
+struct EndpointId {
+    LPWSTR value=nullptr;
+    ~EndpointId(){CoTaskMemFree(value);}
+    bool read(IMMDevice* device){return device&&SUCCEEDED(device->GetId(&value))&&value&&value[0];}
+};
+inline bool equalId(const EndpointId& a,const EndpointId& b){
+    return CompareStringOrdinal(a.value,-1,b.value,-1,FALSE)==CSTR_EQUAL;
+}
+inline bool defaultPolicy(IMMDeviceEnumerator* en,IMMDevice* render,IMMDevice* capture){
+    if(!en||!render||!capture||!neverDefault(render)||!neverDefault(capture))return false;
+    EndpointId a,b;if(!a.read(render)||!b.read(capture))return false;
+    const EDataFlow flows[]={eRender,eCapture};
+    const ERole roles[]={eConsole,eMultimedia,eCommunications};
+    for(auto flow:flows)for(auto role:roles){
+        IMMDevice* raw=nullptr;
+        auto hr=en->GetDefaultAudioEndpoint(flow,role,&raw);
+        ComPtr<IMMDevice> current(raw);
+        if(hr==HRESULT_FROM_WIN32(ERROR_NOT_FOUND))continue;
+        EndpointId id;
+        if(FAILED(hr)||!id.read(current.get())||equalId(id,a)||equalId(id,b))return false;
+    }
+    return true;
+}
+
 }

@@ -19,6 +19,9 @@ int run(bool verify){
     bool pair=voxid::onePair(render,capture);
     std::puts(pair?"PNP_ONE_KNOWN_LAB_PAIR: signature and audio not verified":"PNP_NO_UNIQUE_KNOWN_LAB_PAIR");
     if(!pair)return 4;
+    const bool safe=defaultPolicy(en.get(),output.get(),input.get());
+    std::puts(safe?"PNP_DEFAULT_POLICY_PASS":"PNP_DEFAULT_POLICY_REFUSED");
+    if(!safe)return 4;
     if(!verify)return 0;
     DEVINST a=0,b=0;DWORD is=0,os=0;
     if(!input||!output||ancestor(input.get(),a)!=Match::yes||ancestor(output.get(),b)!=Match::yes||a!=b||

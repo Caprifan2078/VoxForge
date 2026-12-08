@@ -78,5 +78,6 @@ extern "C" __declspec(dllexport) int voxmic_check_portaudio_pair(const void* kno
        !sameEndpoint(render,expectedRender.get())||!sameEndpoint(capture,expectedCapture.get()))return 7;
     // Verify that the library did not return a loopback or alias of the peer.
     if(sameEndpoint(mic,capture))return 8;
+    if(!defaultPolicy(en.get(),render,capture))return 9;
     return 0;
 }

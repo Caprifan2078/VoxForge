@@ -57,6 +57,16 @@ def overlay(files):
     inf = replace_once(inf, "[SignatureAttributes]\nVoxForgeVirtualMicLab.sys=SignatureAttributes.DRM\n\n[SignatureAttributes.DRM]\nDRMLevel=1300\n\n[SignatureAttributes.PETrust]\nPETrust=true\n\n", "")
     if "ROOT\\VoxForgeVirtualMicLab" not in inf:
         raise ValueError("missing isolated root ID")
+    # Both virtual endpoints must be explicitly selected per application;
+    # Windows must not silently route unrelated system audio to the lab.
+    association = r"HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%"
+    if inf.count(association)!=2:
+        raise ValueError("unexpected endpoint association count")
+    inf=inf.replace(association,association+"\n"+r"HKR,EP\0,%PKEY_AudioDevice_NeverSetAsDefaultEndpoint%,0x00010001,0x00000307")
+    inf=replace_once(inf,'[Strings]','[Strings]\nPKEY_AudioDevice_NeverSetAsDefaultEndpoint = "{F3E80BEF-1723-4FF2-BCC4-7F83DC5E46D4},3"')
+    inf=replace_once(inf,'MicArray1CustomName= "Internal Microphone Array - Front"','MicArray1CustomName= "VoxForge Lab Microphone"')
+    from validate_inf_policy import check
+    check(inf)
     files["SimpleAudioSample.inx"] = inf
     project = files["Main.vcxproj"]
     if project.count("<TargetName>SimpleAudioSample</TargetName>") != 4:

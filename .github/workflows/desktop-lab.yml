@@ -4,6 +4,7 @@ on:
     branches: ['lab/**']
     paths:
       - 'desktop-lab/**'
+      - 'virtual-mic-tools/**'
       - 'android-lab/native/**'
       - '.github/workflows/desktop-lab.yml'
   workflow_dispatch:

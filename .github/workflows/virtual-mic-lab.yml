@@ -68,6 +68,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $driver = Get-Item -LiteralPath 'audio\simpleaudiosample\Source\Main\x64\Release\VoxForgeVirtualMicLab.sys'
           $inf = Get-Item -LiteralPath 'audio\simpleaudiosample\Source\Main\x64\Release\SimpleAudioSample.inf'
+          python ..\virtual-mic-lab\validate_inf_policy.py $inf.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Path ..\wdk-report -Force | Out-Null
           @("source=$env:GITHUB_SHA", "upstream=bc620750290b6bd463a8168ade5e54255ab9cac7", "status=COMPILE_ONLY_NOT_SIGNED_NOT_INSTALLED") | Set-Content ..\wdk-report\BUILD.txt
           Get-FileHash $driver.FullName -Algorithm SHA256 | Format-List | Out-File ..\wdk-report\SHA256.txt
