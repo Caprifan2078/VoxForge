@@ -1,5 +1,6 @@
 #pragma once
 #include <audioclient.h>
+#include <bcrypt.h>
 #include <vector>
 #include <cstring>
 #include "route_signal.h"
@@ -37,7 +38,11 @@ inline int run(IMMDevice* input,IMMDevice* output){
     auto h2=out.client->GetService(__uuidof(IAudioRenderClient),reinterpret_cast<void**>(&renderRaw));
     Ptr<IAudioCaptureClient> capture(captureRaw);Ptr<IAudioRenderClient> render(renderRaw);
     if(FAILED(h1)||FAILED(h2)||!capture||!render)return 5;
-    const auto m=marker();std::vector<Frame> samples(captured);
+    std::uint32_t seeds[2]{};
+    if(BCryptGenRandom(nullptr,reinterpret_cast<PUCHAR>(seeds),sizeof(seeds),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0){
+        std::puts("WASAPI_CHALLENGE_UNAVAILABLE");return 5;
+    }
+    const auto m=marker(seeds[0],seeds[1]);std::vector<Frame> samples(captured);
     unsigned sent=0,received=0;
     auto fill=[&](UINT32 frames){
         if(!frames)return true;

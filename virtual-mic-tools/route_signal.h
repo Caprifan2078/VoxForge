@@ -7,9 +7,10 @@ namespace voxtest {
 constexpr unsigned rate=48000, lead=24000, mark=8192, rendered=120000, captured=144000;
 using Frame=std::array<std::int16_t,2>;
 using Marker=std::array<Frame,mark>;
-inline Marker marker(){
+inline Marker marker(std::uint32_t a=742u,std::uint32_t b=19531u){
     Marker result{};
-    std::uint32_t s[2]={742u,19531u};
+    if(a==b)b^=0x9e3779b9u;
+    std::uint32_t s[2]={a,b};
     int target[2]={0,0},value[2]={0,0};
     for(unsigned n=0;n<mark;++n)for(unsigned ch=0;ch<2;++ch){
         if(n%8==0){s[ch]=s[ch]*1664525u+1013904223u;target[ch]=s[ch]&0x80000000u?2400:-2400;}
@@ -29,6 +30,7 @@ inline Match scan(const Frame* data,unsigned count,const Marker& m,unsigned ch,u
     // recompute the winning alignment using every sample.
     double e=0;
     for(unsigned j=0;j<mark;j+=16)e+=double(m[j][ref])*m[j][ref];
+    if(e<=0)return best;
     for(unsigned k=0;k<=count-mark;++k){
         double dot=0,power=0;
         for(unsigned j=0;j<mark;j+=16){
@@ -41,6 +43,7 @@ inline Match scan(const Frame* data,unsigned count,const Marker& m,unsigned ch,u
     for(unsigned j=0;j<mark;++j){
         double x=data[best.offset+j][ch],y=m[j][ref];dot+=x*y;power+=x*x;e+=y*y;
     }
+    if(e<=0)return Match{};
     best.correlation=power>0?dot/std::sqrt(power*e):0;
     best.gain=dot/e;
     return best;
@@ -57,7 +60,7 @@ inline Report evaluate(const Frame* data,unsigned count,const Marker& m){
         r.direct[ch]=scan(data,count,m,ch,ch);
         r.cross[ch]=scan(data,count,m,ch,1-ch);
         const auto q=r.direct[ch];
-        if(q.correlation<.75||q.gain<.05||q.gain>2||std::abs(r.cross[ch].correlation)>.35||q.offset<lead/2||q.offset>lead+rate)
+        if(!std::isfinite(q.correlation)||!std::isfinite(q.gain)||q.correlation<.75||q.gain<.05||q.gain>2||std::abs(r.cross[ch].correlation)>.35||q.offset<lead/2||q.offset>lead+rate)
             r.pass=false;
         // Outside a generous marker margin, only silence should be present.
         for(unsigned j=0;j<count;++j)if(j+480<q.offset||j>=q.offset+mark+480){

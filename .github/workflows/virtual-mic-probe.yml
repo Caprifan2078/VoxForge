@@ -36,3 +36,21 @@ jobs:
         run: |
           python -c "import sys; sys.path.insert(0,'desktop-lab'); import sounddevice as sd; from native_lab_gate import native_api; from pathlib import Path; lib,addr=native_api(sd,Path('build-identity/Release/voxmic_identity_bridge.dll')); assert lib.voxmic_check_portaudio_pair(addr,-1,0,1)!=0; print('PORTAUDIO_NATIVE_GATE_PASS')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package native diagnostic for isolated VM tests
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path voxmic-probe-kit | Out-Null
+          Copy-Item build-identity/Release/voxmic_identity.exe,virtual-mic-tools/run_probe.ps1,virtual-mic-tools/VM-TEST-README.txt voxmic-probe-kit/
+          "source=$env:GITHUB_SHA" | Set-Content voxmic-probe-kit/BUILD.txt
+          Get-FileHash -LiteralPath voxmic-probe-kit/voxmic_identity.exe -Algorithm SHA256 | Format-List | Out-File voxmic-probe-kit/SHA256.txt
+          & pwsh -NoProfile -File voxmic-probe-kit/run_probe.ps1 -Mode Probe
+          $code=$LASTEXITCODE
+          if($code -notin @(0,3,4)){throw 'Packaged diagnostic preflight failed'}
+          Write-Host "PACKAGED_PROBE_PREFLIGHT_EXIT=$code (no installed driver claim)"
+          Compress-Archive -Path voxmic-probe-kit/* -DestinationPath VoxForge-VM-Diagnostic-x64.zip
+          exit 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-VM-Diagnostic-x64
+          path: VoxForge-VM-Diagnostic-x64.zip
+          if-no-files-found: error

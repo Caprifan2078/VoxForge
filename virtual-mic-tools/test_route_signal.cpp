@@ -10,6 +10,14 @@ int main(){
     auto r=evaluate(data.data(),captured,m);
     REQ(r.pass);REQ(r.direct[0].offset==at&&r.direct[1].offset==at);
     REQ(r.direct[0].gain>.49&&r.direct[0].gain<.51);
+    // Previous run's marker cannot satisfy a new challenge.
+    auto fresh=marker(123456u,987654u);
+    REQ(!evaluate(data.data(),captured,fresh).pass);
+    for(unsigned j=0;j<mark;++j)data[at+j]=fresh[j];
+    REQ(evaluate(data.data(),captured,fresh).pass);
+    REQ(!evaluate(data.data(),captured,m).pass);
+    Marker empty{};REQ(!evaluate(data.data(),captured,empty).pass);
+    for(unsigned j=0;j<mark;++j)for(unsigned ch=0;ch<2;++ch)data[at+j][ch]=m[j][ch]/2;
     data[0][0]=200;REQ(!evaluate(data.data(),captured,m).pass);data[0][0]=0;
     for(auto& f:data)std::swap(f[0],f[1]);REQ(!evaluate(data.data(),captured,m).pass);
     for(auto& f:data)f={};REQ(!evaluate(data.data(),captured,m).pass);
