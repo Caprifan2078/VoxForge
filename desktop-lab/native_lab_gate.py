@@ -18,8 +18,9 @@ def native_api(audio, dll=None):
     lib.voxmic_portaudio_capability.restype=C.c_int
     lib.voxmic_check_portaudio_pair.argtypes=[C.c_void_p,C.c_int,C.c_int,C.c_int]
     lib.voxmic_check_portaudio_pair.restype=C.c_int
-    if lib.voxmic_portaudio_capability(address)!=0:
-        raise RuntimeError("PortAudio не предоставляет проверку WASAPI-устройств.")
+    code=lib.voxmic_portaudio_capability(address)
+    if code!=0:
+        raise RuntimeError(f"PortAudio: native capability error {code}.")
     return lib,address
 
 def check_native(audio,source,output,peer):

@@ -10,18 +10,26 @@ struct Module {
     using Device=int (__cdecl*)(int,void**);
     using Loopback=int (__cdecl*)(int);
     Count count=nullptr;Device device=nullptr;Loopback loopback=nullptr;
+    int error=10;
     explicit Module(const void* known){
-        if(!known||!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        if(!known)return;
+        error=11;
+        if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
             reinterpret_cast<LPCWSTR>(known),&handle))return;
+        error=12;
         if(reinterpret_cast<const void*>(GetProcAddress(handle,"Pa_GetDeviceInfo"))!=known)return;
         count=reinterpret_cast<Count>(GetProcAddress(handle,"Pa_GetDeviceCount"));
         device=reinterpret_cast<Device>(GetProcAddress(handle,"PaWasapi_GetIMMDevice"));
         loopback=reinterpret_cast<Loopback>(GetProcAddress(handle,"PaWasapi_IsLoopback"));
+        // Older supported PortAudio versions may not export IsLoopback.
+        // IMMEndpoint::GetDataFlow independently rejects render loopback
+        // as a capture device, so absence of this optional hint is safe.
+        error=!count?13:!device?14:0;
     }
     ~Module(){if(handle)FreeLibrary(handle);}
-    bool available()const{return count&&device&&loopback;}
+    bool available()const{return error==0;}
     IMMDevice* get(int index)const{
-        if(index<0||loopback(index)!=0)return nullptr;
+        if(index<0||(loopback&&loopback(index)!=0))return nullptr;
         void* p=nullptr;
         return device(index,&p)==0?static_cast<IMMDevice*>(p):nullptr;
     }
@@ -49,12 +57,12 @@ bool sameEndpoint(IMMDevice* a,IMMDevice* b){
 // 0 = success, nonzero = refuse. Never exports device names or IDs.
 extern "C" __declspec(dllexport) int voxmic_portaudio_capability(const void* known){
     Module pa(known);
-    if(!pa.available())return 1;
+    if(!pa.available())return pa.error;
     const int count=pa.count();
     return count>=0&&count<=4096?0:2;
 }
 extern "C" __declspec(dllexport) int voxmic_check_portaudio_pair(const void* known,int source,int output,int peer){
-    Module pa(known);if(!pa.available())return 1;
+    Module pa(known);if(!pa.available())return pa.error;
     const int count=pa.count();
     if(count<0||count>4096||source<0||output<0||peer<0||source>=count||output>=count||peer>=count||
         source==output||source==peer||output==peer)return 2;
