@@ -79,7 +79,10 @@ namespace VoxForgeMic {
             return full;
         }
         internal static string Read(string path){
-            path=CheckPath(path);
+            return ReadBounded(CheckPath(path));
+        }
+        static string ReadBounded(string path){
+            if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new IOException("Ссылки на файлы не поддерживаются.");
             using(var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)){
                 if(f.Length<1||f.Length>4096)throw new InvalidDataException("Файл превышает лимит.");
                 byte[] b=new byte[(int)f.Length];int pos=0;
@@ -116,7 +119,7 @@ namespace VoxForgeMic {
                         throw new IOException("Файл изменился перед сохранением. Откройте его заново.");
                     File.Replace(temp,path,backup,false);
                     // Preserve displaced bytes on races; do not silently overwrite again.
-                    if(!String.Equals(File.ReadAllText(backup,Encoding.ASCII),expected,StringComparison.Ordinal))
+                    if(!String.Equals(ReadBounded(backup),expected,StringComparison.Ordinal))
                         throw new IOException("Обнаружена параллельная запись. Резервная копия сохранена: "+backup);
                 }
                 if(!String.Equals(Read(path),desired,StringComparison.Ordinal))
@@ -200,7 +203,7 @@ namespace VoxForgeMic {
                     if(dialog.ShowDialog(this)!=DialogResult.OK)return;
                     SelectTarget(dialog.FileName,create);
                 }
-            }catch(Exception e){status.Text=e.Message;}
+            }catch(Exception e){save.Enabled=false;disable.Enabled=false;status.Text=e.Message+" Откройте нужный файл заново.";}
         }
         internal void SelectTarget(string path,bool create){
             string candidate=ConfigStore.CheckPath(path),snapshot=null;

@@ -58,10 +58,12 @@ jobs:
         shell: pwsh
         run: |
           $csc=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:host-plugin/VoxForge-Mic-Control.exe voice-host-plugin/MicController.cs
+          $source=(Resolve-Path -LiteralPath 'voice-host-plugin\MicController.cs').Path
+          $exe=Join-Path (Resolve-Path -LiteralPath 'host-plugin').Path 'VoxForge-Mic-Control.exe'
+          & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$exe" $source
           if($LASTEXITCODE -ne 0){throw 'Controller compilation failed'}
           $qa=Join-Path $pwd 'controller-qa'
-          $p=Start-Process -FilePath host-plugin/VoxForge-Mic-Control.exe -ArgumentList @('--selftest',('"' + $qa + '"')) -PassThru
+          $p=Start-Process -FilePath $exe -ArgumentList @('--selftest',('"' + $qa + '"')) -PassThru
           if(!$p.WaitForExit(30000)){$p.Kill();throw 'Controller QA timeout'}
           Get-Content -LiteralPath (Join-Path $qa 'result.txt')
           if($p.ExitCode -ne 0){throw 'Controller QA failed'}
