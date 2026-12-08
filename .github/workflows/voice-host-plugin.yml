@@ -2,7 +2,7 @@ name: VoxForge optional voice host plugin
 on:
   push:
     branches: ['lab/windows-capture-dsp-adapter-20261207']
-    paths: ['voice-host-plugin/**', '.github/workflows/voice-host-plugin.yml']
+    paths: ['voice-host-plugin/voice_plugin.cpp', 'voice-host-plugin/DistrhoPluginInfo.h', 'voice-host-plugin/CMakeLists.txt', 'voice-host-plugin/test_host.cpp', 'voice-host-plugin/patch_dpf.py', 'voice-host-plugin/README-RU.txt', 'android-lab/native/**', 'android-lab/prepare_deps.sh', '.github/workflows/voice-host-plugin.yml']
   workflow_dispatch:
 permissions:
   contents: read

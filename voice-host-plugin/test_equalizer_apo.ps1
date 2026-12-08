@@ -29,6 +29,9 @@ try {
     $created=$true
     New-ItemProperty -Path $key -Name ConfigPath -Value $conf.FullName -PropertyType String | Out-Null
     New-ItemProperty -Path $key -Name InstallPath -Value $bench[0].Directory.FullName -PropertyType String | Out-Null
+    # Model actual documented relative VSTPlugin search directory.
+    $vstDir=New-Item -ItemType Directory -Path (Join-Path $bench[0].Directory.FullName 'VSTPlugins') -Force
+    Copy-Item host-plugin/VoxForgeMono-vst2.dll,host-plugin/VoxForgeStereo-vst2.dll $vstDir.FullName
     python voice-host-plugin/test_equalizer_apo.py $root.FullName $bench[0].FullName (Resolve-Path 'host-plugin').Path
     if($LASTEXITCODE -ne 0){throw 'Offline interop test failed'}
 } finally {

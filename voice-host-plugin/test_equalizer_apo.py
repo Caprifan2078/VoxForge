@@ -34,13 +34,14 @@ def peak_freq(x,rate):
     spectrum=np.abs(np.fft.rfft(x*np.hanning(len(x))))
     return float(np.argmax(spectrum[1:])+1)*rate/len(x)
 
-def run_case(root,exe,plugin,rate,channels,tag,params):
+def run_case(root,exe,plugin,rate,channels,tag,params,guid=None):
     src=root/(tag+"-input.wav")
     dst=root/(tag+"-output.wav")
     pcm=write_wav(src,rate,channels)
     conf=root/"config"/"config.txt"
     conf.write_text(params+"\n",encoding="ascii")
     cmd=[str(exe), "--nopause","-v","--batchsize","480","-i",str(src),"-o",str(dst)]
+    if guid is not None:cmd.extend(["--guid",guid])
     result=subprocess.run(cmd,cwd=exe.parent,capture_output=True,timeout=60)
     log=(result.stdout+result.stderr).decode("utf-8",errors="replace")
     (root/(tag+".log")).write_text(log,encoding="utf-8")
@@ -82,6 +83,24 @@ def main():
         assert lower["dominant_hz"]<185 and upper["dominant_hz"]>200,(lower,upper)
         assert muted["peak"]<.00015,muted
         results.extend((lower,upper,muted))
+    # Reproduce the setup helper's exact condition and relative plugin path.
+    # Benchmark is a playback/post-mix stage, so the real capture guard must
+    # never affect it even with the correct GUID. A test-only post-mix guard
+    # establishes that the matching expression and normalized parameters work.
+    guid="{12345678-abcd-4321-abcd-1234567890ab}"
+    wrong="{22345678-abcd-4321-abcd-1234567890ab}"
+    def scoped(stage):
+        return ('# VoxForge Voice Preview - capture only\n'
+                'If: stage == "'+stage+'" and tolower(deviceGuid) == "'+guid+'"\n'
+                '  VSTPlugin: Library "VoxForgeMono-vst2.dll" Pitch 0.29166667 Formant 0.25 Gain 0.65 Effect 0\n'
+                'EndIf:\n')
+    capture=run_case(root,exe,None,48000,1,"guard-capture-on-playback",scoped("capture"),guid.upper())
+    mismatch=run_case(root,exe,None,48000,1,"guard-other-device",scoped("post-mix"),wrong)
+    match=run_case(root,exe,None,48000,1,"guard-matching-test-device",scoped("post-mix"),guid.upper())
+    assert capture["difference_rms"]<.00015 and mismatch["difference_rms"]<.00015,(capture,mismatch)
+    assert match["difference_rms"]>.015 and abs(match["dominant_hz"]-143)<2,match
+    results.extend((capture,mismatch,match))
+    print("EQUALIZER_APO_SCOPE_GUARD_PASS (capture excluded from playback; exact GUID match)")
     (root/"interop.json").write_text(json.dumps(results,indent=2),encoding="utf-8")
     print("EQUALIZER_APO_OFFLINE_INTEROP_PASS")
 
