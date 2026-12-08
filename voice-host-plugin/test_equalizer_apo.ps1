@@ -32,7 +32,7 @@ try {
     # Model actual documented relative VSTPlugin search directory.
     $vstDir=New-Item -ItemType Directory -Path (Join-Path $bench[0].Directory.FullName 'VSTPlugins') -Force
     Copy-Item host-plugin/VoxForgeMono-vst2.dll,host-plugin/VoxForgeStereo-vst2.dll $vstDir.FullName
-    python voice-host-plugin/test_equalizer_apo.py $root.FullName $bench[0].FullName (Resolve-Path 'host-plugin').Path
+    python voice-host-plugin/test_equalizer_apo.py $root.FullName $bench[0].FullName (Resolve-Path 'host-plugin').Path --speech (Resolve-Path 'host-speech/test-voice.wav').Path
     if($LASTEXITCODE -ne 0){throw 'Offline interop test failed'}
 } finally {
     if($created){Remove-Item -LiteralPath $key -Recurse -Force}

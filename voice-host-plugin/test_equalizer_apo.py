@@ -34,10 +34,34 @@ def peak_freq(x,rate):
     spectrum=np.abs(np.fft.rfft(x*np.hanning(len(x))))
     return float(np.argmax(spectrum[1:])+1)*rate/len(x)
 
-def run_case(root,exe,plugin,rate,channels,tag,params,guid=None):
+def write_speech(path, speech, rate, channels):
+    # Existing CI-generated Russian eSpeak speech. No personal recordings.
+    if rate!=48000 or channels!=1:raise ValueError("Speech fixture format")
+    with wave.open(str(speech),"rb") as w:
+        n,sr=w.getnframes(),w.getframerate()
+        if w.getnchannels()!=1 or w.getsampwidth()!=2 or not 8000<=sr<=48000 or not sr<=n<=30*sr:
+            raise ValueError("Invalid bounded speech fixture")
+        x=np.frombuffer(w.readframes(n),dtype="<i2").astype(np.float64)/32768.
+    # Only for the QA fixture, not a new DSP/resampling implementation.
+    length=int(round(len(x)*rate/sr))
+    y=np.interp(np.arange(length)*sr/rate,np.arange(len(x)),x)
+    y=np.concatenate((np.zeros(rate//4),y,np.zeros(rate//2)))
+    peak=float(np.max(np.abs(y)))
+    if not .001<peak<=1:raise ValueError("Silent or invalid speech")
+    y=y*.6/peak
+    pcm=np.rint(y*32767).astype("<i2").reshape(-1,1)
+    with wave.open(str(path),"wb") as w:
+        w.setparams((1,2,rate,len(pcm),"NONE","not compressed"))
+        w.writeframes(pcm.tobytes())
+    return pcm
+
+def run_case(root,exe,plugin,rate,channels,tag,params,guid=None,speech=None):
     src=root/(tag+"-input.wav")
     dst=root/(tag+"-output.wav")
-    pcm=write_wav(src,rate,channels)
+    if speech is None:
+        pcm=write_wav(src,rate,channels)
+    else:
+        pcm=write_speech(src,speech,rate,channels)
     conf=root/"config"/"config.txt"
     conf.write_text(params+"\n",encoding="ascii")
     cmd=[str(exe), "--nopause","-v","--batchsize","480","-i",str(src),"-o",str(dst)]
@@ -61,6 +85,7 @@ def run_case(root,exe,plugin,rate,channels,tag,params,guid=None):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("root",type=Path);p.add_argument("exe",type=Path);p.add_argument("plugins",type=Path)
+    p.add_argument("--speech",type=Path,required=True)
     a=p.parse_args()
     root,exe,plugins=[x.resolve(strict=True) for x in (a.root,a.exe,a.plugins)]
     if os.name!="nt" or os.getenv("GITHUB_ACTIONS")!="true":
@@ -101,6 +126,21 @@ def main():
     assert match["difference_rms"]>.015 and abs(match["dominant_hz"]-143)<2,match
     results.extend((capture,mismatch,match))
     print("EQUALIZER_APO_SCOPE_GUARD_PASS (capture excluded from playback; exact GUID match)")
+    speech=a.speech.resolve(strict=True)
+    dll=plugins/"VoxForgeMono-vst2.dll"
+    command='VSTPlugin: Library "'+str(dll)+'"'
+    speech_bass=run_case(root,exe,dll,48000,1,"russian-speech-bass",command,speech=speech)
+    speech_high=run_case(root,exe,dll,48000,1,"russian-speech-high",command+" Pitch 0.75 Formant 0.25 Gain 0.65",speech=speech)
+    for row in (speech_bass,speech_high):
+        # Whole-wave checks avoid assuming speech is voiced in any one second.
+        assert .015<row["peak"]<.99 and row["difference_rms"]>.005,row
+    with wave.open(str(root/"russian-speech-bass-output.wav"),"rb") as a_w, wave.open(str(root/"russian-speech-high-output.wav"),"rb") as b_w:
+        assert a_w.getnframes()==b_w.getnframes()
+        ba=np.frombuffer(a_w.readframes(a_w.getnframes()),dtype="<i2").astype(np.float64)
+        hi=np.frombuffer(b_w.readframes(b_w.getnframes()),dtype="<i2").astype(np.float64)
+        assert rms((ba-hi)/32768.)>.005
+    results.extend((speech_bass,speech_high))
+    print("EQUALIZER_APO_RUSSIAN_SPEECH_PASS (synthetic eSpeak speech; listening quality not rated)")
     (root/"interop.json").write_text(json.dumps(results,indent=2),encoding="utf-8")
     print("EQUALIZER_APO_OFFLINE_INTEROP_PASS")
 

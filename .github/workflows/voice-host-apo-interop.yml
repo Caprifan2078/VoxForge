@@ -23,6 +23,12 @@ jobs:
           run-id: 47983621332
           github-token: ${{ github.token }}
           path: host-plugin-archive
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Classic-Test-Speech
+          run-id: 47982475999
+          github-token: ${{ github.token }}
+          path: host-speech
       - name: Extract verified plugin release
         shell: pwsh
         run: |
