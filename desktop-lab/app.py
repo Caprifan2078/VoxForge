@@ -764,6 +764,7 @@ class App:
         if getattr(self,'audition_cancel',None) is not None:
             self.audition_cancel.set();self.status.set('Остановка теста…');return False
         live=self.live;previous=self.active_voice
+        tuning=(self.tune_pitch.get(),self.tune_formant.get()) if previous is not None and getattr(self,'tune_index',None)==previous else None
         if live:
             try:live.close()
             except LiveShutdownError as e:
@@ -777,7 +778,13 @@ class App:
         self.preset.configure(state="normal");self.discord_btn.configure(state="normal");self.safe_cb.configure(state="normal");self.meter["value"]=0;self.mic_state.set("Микрофон выключен")
         self.start_btn.configure(state="normal");self.refresh_btn.configure(state="normal");self.stop_btn.configure(state="disabled");self.mute_btn.configure(state="disabled",text="Без звука")
         self.add_preset.configure(state="normal");self.remove_preset.configure(state="normal");self.mix_btn.configure(state="normal");self.category.configure(state="readonly");self.preview_btn.configure(state="normal");self.monitor_btn.configure(state="normal");self.search_entry.configure(state="normal");self.clear_search_btn.configure(state="normal");self.wav_test_btn.configure(state="normal");self.profile_choice.configure(state="normal");self.restore_preview()
-        if previous is not None:self.update_catalog(previous)
+        if previous is not None:
+            self.update_catalog(previous)
+            if tuning is not None:
+                self.tune_guard=True
+                try:self.tune_pitch.set(tuning[0]);self.tune_formant.set(tuning[1])
+                finally:self.tune_guard=False
+                self.apply_tuning()
         return True
     def poll(self):
         try:
