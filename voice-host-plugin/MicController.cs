@@ -1,5 +1,5 @@
 // Portable Windows Forms controller. No audio capture, registry writes,
-// driver install, or automatic modification of Equalizer APO's root config.
+// driver install or unconfirmed root configuration changes.
 using System;
 using System.Drawing;
 using System.Diagnostics;
@@ -67,12 +67,13 @@ namespace VoxForgeMic {
     }
 
     static class ConfigStore {
-        internal static string CheckPath(string path){
+        internal static string CheckPath(string path){return CheckLocalPath(path,"voxforge-mic.txt");}
+        internal static string CheckLocalPath(string path,string filename){
             string full=Path.GetFullPath(path);
-            if(!String.Equals(Path.GetFileName(full),"voxforge-mic.txt",StringComparison.OrdinalIgnoreCase)||
+            if(!String.Equals(Path.GetFileName(full),filename,StringComparison.OrdinalIgnoreCase)||
                 full.Length>240||full.Length<4||full[1]!=':'||full[2]!='\\'||full.Substring(2).Contains(":")||
                 new DriveInfo(Path.GetPathRoot(full)).DriveType!=DriveType.Fixed)
-                throw new IOException("Разрешён только voxforge-mic.txt на локальном диске.");
+                throw new IOException("Разрешён только ожидаемый файл на локальном диске.");
             DirectoryInfo dir=new DirectoryInfo(Path.GetDirectoryName(full));
             for(var current=dir;current!=null;current=current.Parent)
                 if(!current.Exists||(current.Attributes&FileAttributes.ReparsePoint)!=0)
@@ -208,6 +209,16 @@ namespace VoxForgeMic {
             }
             return rows;
         }
+        internal static string InstallCandidate(){
+            using(var root=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,RegistryView.Registry64))
+            using(var key=root.OpenSubKey(@"SOFTWARE\EqualizerAPO",false)){
+                string path=key==null?null:key.GetValue("InstallPath") as string;
+                if(String.IsNullOrEmpty(path)||path.Length<3||path[1]!=':'||path[2]!='\\')throw new IOException("Equalizer APO не найден.");
+                string bench=ConfigStore.CheckLocalPath(Path.Combine(path,"Benchmark.exe"),"Benchmark.exe");
+                if(!File.Exists(bench))throw new IOException("Папка Equalizer APO не подтверждена.");
+                return Path.Combine(path,"VSTPlugins");
+            }
+        }
         internal static string ConfigCandidate(){
             using(var root=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,RegistryView.Registry64))
             using(var key=root.OpenSubKey(@"SOFTWARE\EqualizerAPO",false)){
@@ -250,7 +261,7 @@ namespace VoxForgeMic {
             control.Dock=DockStyle.Fill;layout.Controls.Add(control,0,row);layout.SetColumnSpan(control,2);
         }
         internal Controller(){
-            Text="VoxForge — управление микрофоном (Preview 0.2)";
+            Text="VoxForge — управление микрофоном (Preview 0.2.3)";
             AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
             StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(760,700);MinimumSize=new Size(570,520);
             var scroll=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Padding=new Padding(20)};
@@ -273,6 +284,18 @@ namespace VoxForgeMic {
                 }catch(Exception e){status.Text=e.Message;}
             }));
             Full(fileButtons);
+            var connection=new FlowLayoutPanel{AutoSize=true,WrapContents=true};
+            connection.Controls.Add(ButtonFor("Копировать DLL в APO",delegate{
+                try{
+                    string dir=MicInventory.InstallCandidate();
+                    if(MessageBox.Show(this,"Скопировать две DLL из этого комплекта в "+dir+"? Существующие другие версии не заменяются.","VoxForge",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+                    SetupLink.CopyPlugins(AppDomain.CurrentDomain.BaseDirectory,dir);
+                    status.Text="DLL проверены по хешам. Регистрация APO не изменена.";
+                }catch(Exception e){status.Text=e.Message+" При отказе доступа используйте обычные права доступа Windows, не отключайте защиту.";}
+            }));
+            connection.Controls.Add(ButtonFor("Подключить файл к APO",delegate{Link(true);}));
+            connection.Controls.Add(ButtonFor("Удалить подключение",delegate{Link(false);}));
+            Full(connection);
             devices.DropDownStyle=ComboBoxStyle.DropDownList;devices.DropDownWidth=650;
             Row("Микрофон Windows",devices);
             Full(ButtonFor("Обновить список микрофонов",delegate{
@@ -303,6 +326,23 @@ namespace VoxForgeMic {
             save.Click+=delegate{Save(true);};disable.Click+=delegate{Save(false);};undo.Click+=delegate{Undo();};Full(buttons);
             status.AutoSize=true;status.MaximumSize=new Size(620,0);status.Text="Выберите отдельный voxforge-mic.txt.";Full(status);
             Full(new Label{Text="Закрытие окна не отключает эффект. Сначала подключите файл через Include в Equalizer APO. Сохранение не подтверждает обработку физического микрофона.",AutoSize=true,MaximumSize=new Size(620,0),ForeColor=SystemColors.GrayText,Margin=new Padding(3,12,3,8)});
+        }
+        void Link(bool attach){
+            try{
+                string fragment=MicInventory.ConfigCandidate();
+                string root=Path.Combine(Path.GetDirectoryName(fragment),"config.txt");
+                byte[] snapshot=SetupLink.Snapshot(root);
+                byte[] planned=SetupLink.Plan(snapshot,attach,Path.GetDirectoryName(root));
+                if(Object.ReferenceEquals(snapshot,planned)){status.Text="Изменение подключения не требуется.";return;}
+                if(attach){
+                    if(!File.Exists(fragment)||VoiceConfig.Parse(ConfigStore.Read(fragment)).Enabled)
+                        throw new IOException("Сначала сохраните отдельный файл VoxForge и отключите эффект.");
+                }
+                string action=attach?"Добавить в конец config.txt блок подключения VoxForge?":"Удалить только точный блок подключения VoxForge из конца config.txt?";
+                if(MessageBox.Show(this,action+"\r\n"+root+"\r\nИсходный файл будет сохранён в резервной копии.","VoxForge",MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK)return;
+                string backup=SetupLink.Change(root,snapshot,attach);
+                status.Text=(attach?"Подключение записано. Включите эффект отдельно.":"Блок подключения удалён.")+" Резервная копия: "+backup;
+            }catch(Exception e){status.Text=e.Message;}
         }
         void StopListen(){
             if(audition==null)return;
@@ -424,6 +464,7 @@ namespace VoxForgeMic {
             Controller.Check(MicInventory.ReadFormat(blob,out rate,out ch)&&rate==44100&&ch==2,"format fixture");
             for(int i=0;i<26;i++){byte[] shortBlob=new byte[i];Array.Copy(blob,shortBlob,i);Controller.Check(!MicInventory.ReadFormat(shortBlob,out rate,out ch),"truncated format");}
             MicInventory.Read(); // actual read-only Windows registry, no device names logged
+            SetupLink.SelfTest(root);
             var c=new VoiceConfig{Guid="{12345678-ABCD-4321-ABCD-1234567890AB}"};
             string expected=c.Render();
             Controller.Check(expected.Contains("Pitch 0.29166667 Formant 0.25 Gain 0.65 Effect 0"),"normalization");

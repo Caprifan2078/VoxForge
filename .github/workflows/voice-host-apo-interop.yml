@@ -2,7 +2,7 @@ name: VoxForge Equalizer APO offline interoperability
 on:
   push:
     branches: ['lab/windows-capture-dsp-adapter-20261207']
-    paths: ['voice-host-plugin/test_equalizer_apo.py','voice-host-plugin/test_apo_soak.py','voice-host-plugin/test_equalizer_apo.ps1','voice-host-plugin/setup.html','voice-host-plugin/test_setup.cjs','voice-host-plugin/Mic-Check.ps1','voice-host-plugin/Mic-Check.cmd','voice-host-plugin/MicController.cs','voice-host-plugin/mic-listen/**','.github/workflows/voice-host-apo-interop.yml']
+    paths: ['voice-host-plugin/test_equalizer_apo.py','voice-host-plugin/test_apo_soak.py','voice-host-plugin/test_equalizer_apo.ps1','voice-host-plugin/setup.html','voice-host-plugin/test_setup.cjs','voice-host-plugin/Mic-Check.ps1','voice-host-plugin/Mic-Check.cmd','voice-host-plugin/MicController.cs','voice-host-plugin/SetupLink.cs','voice-host-plugin/mic-listen/**','.github/workflows/voice-host-apo-interop.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -75,7 +75,8 @@ jobs:
           $csc=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           $source=(Resolve-Path -LiteralPath 'voice-host-plugin\MicController.cs').Path
           $exe=Join-Path (Resolve-Path -LiteralPath 'host-plugin').Path 'VoxForge-Mic-Control.exe'
-          & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$exe" $source
+          $linkSource=(Resolve-Path -LiteralPath 'voice-host-plugin\SetupLink.cs').Path
+          & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$exe" $source $linkSource
           if($LASTEXITCODE -ne 0){throw 'Controller compilation failed'}
           $qa=Join-Path $pwd 'controller-qa'
           $p=Start-Process -FilePath $exe -ArgumentList @('--selftest',('"' + $qa + '"')) -PassThru
@@ -98,9 +99,9 @@ jobs:
           Copy-Item voice-host-plugin/README-RU.txt host-plugin/README-RU.txt -Force
           "Setup source=$env:GITHUB_SHA; DSP binaries=a0e1457fcd63ab0cfc46dbd327df890bbc3fcba5" | Set-Content host-plugin/SETUP-BUILD.txt
           Get-FileHash host-plugin/VoxForge-Mic-Setup.html -Algorithm SHA256 | Format-List | Out-File host-plugin/SETUP-SHA256.txt
-          Compress-Archive -Path host-plugin/* -DestinationPath VoxForge-Voice-Mic-0.2.2-Controller-Preview-x64.zip
+          Compress-Archive -Path host-plugin/* -DestinationPath VoxForge-Voice-Mic-0.2.3-Controller-Preview-x64.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: VoxForge-Voice-Mic-0.2.2-Controller-Preview-x64
-          path: VoxForge-Voice-Mic-0.2.2-Controller-Preview-x64.zip
+          name: VoxForge-Voice-Mic-0.2.3-Controller-Preview-x64
+          path: VoxForge-Voice-Mic-0.2.3-Controller-Preview-x64.zip
           if-no-files-found: error
