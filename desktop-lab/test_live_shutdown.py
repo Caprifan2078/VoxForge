@@ -1,0 +1,74 @@
+import threading
+import unittest
+from unittest.mock import patch
+from live import Live,LiveShutdownError
+from native import FRAME
+
+class FakeEngine:
+    def __init__(self,*args):self.closed=False;self.delay_ms=0
+    def close(self):self.closed=True
+
+class Stream:
+    def __init__(self,fail_close=False,fail_start=False,fail_abort=False):
+        self.fail_close=fail_close;self.fail_start=fail_start;self.fail_abort=fail_abort
+        self.active=False;self.closes=0;self.strict=[]
+    def start(self):
+        if self.fail_start:raise RuntimeError("start failed")
+        self.active=True
+    def abort(self,ignore_errors=True):
+        self.strict.append(ignore_errors)
+        if self.fail_abort:raise RuntimeError("abort failed")
+        self.active=False
+    def close(self,ignore_errors=True):
+        self.strict.append(ignore_errors);self.closes+=1
+        if self.fail_close:raise RuntimeError("close failed")
+        self.active=False
+
+class Audio:
+    class CallbackAbort(Exception):pass
+    def __init__(self,main,monitor=None):self.main=main;self.monitor=monitor;self.opens=0
+    def RawStream(self,**kw):self.opens+=1;return self.main
+    def RawOutputStream(self,**kw):return self.monitor
+
+class ShutdownTests(unittest.TestCase):
+    def make(self,audio,monitor=None):
+        with patch("live.Engine",FakeEngine):
+            return Live("unused",0,1,1,(0,0,0,0,.5),0,monitor=monitor,audio=audio)
+    def test_strict_success_idempotent(self):
+        s=Stream();live=self.make(Audio(s))
+        live.close();live.close()
+        self.assertEqual(s.strict,[False,False])
+        self.assertEqual(s.closes,1);self.assertTrue(live.engine.closed)
+    def test_abort_failure_close_success(self):
+        s=Stream(fail_abort=True);live=self.make(Audio(s))
+        live.close();self.assertTrue(live.engine.closed)
+        self.assertEqual(s.strict,[False,False])
+    def test_close_failure_quarantines(self):
+        s=Stream(fail_close=True,fail_abort=True);live=self.make(Audio(s))
+        with self.assertRaises(LiveShutdownError) as err:live.close()
+        self.assertIs(err.exception.owner,live)
+        self.assertIs(live.stream,s);self.assertFalse(live.engine.closed)
+        self.assertTrue(live.stop_event.is_set())
+        out=bytearray([255])*(FRAME*2)
+        with self.assertRaises(Audio.CallbackAbort):live.callback(bytes(FRAME*2),out,FRAME,None,False)
+        self.assertFalse(any(out))
+        with self.assertRaises(LiveShutdownError):live.close()
+        self.assertEqual(s.closes,1)
+    def test_failed_start_retains_owner(self):
+        s=Stream(fail_close=True,fail_start=True)
+        with self.assertRaises(LiveShutdownError) as err:self.make(Audio(s))
+        live=err.exception.owner
+        self.assertTrue(live.stop_event.is_set());self.assertFalse(live.engine.closed)
+        self.assertIs(live.stream,s)
+    def test_monitor_cleanup_failure_prevents_capture(self):
+        m=Stream(fail_close=True,fail_start=True);a=Audio(Stream(),m)
+        with self.assertRaises(LiveShutdownError) as err:self.make(a,monitor=(2,1))
+        live=err.exception.owner
+        self.assertEqual(a.opens,0);self.assertIs(live.monitor_stream,m)
+        self.assertFalse(live.engine.closed);self.assertTrue(live.stop_event.is_set())
+    def test_monitor_close_failure_retains_engine(self):
+        s=Stream();m=Stream(fail_close=True);live=self.make(Audio(s,m),monitor=(2,1))
+        with self.assertRaises(LiveShutdownError):live.close()
+        self.assertIsNone(live.stream);self.assertFalse(live.engine.closed)
+        self.assertIs(live.monitor_stream,m)
+if __name__=="__main__":unittest.main()

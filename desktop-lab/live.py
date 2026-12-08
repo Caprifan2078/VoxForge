@@ -23,6 +23,13 @@ def monitor_format(audio,device):
     return None,"Мониторинг недоступен: "+last_error
 
 
+class LiveShutdownError(RuntimeError):
+    """Stream closure was not confirmed. Owner must remain alive."""
+    def __init__(self, owner, detail):
+        super().__init__(detail)
+        self.owner=owner
+
+
 class Live:
     def __init__(self,lib,input_id,output_id,channels,settings,mode,blend=None,monitor=None,*,audio):
         self.audio=audio
@@ -38,6 +45,7 @@ class Live:
         self.channels=channels
         self.settings=settings
         self.stream=None
+        self._close_failure=None
         self.monitor_stream=None;self.monitor_error=None;self.monitor_xruns=0
         self._output_state=(False,None)
         self.silence=bytes(FRAME*channels*2)
@@ -58,17 +66,13 @@ class Live:
                     self.monitor_error=f"Не удалось запустить мониторинг: {exc}"
                     # Optional monitoring may fail independently. If cleanup
                     # itself fails, do not open the primary route.
-                    if self.monitor_stream is not None:
-                        try:
-                            self.monitor_stream.abort()
-                        finally:
-                            self.monitor_stream.close()
-                        self.monitor_stream=None
+                    self._close_stream("monitor_stream")
             self.stream=self.audio.RawStream(device=(input_id,output_id),channels=(1,channels),
                 dtype="int16",samplerate=RATE,blocksize=FRAME,latency="low",callback=self.callback)
             self.stream.start()
-        except BaseException:
-            self.close()
+        except BaseException as exc:
+            try:self.close()
+            except LiveShutdownError as cleanup:raise cleanup from exc
             raise
     @property
     def monitor_buffer(self):return self._output_state[1]
@@ -139,6 +143,8 @@ class Live:
         The primary route fails closed; headphone monitoring is optional.
         Both error states are sticky until the user restarts LIVE.
         """
+        if self._close_failure is not None:
+            return str(self._close_failure),self.monitor_error
         if not self.error:
             try:
                 if self.stream is None or not self.stream.active:
@@ -155,23 +161,29 @@ class Live:
                 self.monitor_error=f"Устройство мониторинга недоступно: {exc}"
         return self.error,self.monitor_error
 
+    def _close_stream(self,attr):
+        stream=getattr(self,attr)
+        if stream is None:return
+        # sounddevice 0.5.3 otherwise ignores native abort/close errors.
+        # A failed close also nulls its PaStream pointer, so never retry it.
+        try:
+            try:stream.abort(ignore_errors=False)
+            except Exception:pass  # successful close is the final ownership barrier
+            stream.close(ignore_errors=False)
+        except Exception as exc:
+            self.stop_event.set()
+            self._close_failure=LiveShutdownError(self,f"Закрытие аудиопотока не подтверждено: {exc}")
+            raise self._close_failure from exc
+        setattr(self,attr,None)
+
     def close(self):
         self.stop_event.set()
-        try:
-            if self.stream is not None:
-                try: self.stream.abort()
-                finally: self.stream.close()
-        finally:
-            self.stream=None
-            try:
-                if self.monitor_stream is not None:
-                    try:self.monitor_stream.abort()
-                    finally:self.monitor_stream.close()
-            finally:
-                self.monitor_stream=None
-                try:self.engine.close()
-                finally:
-                    if self.second is not None:self.second.close();self.second=None
+        if self._close_failure is not None:raise self._close_failure
+        self._close_stream("stream")
+        self._close_stream("monitor_stream")
+        # No DSP destruction while a native callback may still be in process().
+        self.engine.close()
+        if self.second is not None:self.second.close();self.second=None
 
 def start_render_task(operation,*args):
     """Run one bounded file operation away from Tk; never access UI here."""

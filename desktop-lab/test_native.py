@@ -118,8 +118,8 @@ class DesktopDSP(unittest.TestCase):
                 def start(self):
                     if self.kind=="main" and self.owner.fail_main:raise RuntimeError("Device busy")
                     self.active=True
-                def abort(self):self.active=False
-                def close(self):self.active=False;self.closed=True
+                def abort(self,ignore_errors=True):self.active=False
+                def close(self,ignore_errors=True):self.active=False;self.closed=True
             def RawStream(self,**kw):return self.Stream(self,"main",kw)
             def RawOutputStream(self,**kw):return self.Stream(self,"monitor",kw)
         audio=FakeAudio()
@@ -218,8 +218,8 @@ class DesktopDSP(unittest.TestCase):
                     if self.kind=="monitor" and self.owner.fault in ("start","cleanup"):
                         raise RuntimeError("Monitor busy")
                     self.active=True
-                def abort(self):self.active=False
-                def close(self):
+                def abort(self,ignore_errors=True):self.active=False
+                def close(self,ignore_errors=True):
                     self.closed=True;self.active=False
                     if self.kind=="monitor" and self.owner.fault=="cleanup":
                         raise RuntimeError("Monitor close failed")
@@ -278,8 +278,8 @@ class DesktopDSP(unittest.TestCase):
             class CallbackAbort(Exception):pass
             class Stream:
                 def start(self):self.active=True
-                def abort(self):self.active=False
-                def close(self):self.active=False
+                def abort(self,ignore_errors=True):self.active=False
+                def close(self,ignore_errors=True):self.active=False
             def RawStream(self,**kw):return self.Stream()
             def RawOutputStream(self,**kw):return self.Stream()
         source=[array.array("h",[int(22000*math.sin(2*math.pi*155*(k*FRAME+i)/48000))
@@ -322,8 +322,8 @@ class DesktopDSP(unittest.TestCase):
             class CallbackAbort(Exception):pass
             class Stream:
                 def start(self):self.active=True
-                def abort(self):self.active=False
-                def close(self):self.active=False
+                def abort(self,ignore_errors=True):self.active=False
+                def close(self,ignore_errors=True):self.active=False
             def RawStream(self,**kw):return self.Stream()
             def RawOutputStream(self,**kw):return self.Stream()
         for channels in (1,2):
@@ -430,7 +430,7 @@ class DesktopDSP(unittest.TestCase):
                 self_outer.assertEqual(x[::2],x[1::2])
                 self_outer.assertLessEqual(max(abs(v) for v in x),1001)
                 return False
-            def abort(self):events.append("abort")
+            def abort(self,ignore_errors=True):events.append("abort")
         self_outer=self
         audio=Mock();audio.PortAudioError=RuntimeError
         audio.RawInputStream.side_effect=lambda **kw:Stream("input")
@@ -457,7 +457,7 @@ class DesktopDSP(unittest.TestCase):
             def __enter__(self):return self
             def __exit__(self,*exc):pass
             def write(self,block):collected.append(bytes(block));return False
-            def abort(self):pass
+            def abort(self,ignore_errors=True):pass
         audio=Mock();audio.PortAudioError=RuntimeError
         audio.RawOutputStream.return_value=Output()
         with tempfile.TemporaryDirectory() as tmp:

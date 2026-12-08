@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog
 import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
-from live import Live, export_clip, start_render_task, monitor_format, quick_audition
+from live import Live, export_clip, start_render_task, monitor_format, quick_audition, LiveShutdownError
 from ui import Choice, Sheet, install_theme, device_parts, notice, edit_preset, preset_values
 from virtual_mic_route import lab_name, virtual_audio_name
 from native_lab_gate import require_verified_lab_route
@@ -723,47 +723,60 @@ class App:
             if not self.qa and self.preview_route is None:
                 try:save_route(route_path(),{"input":route_key(current[i]),"output":route_key(current[o])})
                 except Exception:self.status.set("Микрофон активен. Не удалось сохранить выбор устройств.")
+        except LiveShutdownError as e:
+            self.live=e.owner
+            self.quarantine_live(e)
         except Exception as e:
             # A widget or catalog error after opening the stream must not leave
             # the microphone running behind a failed-start status.
             if self.live is not None:
-                try:self.stop()
+                try:
+                    if not self.stop():return
                 except Exception as cleanup:
                     self.status.set(f"Не удалось запустить: {e}; ошибка остановки: {cleanup}")
                     return
             self.status.set("Не удалось запустить: "+str(e))
     def toggle_mute(self):
-        if self.live is None:return
+        if self.live is None or self.live.stop_event.is_set():return
         self.live.set_muted(not self.live.muted)
         self.mute_btn.configure(text="Вернуть звук" if self.live.muted else "Без звука")
         self.mic_state.set("Микрофон включён · выходы без звука" if self.live.muted else "Микрофон включён")
+    def quarantine_live(self,error):
+        # Native closure was not confirmed. Retain the owner and refuse
+        # all new audio/preview routes until the process is restarted.
+        for w in (self.start_btn,self.stop_btn,self.mute_btn,self.refresh_btn,self.discord_btn,
+                  self.preview_btn,self.monitor_btn,self.wav_test_btn,self.input,self.output,self.safe_cb):
+            w.configure(state="disabled")
+        self.mic_state.set("Остановка не подтверждена")
+        self.meter["value"]=0
+        self.status.set(str(error)+" • Перезапустите программу; если не закрывается, завершите процесс.")
+
     def stop(self):
         if getattr(self,'audition_cancel',None) is not None:
-            self.audition_cancel.set();self.status.set('Остановка теста…');return
+            self.audition_cancel.set();self.status.set('Остановка теста…');return False
         live=self.live;previous=self.active_voice
-        # Release audio before any UI restoration can fail. The active selection
-        # remains available while restoring its tuning and visibility.
-        try:
-            if live:
-                try:live.close()
-                except Exception as e:self.status.set("Ошибка остановки: "+str(e))
-                else:self.status.set("Остановлено")
-            if live is not None and previous is not None and previous not in self.visible_indices:
-                self.category.set("Все");self.search.set("");self.update_catalog(previous)
-        finally:
-            self.live=None;self.active_voice=None
+        if live:
+            try:live.close()
+            except LiveShutdownError as e:
+                self.quarantine_live(e)
+                return False
+            self.status.set("Остановлено")
+        self.live=None;self.active_voice=None
+        if live is not None and previous is not None and previous not in self.visible_indices:
+            self.category.set("Все");self.search.set("");self.update_catalog(previous)
         for w in (self.input,self.output):w.configure(state="readonly")
         self.preset.configure(state="normal");self.discord_btn.configure(state="normal");self.safe_cb.configure(state="normal");self.meter["value"]=0;self.mic_state.set("Микрофон выключен")
         self.start_btn.configure(state="normal");self.refresh_btn.configure(state="normal");self.stop_btn.configure(state="disabled");self.mute_btn.configure(state="disabled",text="Без звука")
         self.add_preset.configure(state="normal");self.remove_preset.configure(state="normal");self.mix_btn.configure(state="normal");self.category.configure(state="readonly");self.preview_btn.configure(state="normal");self.monitor_btn.configure(state="normal");self.search_entry.configure(state="normal");self.clear_search_btn.configure(state="normal");self.wav_test_btn.configure(state="normal");self.profile_choice.configure(state="normal");self.restore_preview()
         if previous is not None:self.update_catalog(previous)
+        return True
     def poll(self):
         try:
             if self.live:
                 l=self.live
                 error,monitor_error=l.health()
                 if error:
-                    self.stop();self.status.set(error)
+                    if self.stop():self.status.set(error)
                 else:
                     self.meter["value"]=min(100,l.input_peak*100)
                     status=f"DSP {l.engine.delay_ms:.0f} мс • обработка до {l.max_ms:.2f} мс • сбои {l.xruns}"
@@ -794,8 +807,7 @@ class App:
             self.close_after_wav=True
             if getattr(self,"audition_cancel",None) is not None:self.audition_cancel.set()
             self.status.set("Завершение операции перед закрытием.");return
-        try:self.stop()
-        finally:self.root.destroy()
+        if self.stop():self.root.destroy()
 
 def main():
     parser=argparse.ArgumentParser()

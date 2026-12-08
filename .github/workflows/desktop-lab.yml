@@ -23,6 +23,7 @@ jobs:
       - run: python3 desktop-lab/test_features.py
       - run: python3 desktop-lab/test_virtual_mic_route.py
       - run: python3 desktop-lab/test_native_lab_gate.py
+      - run: python3 desktop-lab/test_live_shutdown.py
       - run: python3 desktop-lab/test_mode_paths.py
       - run: python3 desktop-lab/test_audition.py
       - run: python3 -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py desktop-lab/virtual_mic_route.py
@@ -58,6 +59,7 @@ jobs:
       - run: python desktop-lab/test_features.py
       - run: python desktop-lab/test_virtual_mic_route.py
       - run: python desktop-lab/test_native_lab_gate.py
+      - run: python desktop-lab/test_live_shutdown.py
       - run: python desktop-lab/test_mode_paths.py
       - run: python desktop-lab/test_audition.py
       - run: python -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py desktop-lab/virtual_mic_route.py
