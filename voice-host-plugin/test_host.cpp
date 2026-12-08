@@ -18,9 +18,10 @@
 #include "vst.h"
 
 #define REQ(x) do{if(!(x)){std::fprintf(stderr,"HOST_FAIL line %d: %s\n",__LINE__,#x);return 1;}}while(0)
+int hostRate=48000;
 intptr_t host(vst_effect*,VST_HOST_OPCODE op,int32_t,int64_t,void*,float){
     if(op==VST_HOST_OPCODE_01)return 2400;
-    if(op==VST_HOST_OPCODE_10)return 48000;
+    if(op==VST_HOST_OPCODE_10)return hostRate;
     if(op==VST_HOST_OPCODE_11)return 512;
     return 0;
 }
@@ -45,6 +46,7 @@ int main(int argc,char** argv){
     dispatch(VST_EFFECT_OPCODE_SUSPEND,1);
     dispatch(VST_EFFECT_OPCODE_PROCESS_BEGIN);
     voxlab::CaptureAdapter reference(voxlab::Mode::PitchFast);
+    std::printf("HOST_LATENCY reported=%d native=%d\n",e->delay,reference.delaySamples());
     REQ(e->delay==reference.delaySamples());
     REQ(std::abs(e->get_parameter(e,0)-7.f/24.f)<.001f);
     constexpr unsigned count=48000;
@@ -77,8 +79,29 @@ int main(int argc,char** argv){
     output.fill(1);output2.fill(1);e->process_float(e,src,dst,512);
     for(float v:output)REQ(v==0.f);
     if(ch==2)for(float v:output2)REQ(v==0.f);
+    // Change the actual host parameter; verify a different fresh DSP result.
+    dispatch(VST_EFFECT_OPCODE_PROCESS_END);dispatch(VST_EFFECT_OPCODE_SUSPEND,0);
+    e->set_parameter(e,0,.75f);
+    REQ(std::abs(e->get_parameter(e,0)-.75f)<.001f);
+    dispatch(VST_EFFECT_OPCODE_SUSPEND,1);dispatch(VST_EFFECT_OPCODE_PROCESS_BEGIN);
+    voxlab::CaptureAdapter higher(voxlab::Mode::PitchFast);
+    REQ(higher.process(in.data(),expected.data(),count,6,-3,0,0));
+    std::fill(right.begin(),right.end(),0.f);
+    for(unsigned i=0;i<count;){
+        unsigned n=std::min(512u,count-i);
+        const float* a[]={in.data()+i,right.data()+i};float* b[]={out.data()+i,right.data()+i};
+        e->process_float(e,a,b,n);i+=n;
+    }
+    g=0;energy=0;
+    for(unsigned i=0;i<count;++i){
+        g+=(.65f-g)*.0020811647f;
+        REQ(std::abs(out[i]-expected[i]*g)<.0001f);
+        energy+=out[i]*out[i];
+    }
+    REQ(energy>1.);
     // Unsupported formats are silent, never secretly expose raw voice.
     dispatch(VST_EFFECT_OPCODE_PROCESS_END);dispatch(VST_EFFECT_OPCODE_SUSPEND,0);
+    hostRate=44100;
     dispatch(VST_EFFECT_OPCODE_SET_SAMPLE_RATE,0,44100.f);
     dispatch(VST_EFFECT_OPCODE_SUSPEND,1);dispatch(VST_EFFECT_OPCODE_PROCESS_BEGIN);
     zeros.fill(.2f);output.fill(1);output2.fill(1);e->process_float(e,src,dst,512);

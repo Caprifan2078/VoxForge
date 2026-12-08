@@ -18,6 +18,11 @@ jobs:
           ref: 4238e1c7f0351bbe488d79f0899c540543ac7583
           path: host-dpf
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Apply pinned latency publication overlay
+        run: python voice-host-plugin/patch_dpf.py host-dpf
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
