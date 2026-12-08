@@ -1,0 +1,43 @@
+name: VoxForge Equalizer APO offline interoperability
+on:
+  push:
+    branches: ['lab/windows-capture-dsp-adapter-20261207']
+    paths: ['voice-host-plugin/test_equalizer_apo.py','voice-host-plugin/test_equalizer_apo.ps1','.github/workflows/voice-host-apo-interop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  benchmark:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy==2.2.6
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Voice-Host-Preview-x64
+          run-id: 47983621332
+          github-token: ${{ github.token }}
+          path: host-plugin-archive
+      - name: Extract verified plugin release
+        shell: pwsh
+        run: |
+          Expand-Archive -LiteralPath host-plugin-archive/VoxForge-Voice-Host-Preview-x64.zip -DestinationPath host-plugin
+          if((Get-Content host-plugin/BUILD.txt -Raw) -notmatch 'source=8159ec09332b9c59e933d9f17c60cc61da4999cc'){throw 'Unexpected plugin source'}
+      - name: Exercise official Equalizer APO benchmark without installing it
+        shell: pwsh
+        run: '& voice-host-plugin/test_equalizer_apo.ps1'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VoxForge-APO-offline-interop-report
+          path: |
+            apo-test/*.log
+            apo-test/interop.json
+            apo-test/*-output.wav
+            apo-test/*-input.wav
+          if-no-files-found: warn
