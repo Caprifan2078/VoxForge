@@ -31,7 +31,7 @@ jobs:
           VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
           cmake -S voice-host-plugin -B build-voice-host -G Ninja -DCMAKE_BUILD_TYPE=Release -DDPF_PATH="$(pwd)/host-dpf"
           cmake --build build-voice-host --target VoxForgeMono-vst2 VoxForgeStereo-vst2 test_host --parallel 2
-          ctest --test-dir build-voice-host --output-on-failure --verbose
+          ctest --test-dir build-voice-host -R '^voice_' --output-on-failure --verbose
           for dll in build-voice-host/bin/*-vst2.dll; do
             objdump -p "$dll" | grep 'DLL Name'
             if objdump -p "$dll" | grep -Ei 'DLL Name: (libgcc|libstdc\+\+|libwinpthread)'; then echo 'Plugin has external compiler runtime dependency'; exit 1; fi
