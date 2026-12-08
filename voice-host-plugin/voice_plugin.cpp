@@ -1,6 +1,6 @@
 // Optional audio-effect host plugin, not a driver, installer or device selector.
 #include "DistrhoPlugin.hpp"
-#include "capture_adapter.h"
+#include "rate_adapter.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -17,10 +17,10 @@ constexpr float minima[]={-12.f,-6.f,0.f,0.f};
 constexpr float maxima[]={12.f,6.f,1.f,12.f};
 class Voice final : public Plugin {
     std::array<std::atomic<float>,4> values{};
-    std::array<std::unique_ptr<voxlab::CaptureAdapter>,channels> dsp;
+    std::array<std::unique_ptr<voxhost::RateAdapter>,channels> dsp;
     std::array<std::array<float,chunk>,channels> scratch{};
     bool ready=false;
-    float gain=0;
+    float gain=0, smoothing=.0020811647f;
     void silence(float** output,uint32_t frames) noexcept {
         if(output)for(unsigned ch=0;ch<channels;++ch)if(output[ch])std::fill_n(output[ch],frames,0.f);
     }
@@ -28,16 +28,16 @@ public:
     Voice():Plugin(4,0,0) {
         for(unsigned i=0;i<4;++i)values[i].store(defaults[i],std::memory_order_relaxed);
         // Same engine as Classic. Query latency, do not hardcode a delay.
-        try {voxlab::CaptureAdapter probe(voxlab::Mode::PitchFast);setLatency(probe.delaySamples());}
+        try {voxlab::CaptureAdapter probe(voxlab::Mode::PitchFast);setLatency(voxhost::RateAdapter::latency(static_cast<unsigned>(getSampleRate()),probe.delaySamples()));}
         catch(...) {setLatency(0);}
     }
 protected:
     const char* getLabel() const override{return channels==1?"VoxForgeVoiceMono":"VoxForgeVoiceStereo";}
-    const char* getDescription() const override{return "VoxForge Classic voice effect, 48000 Hz, explicit host insertion.";}
+    const char* getDescription() const override{return "VoxForge Classic voice effect, 16-96 kHz, explicit host insertion.";}
     const char* getMaker() const override{return "VoxForge";}
     const char* getHomePage() const override{return "https://github.com/Caprifan2078/VoxForge";}
     const char* getLicense() const override{return "Copyright VoxForge contributors";}
-    uint32_t getVersion() const override{return d_version(0,1,0);}
+    uint32_t getVersion() const override{return d_version(0,2,0);}
     int64_t getUniqueId() const override{return channels==1?d_cconst('V','x','M','1'):d_cconst('V','x','S','2');}
     void initAudioPort(bool input,uint32_t index,AudioPort& port) override {
         Plugin::initAudioPort(input,index,port);
@@ -64,9 +64,11 @@ protected:
     void activate() override{
         ready=false;gain=0;
         for(auto& d:dsp)d.reset();
-        if(getSampleRate()!=48000.)return;
+        setLatency(0);
+        if(!voxhost::supportedRate(getSampleRate()))return;
+        smoothing=getSampleRate()==48000?.0020811647f:static_cast<float>(1.-std::exp(-100./getSampleRate()));
         try{
-            for(auto& d:dsp)d=std::make_unique<voxlab::CaptureAdapter>(voxlab::Mode::PitchFast);
+            for(auto& d:dsp)d=std::make_unique<voxhost::RateAdapter>(static_cast<unsigned>(getSampleRate()));
             setLatency(dsp[0]->delaySamples());ready=true;
         }catch(...){for(auto& d:dsp)d.reset();}
     }
@@ -84,12 +86,12 @@ protected:
             // Snapshot both input channels before writing either one.
             for(unsigned ch=0;ch<channels;++ch)std::copy_n(input[ch]+pos,n,scratch[ch].data());
             for(unsigned ch=0;ch<channels;++ch)
-                if(!dsp[ch]->process(scratch[ch].data(),output[ch]+pos,n,pitch,formant,0.f,effect)){
+                if(!dsp[ch]->process(scratch[ch].data(),output[ch]+pos,n,pitch,formant,effect)){
                     ready=false;silence(output,frames);return;
                 }
             for(uint32_t i=0;i<n;++i){
                 // Fixed ~10ms smoothing independent of host packet boundaries.
-                gain+=(target-gain)*.0020811647f;
+                gain+=(target-gain)*smoothing;
                 for(unsigned ch=0;ch<channels;++ch)output[ch][pos+i]*=gain;
             }
             pos+=n;

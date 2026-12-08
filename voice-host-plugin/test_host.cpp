@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <vector>
 #include <limits>
-#include "capture_adapter.h"
+#include "rate_adapter.h"
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -99,10 +99,38 @@ int main(int argc,char** argv){
         energy+=out[i]*out[i];
     }
     REQ(energy>1.);
+    for(int rate:{16000,24000,32000,44100,88200,96000}){
+        dispatch(VST_EFFECT_OPCODE_PROCESS_END);dispatch(VST_EFFECT_OPCODE_SUSPEND,0);
+        hostRate=rate;
+        dispatch(VST_EFFECT_OPCODE_SET_SAMPLE_RATE,0,float(rate));
+        dispatch(VST_EFFECT_OPCODE_SUSPEND,1);dispatch(VST_EFFECT_OPCODE_PROCESS_BEGIN);
+        voxhost::RateAdapter ref(rate);
+        REQ(e->delay==int(ref.delaySamples()));
+        REQ(e->delay>rate*.06&&e->delay<rate*.08);
+        std::vector<float> x(rate),y(rate),z(rate),expect(rate);
+        for(int i=0;i<rate;++i)x[i]=.22f*std::sin(6.28318530718*190*i/rate);
+        REQ(ref.process(x.data(),expect.data(),rate,6,-3,0));
+        unsigned pos=0,part=0;
+        while(pos<unsigned(rate)){
+            unsigned n=std::min(blocks[part++%7],unsigned(rate)-pos);
+            const float* a[]={x.data()+pos,z.data()+pos};float* b[]={y.data()+pos,z.data()+pos};
+            e->process_float(e,a,b,n);pos+=n;
+        }
+        g=0;double sum=0;
+        const float smooth=1.-std::exp(-100./rate);
+        for(int i=0;i<rate;++i){
+            g+=(.65f-g)*smooth;
+            REQ(std::isfinite(y[i])&&std::abs(y[i]-expect[i]*g)<.00015f);
+            if(ch==2)REQ(std::abs(z[i])<.00015f);
+            sum+=y[i]*y[i];
+        }
+        REQ(sum>0.1);
+        std::printf("HOST_RATE_PASS channels=%u rate=%d latency_samples=%d energy=%.4f\n",ch,rate,e->delay,sum);
+    }
     // Unsupported formats are silent, never secretly expose raw voice.
     dispatch(VST_EFFECT_OPCODE_PROCESS_END);dispatch(VST_EFFECT_OPCODE_SUSPEND,0);
-    hostRate=44100;
-    dispatch(VST_EFFECT_OPCODE_SET_SAMPLE_RATE,0,44100.f);
+    hostRate=22050;
+    dispatch(VST_EFFECT_OPCODE_SET_SAMPLE_RATE,0,22050.f);
     dispatch(VST_EFFECT_OPCODE_SUSPEND,1);dispatch(VST_EFFECT_OPCODE_PROCESS_BEGIN);
     zeros.fill(.2f);output.fill(1);output2.fill(1);e->process_float(e,src,dst,512);
     for(float v:output)REQ(v==0.f);

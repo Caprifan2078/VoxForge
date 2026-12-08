@@ -27,3 +27,7 @@ target_link_libraries(test_host PRIVATE voxlab_core ${CMAKE_DL_LIBS})
 enable_testing()
 add_test(NAME voice_mono COMMAND test_host $<TARGET_FILE:VoxForgeMono-vst2> 1)
 add_test(NAME voice_stereo COMMAND test_host $<TARGET_FILE:VoxForgeStereo-vst2> 2)
+
+add_executable(test_rate test_rate.cpp)
+target_link_libraries(test_rate PRIVATE voxlab_core)
+add_test(NAME voice_rate_filters COMMAND test_rate)

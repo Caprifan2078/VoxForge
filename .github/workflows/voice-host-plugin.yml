@@ -2,7 +2,7 @@ name: VoxForge optional voice host plugin
 on:
   push:
     branches: ['lab/windows-capture-dsp-adapter-20261207']
-    paths: ['voice-host-plugin/voice_plugin.cpp', 'voice-host-plugin/DistrhoPluginInfo.h', 'voice-host-plugin/CMakeLists.txt', 'voice-host-plugin/test_host.cpp', 'voice-host-plugin/patch_dpf.py', 'voice-host-plugin/README-RU.txt', 'android-lab/native/**', 'android-lab/prepare_deps.sh', '.github/workflows/voice-host-plugin.yml']
+    paths: ['voice-host-plugin/voice_plugin.cpp', 'voice-host-plugin/rate_adapter.h', 'voice-host-plugin/test_rate.cpp', 'voice-host-plugin/DistrhoPluginInfo.h', 'voice-host-plugin/CMakeLists.txt', 'voice-host-plugin/test_host.cpp', 'voice-host-plugin/patch_dpf.py', 'voice-host-plugin/README-RU.txt', 'android-lab/native/**', 'android-lab/prepare_deps.sh', '.github/workflows/voice-host-plugin.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,7 +35,7 @@ jobs:
           test "$(git -C host-dpf rev-parse HEAD)" = "4238e1c7f0351bbe488d79f0899c540543ac7583"
           VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
           cmake -S voice-host-plugin -B build-voice-host -G Ninja -DCMAKE_BUILD_TYPE=Release -DDPF_PATH="$(pwd)/host-dpf"
-          cmake --build build-voice-host --target VoxForgeMono-vst2 VoxForgeStereo-vst2 test_host --parallel 2
+          cmake --build build-voice-host --target VoxForgeMono-vst2 VoxForgeStereo-vst2 test_host test_rate --parallel 2
           ctest --test-dir build-voice-host -R '^voice_' --output-on-failure --verbose
           for dll in build-voice-host/bin/*-vst2.dll; do
             objdump -p "$dll" | grep 'DLL Name'
