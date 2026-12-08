@@ -123,6 +123,17 @@ jobs:
           path: wdk-attestation/
           retention-days: 7
           if-no-files-found: error
+      - name: Create ephemeral test-signed package without installing or trusting it
+        shell: pwsh
+        run: |
+          & virtual-mic-lab/test_sign_package.ps1 -Package wdk-unsigned-stage -Packages upstream-wdk/packages -Output wdk-test-signed -ConfirmDisposableCi
+          Copy-Item wdk-report/LICENSE-Microsoft.txt wdk-test-signed/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-TEST-SIGNED-VM-ONLY-NOT-MICROSOFT-SIGNED
+          path: wdk-test-signed/
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always() && hashFiles('wdk-report/BUILD.txt') != ''
         with:
