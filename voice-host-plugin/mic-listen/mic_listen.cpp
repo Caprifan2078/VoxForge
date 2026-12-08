@@ -1,0 +1,197 @@
+// Explicit, local three-second microphone audition. No files or network.
+// Uses shared WASAPI on an exact active capture GUID, never a default input.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#include <mmreg.h>
+#include <propsys.h>
+#include <propvarutil.h>
+#include <mmsystem.h>
+#include <shellapi.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <vector>
+#include <cwchar>
+#include <cstdio>
+
+namespace {
+template<class T>struct Release {void operator()(T* p)const{if(p)p->Release();}};
+template<class T>using Com=std::unique_ptr<T,Release<T>>;
+struct TaskFree {void operator()(void* p)const{CoTaskMemFree(p);}};
+struct Apartment {
+    HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+    ~Apartment(){if(SUCCEEDED(hr))CoUninitialize();}
+};
+struct Variant {PROPVARIANT v;Variant(){PropVariantInit(&v);}~Variant(){PropVariantClear(&v);}};
+constexpr PROPERTYKEY endpointGuid={{0x1da5d803,0xd492,0x4edd,{0x8c,0x23,0xe0,0xc0,0xff,0xee,0x7f,0x0e}},4};
+constexpr GUID pcm={1,0,0x0010,{0x80,0,0,0xaa,0x00,0x38,0x9b,0x71}};
+constexpr GUID ieee={3,0,0x0010,{0x80,0,0,0xaa,0x00,0x38,0x9b,0x71}};
+bool supportedRate(unsigned rate){return rate==16000||rate==24000||rate==32000||rate==44100||rate==48000||rate==88200||rate==96000;}
+bool parseGuid(const wchar_t* text,GUID& out){
+    return text&&std::wcslen(text)==38&&text[0]==L'{'&&text[37]==L'}'&&
+        SUCCEEDED(CLSIDFromString(text,&out))&&!IsEqualGUID(out,GUID_NULL);
+}
+struct Format {unsigned rate=0,channels=0,bytes=0;bool floating=false;};
+bool format(const WAVEFORMATEX* f,Format& out){
+    if(!f||!supportedRate(f->nSamplesPerSec)||(f->nChannels!=1&&f->nChannels!=2)||
+        (f->wBitsPerSample!=16&&f->wBitsPerSample!=32)||f->nBlockAlign!=f->nChannels*f->wBitsPerSample/8||
+        f->nAvgBytesPerSec!=f->nSamplesPerSec*f->nBlockAlign)return false;
+    bool fl=f->wFormatTag==WAVE_FORMAT_IEEE_FLOAT;
+    bool integer=f->wFormatTag==WAVE_FORMAT_PCM;
+    if(f->wFormatTag==WAVE_FORMAT_EXTENSIBLE){
+        if(f->cbSize<22)return false;
+        auto* e=reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(f);
+        if(e->Samples.wValidBitsPerSample!=f->wBitsPerSample)return false;
+        fl=IsEqualGUID(e->SubFormat,ieee);integer=IsEqualGUID(e->SubFormat,pcm);
+    }
+    if(!((fl&&f->wBitsPerSample==32)||(integer&&(f->wBitsPerSample==16||f->wBitsPerSample==32))))return false;
+    out={f->nSamplesPerSec,f->nChannels,unsigned(f->wBitsPerSample/8),fl};return true;
+}
+bool sample(const BYTE* p,const Format& f,std::int16_t& out){
+    if(f.floating){
+        float x;std::memcpy(&x,p,4);
+        if(!std::isfinite(x))return false;
+        out=static_cast<std::int16_t>(std::lrint(std::clamp(x*32768.f,-32768.f,32767.f)));
+    }else if(f.bytes==2)std::memcpy(&out,p,2);
+    else {std::int32_t x;std::memcpy(&x,p,4);out=static_cast<std::int16_t>(x/65536);}
+    return true;
+}
+struct Clip {
+    std::vector<std::int16_t> pcm;
+    ~Clip(){if(!pcm.empty())SecureZeroMemory(pcm.data(),pcm.size()*sizeof(pcm[0]));}
+};
+struct Wave {
+    std::vector<BYTE> bytes;
+    ~Wave(){if(!bytes.empty())SecureZeroMemory(bytes.data(),bytes.size());}
+};
+void put(Wave& w,unsigned v,unsigned n){for(unsigned i=0;i<n;++i)w.bytes.push_back(BYTE(v>>(8*i)));}
+void tag(Wave& w,const char* s){w.bytes.insert(w.bytes.end(),s,s+4);}
+void wav(Wave& w,const Clip& clip,const Format& f){
+    const unsigned size=static_cast<unsigned>(clip.pcm.size()*2);
+    w.bytes.reserve(44+size);
+    tag(w,"RIFF");put(w,size+36,4);tag(w,"WAVE");tag(w,"fmt ");put(w,16,4);
+    put(w,1,2);put(w,f.channels,2);put(w,f.rate,4);put(w,f.rate*f.channels*2,4);
+    put(w,f.channels*2,2);put(w,16,2);tag(w,"data");put(w,size,4);
+    for(auto x:clip.pcm)put(w,static_cast<std::uint16_t>(x),2);
+}
+bool active(IMMDevice* d){DWORD state=0;return d&&SUCCEEDED(d->GetState(&state))&&state==DEVICE_STATE_ACTIVE;}
+bool matches(IMMDevice* d,const GUID& g){
+    IPropertyStore* raw=nullptr;
+    auto hr=d->OpenPropertyStore(STGM_READ,&raw);Com<IPropertyStore> store(raw);
+    Variant value;GUID read{};
+    return SUCCEEDED(hr)&&store&&SUCCEEDED(store->GetValue(endpointGuid,&value.v))&&
+        value.v.vt==VT_LPWSTR&&parseGuid(value.v.pwszVal,read)&&IsEqualGUID(read,g);
+}
+Com<IMMDevice> find(const GUID& g){
+    IMMDeviceEnumerator* raw=nullptr;
+    auto hr=CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_INPROC_SERVER,__uuidof(IMMDeviceEnumerator),reinterpret_cast<void**>(&raw));
+    Com<IMMDeviceEnumerator> en(raw);
+    if(FAILED(hr)||!en)return {};
+    IMMDeviceCollection* collRaw=nullptr;
+    hr=en->EnumAudioEndpoints(eCapture,DEVICE_STATE_ACTIVE,&collRaw);
+    Com<IMMDeviceCollection> coll(collRaw);
+    UINT count=0;if(FAILED(hr)||!coll||FAILED(coll->GetCount(&count))||count>4096)return {};
+    Com<IMMDevice> selected;
+    for(UINT i=0;i<count;++i){
+        IMMDevice* item=nullptr;
+        if(FAILED(coll->Item(i,&item)))return {};
+        Com<IMMDevice> device(item);
+        if(active(device.get())&&matches(device.get(),g)){
+            if(selected)return {};selected=std::move(device);
+        }
+    }
+    return selected;
+}
+struct Stop {IAudioClient* client=nullptr;bool started=false;~Stop(){if(started)client->Stop();}};
+bool record(IMMDevice* device,const GUID& guid,Clip& clip,Format& f){
+    if(!active(device)||!matches(device,guid))return false;
+    IAudioClient* raw=nullptr;
+    auto hr=device->Activate(__uuidof(IAudioClient),CLSCTX_INPROC_SERVER,nullptr,reinterpret_cast<void**>(&raw));
+    Com<IAudioClient> client(raw);if(FAILED(hr)||!client)return false;
+    WAVEFORMATEX* fmt=nullptr;
+    hr=client->GetMixFormat(&fmt);
+    std::unique_ptr<WAVEFORMATEX,TaskFree> owner(fmt);
+    if(FAILED(hr)||!format(fmt,f))return false;
+    // No RAW flag, no loopback, no default endpoint changes.
+    hr=client->Initialize(AUDCLNT_SHAREMODE_SHARED,AUDCLNT_STREAMFLAGS_NOPERSIST,2000000,0,fmt,nullptr);
+    if(FAILED(hr))return false;
+    IAudioCaptureClient* captureRaw=nullptr;
+    hr=client->GetService(__uuidof(IAudioCaptureClient),reinterpret_cast<void**>(&captureRaw));
+    Com<IAudioCaptureClient> cap(captureRaw);if(FAILED(hr)||!cap)return false;
+    const unsigned target=f.rate*3;
+    clip.pcm.assign(target*f.channels,0);
+    if(!active(device)||!matches(device,guid)||FAILED(client->Start()))return false;
+    Stop stop{client.get(),true};
+    const ULONGLONG start=GetTickCount64();
+    unsigned frames=0;
+    while(frames<target&&GetTickCount64()-start<8000){
+        UINT n=0;if(FAILED(cap->GetNextPacketSize(&n)))return false;
+        if(!n){Sleep(5);continue;}
+        BYTE* data=nullptr;DWORD flags=0;UINT got=0;
+        if(FAILED(cap->GetBuffer(&data,&got,&flags,nullptr,nullptr)))return false;
+        bool ok=got>0&&got<=f.rate&&(!(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)||frames==0)&&
+            ((flags&AUDCLNT_BUFFERFLAGS_SILENT)||data);
+        unsigned take=std::min(got,target-frames);
+        if(ok&&!(flags&AUDCLNT_BUFFERFLAGS_SILENT)){
+            for(unsigned i=0;i<take*f.channels;++i)
+                if(!sample(data+i*f.bytes,f,clip.pcm[frames*f.channels+i])){ok=false;break;}
+        }
+        if(FAILED(cap->ReleaseBuffer(got))||!ok)return false;
+        frames+=take;
+    }
+    if(FAILED(client->Stop()))return false;
+    stop.started=false;
+    return frames==target&&active(device)&&matches(device,guid);
+}
+bool selftest(){
+    GUID g{};if(!parseGuid(L"{12345678-abcd-4321-abcd-1234567890ab}",g)||parseGuid(L"all",g)||parseGuid(L"{00000000-0000-0000-0000-000000000000}",g))return false;
+    WAVEFORMATEXTENSIBLE e{};auto& f=e.Format;
+    f.wFormatTag=WAVE_FORMAT_EXTENSIBLE;f.nChannels=2;f.nSamplesPerSec=44100;
+    f.nBlockAlign=8;f.nAvgBytesPerSec=352800;f.wBitsPerSample=32;f.cbSize=22;
+    e.Samples.wValidBitsPerSample=32;e.SubFormat=ieee;Format parsed;
+    if(!format(&f,parsed)||parsed.rate!=44100||parsed.channels!=2||!parsed.floating)return false;
+    f.cbSize=0;if(format(&f,parsed))return false;f.cbSize=22;
+    f.nSamplesPerSec=22050;if(format(&f,parsed))return false;f.nSamplesPerSec=44100;
+    float x=1.5f;std::int16_t y=0;if(!sample(reinterpret_cast<BYTE*>(&x),parsed,y)||y!=32767)return false;
+    x=std::nanf("");if(sample(reinterpret_cast<BYTE*>(&x),parsed,y))return false;
+    Clip clip;clip.pcm={1,-1,32767,-32768};Wave wave;wav(wave,clip,parsed);
+    return wave.bytes.size()==52&&!std::memcmp(wave.bytes.data(),"RIFF",4)&&
+        !std::memcmp(wave.bytes.data()+36,"data",4)&&wave.bytes[40]==8&&wave.bytes[46]==255&&wave.bytes[47]==255;
+}
+int run(int argc,wchar_t** argv){
+    if(argc==2&&std::wcscmp(argv[1],L"--selftest")==0)return selftest()?0:2;
+    GUID guid{};
+    if(argc!=4||std::wcscmp(argv[1],L"--listen")||std::wcscmp(argv[3],L"--confirm-capture")||!parseGuid(argv[2],guid))return 2;
+    if(MessageBoxW(nullptr,L"Сейчас будет записано 3 секунды с выбранного микрофона. После остановки записи звук воспроизведётся через системный выход. Используйте наушники или уменьшите громкость. Запись не сохраняется. Начать?",
+        L"VoxForge — проверка микрофона",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK)return 0;
+    Apartment apartment;if(FAILED(apartment.hr))return 3;
+    auto device=find(guid);if(!device){MessageBoxW(nullptr,L"Выбранный активный микрофон не найден.",L"VoxForge",MB_ICONWARNING);return 3;}
+    Clip clip;Format f;
+    if(!record(device.get(),guid,clip,f)){
+        MessageBoxW(nullptr,L"Не удалось получить непрерывный звук выбранного микрофона. Проверьте разрешение, подключение и формат.",L"VoxForge",MB_ICONWARNING);return 4;
+    }
+    double energy=0;int peak=0;for(auto x:clip.pcm){const int a=std::abs(int(x));peak=std::max(peak,a);energy+=double(x)*x;}
+    const double rms=std::sqrt(energy/clip.pcm.size())/32768.;
+    if(peak<32){MessageBoxW(nullptr,L"Сигнал почти отсутствует. Проверьте микрофон и настройки эффекта.",L"VoxForge",MB_ICONWARNING);return 5;}
+    Wave wave;wav(wave,clip,f);
+    // Capture is stopped before playback. No live acoustic feedback loop.
+    if(!PlaySoundW(reinterpret_cast<LPCWSTR>(wave.bytes.data()),nullptr,SND_MEMORY|SND_SYNC|SND_NODEFAULT)){
+        MessageBoxW(nullptr,L"Не удалось воспроизвести запись через системный выход.",L"VoxForge",MB_ICONWARNING);return 6;
+    }
+    wchar_t result[350];
+    swprintf_s(result,L"Микрофон: %u Гц, %u канал(а).\nУровень RMS: %.1f%%, пик: %.1f%%.\nВы услышали звук системного аудиопотока. Сравните с выключенным эффектом. Сам факт записи не доказывает применение VoxForge.",f.rate,f.channels,rms*100,peak*100./32768.);
+    MessageBoxW(nullptr,result,L"VoxForge — проверка завершена",MB_OK|MB_ICONINFORMATION);
+    return 0;
+}
+}
+int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR,int){
+    int argc=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
+    if(!argv)return 2;
+    int result=2;try{result=run(argc,argv);}catch(...){result=7;}
+    LocalFree(argv);return result;
+}

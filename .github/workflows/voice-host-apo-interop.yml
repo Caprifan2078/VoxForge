@@ -2,7 +2,7 @@ name: VoxForge Equalizer APO offline interoperability
 on:
   push:
     branches: ['lab/windows-capture-dsp-adapter-20261207']
-    paths: ['voice-host-plugin/test_equalizer_apo.py','voice-host-plugin/test_apo_soak.py','voice-host-plugin/test_equalizer_apo.ps1','voice-host-plugin/setup.html','voice-host-plugin/test_setup.cjs','voice-host-plugin/Mic-Check.ps1','voice-host-plugin/Mic-Check.cmd','voice-host-plugin/MicController.cs','.github/workflows/voice-host-apo-interop.yml']
+    paths: ['voice-host-plugin/test_equalizer_apo.py','voice-host-plugin/test_apo_soak.py','voice-host-plugin/test_equalizer_apo.ps1','voice-host-plugin/setup.html','voice-host-plugin/test_setup.cjs','voice-host-plugin/Mic-Check.ps1','voice-host-plugin/Mic-Check.cmd','voice-host-plugin/MicController.cs','voice-host-plugin/mic-listen/**','.github/workflows/voice-host-apo-interop.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -55,6 +55,20 @@ jobs:
             apo-test/*-output.wav
             apo-test/*-input.wav
           if-no-files-found: warn
+      - name: Build explicit local WASAPI audition helper
+        shell: pwsh
+        run: |
+          cmake -S voice-host-plugin/mic-listen -B build-mic-listen -A x64
+          if($LASTEXITCODE -ne 0){throw 'Audition configure failed'}
+          cmake --build build-mic-listen --config Release
+          if($LASTEXITCODE -ne 0){throw 'Audition compile failed'}
+          Copy-Item build-mic-listen/Release/VoxForge-Mic-Listen.exe host-plugin/
+          $exe=(Resolve-Path host-plugin/VoxForge-Mic-Listen.exe).Path
+          $p=Start-Process -FilePath $exe -ArgumentList '--selftest' -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'Audition format/PCM selftest failed'}
+          $p=Start-Process -FilePath $exe -ArgumentList @('--listen','{12345678-abcd-4321-abcd-1234567890ab}') -PassThru -Wait
+          if($p.ExitCode -ne 2){throw 'Unconfirmed capture not refused'}
+          Write-Host 'MIC_LISTEN_SELFTEST_PASS (no device opened)'
       - name: Build and exercise portable Windows controller
         shell: pwsh
         run: |
@@ -84,9 +98,9 @@ jobs:
           Copy-Item voice-host-plugin/README-RU.txt host-plugin/README-RU.txt -Force
           "Setup source=$env:GITHUB_SHA; DSP binaries=a0e1457fcd63ab0cfc46dbd327df890bbc3fcba5" | Set-Content host-plugin/SETUP-BUILD.txt
           Get-FileHash host-plugin/VoxForge-Mic-Setup.html -Algorithm SHA256 | Format-List | Out-File host-plugin/SETUP-SHA256.txt
-          Compress-Archive -Path host-plugin/* -DestinationPath VoxForge-Voice-Mic-0.2.1-Controller-Preview-x64.zip
+          Compress-Archive -Path host-plugin/* -DestinationPath VoxForge-Voice-Mic-0.2.2-Controller-Preview-x64.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: VoxForge-Voice-Mic-0.2.1-Controller-Preview-x64
-          path: VoxForge-Voice-Mic-0.2.1-Controller-Preview-x64.zip
+          name: VoxForge-Voice-Mic-0.2.2-Controller-Preview-x64
+          path: VoxForge-Voice-Mic-0.2.2-Controller-Preview-x64.zip
           if-no-files-found: error

@@ -2,6 +2,7 @@
 // driver install, or automatic modification of Equalizer APO's root config.
 using System;
 using System.Drawing;
+using System.Diagnostics;
 using System.Collections.Generic;
 using Microsoft.Win32;
 using System.Globalization;
@@ -223,7 +224,8 @@ namespace VoxForgeMic {
         readonly ComboBox channels=new ComboBox(),preset=new ComboBox(),devices=new ComboBox();
         readonly NumericUpDown pitch=Number(-12,12,-5),formant=Number(-6,6,-3),gain=Number(0,100,65);
         readonly Label status=new Label();
-        readonly Button save=new Button(),disable=new Button(),undo=new Button();
+        readonly Button save=new Button(),disable=new Button(),undo=new Button(),listen=new Button();
+        Process audition;
         string target,expected,previous;
         bool loading;
         static NumericUpDown Number(decimal min,decimal max,decimal val){
@@ -295,9 +297,41 @@ namespace VoxForgeMic {
             var buttons=new FlowLayoutPanel{AutoSize=true,WrapContents=true,Margin=new Padding(0,8,0,8)};
             save.Text="Сохранить / включить";disable.Text="Отключить эффект";undo.Text="Отменить последнее сохранение";
             foreach(var b in new[]{save,disable,undo}){b.AutoSize=true;b.Padding=new Padding(10,6,10,6);b.Enabled=false;buttons.Controls.Add(b);}
+            listen.Text="Проверить / прослушать микрофон";listen.AutoSize=true;listen.Padding=new Padding(8,4,8,4);
+            listen.Click+=delegate{Listen();};Full(listen);
+            FormClosed+=delegate{StopListen();};
             save.Click+=delegate{Save(true);};disable.Click+=delegate{Save(false);};undo.Click+=delegate{Undo();};Full(buttons);
             status.AutoSize=true;status.MaximumSize=new Size(620,0);status.Text="Выберите отдельный voxforge-mic.txt.";Full(status);
             Full(new Label{Text="Закрытие окна не отключает эффект. Сначала подключите файл через Include в Equalizer APO. Сохранение не подтверждает обработку физического микрофона.",AutoSize=true,MaximumSize=new Size(620,0),ForeColor=SystemColors.GrayText,Margin=new Padding(3,12,3,8)});
+        }
+        void StopListen(){
+            if(audition==null)return;
+            try{if(!audition.HasExited)audition.Kill();}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+            audition.Dispose();audition=null;
+        }
+        void Listen(){
+            try{
+                if(audition!=null&&!audition.HasExited){
+                    StopListen();listen.Text="Проверить / прослушать микрофон";status.Text="Проверка остановлена.";return;
+                }
+                if(audition!=null){audition.Dispose();audition=null;}
+                System.Guid selected;
+                if(!System.Guid.TryParseExact(guid.Text.Trim(),"B",out selected)||selected==System.Guid.Empty)
+                    throw new InvalidDataException("Сначала выберите микрофон или введите GUID.");
+                string exe=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"VoxForge-Mic-Listen.exe");
+                if(!File.Exists(exe))throw new IOException("Диагностический EXE отсутствует в комплекте.");
+                audition=Process.Start(new ProcessStartInfo{FileName=exe,Arguments="--listen "+selected.ToString("B")+" --confirm-capture",UseShellExecute=false});
+                listen.Text="Остановить проверку";
+                var timer=new System.Windows.Forms.Timer{Interval=300};
+                timer.Tick+=delegate{
+                    if(audition==null||audition.HasExited){
+                        timer.Stop();timer.Dispose();
+                        if(audition!=null){audition.Dispose();audition=null;}
+                        listen.Text="Проверить / прослушать микрофон";
+                    }
+                };
+                timer.Start();
+            }catch(Exception e){status.Text=e.Message;}
         }
         internal void LoadDevices(List<MicChoice> choices){
             loading=true;try{
