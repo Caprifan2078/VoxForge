@@ -28,6 +28,10 @@ def read_wav(path, rate, channels, frames):
             raise ValueError("Unexpected output WAV format")
         return np.frombuffer(w.readframes(frames),dtype="<i2").reshape(-1,channels).astype(np.float64)/32768.
 
+def read_pcm(path):
+    with wave.open(str(path),'rb') as w:
+        return w.readframes(w.getnframes())
+
 def rms(x):
     return float(np.sqrt(np.mean(x*x)))
 
@@ -189,6 +193,19 @@ def main():
         assert rms((ba-hi)/32768.)>.005
     results.extend((speech_bass,speech_high))
     print("EQUALIZER_APO_RUSSIAN_SPEECH_PASS (synthetic eSpeak speech; listening quality not rated)")
+    # All actual existing DSP effects exposed by the new controller.
+    # Measure real speech outputs, not just acceptance of a parameter.
+    base=np.frombuffer(read_pcm(root/"russian-speech-bass-output.wav"),dtype="<i2").astype(np.float64)/32768.
+    for effect in range(1,13):
+        tag=f"speech-effect-{effect:02d}"
+        value=f"{effect/12:.8f}".rstrip("0").rstrip(".")
+        row=run_case(root,exe,dll,48000,1,tag,command+" Effect "+value,speech=speech)
+        actual=np.frombuffer(read_pcm(root/(tag+"-output.wav")),dtype="<i2").astype(np.float64)/32768.
+        assert len(actual)==len(base)
+        row["effect_difference_rms"]=rms(actual-base)
+        assert .005<row["peak"]<.99 and row["effect_difference_rms"]>.002,row
+        results.append(row)
+    print("APO_EFFECTS_PASS: 12 additional effects on identical Russian speech")
     (root/"interop.json").write_text(json.dumps(results,indent=2),encoding="utf-8")
     print("EQUALIZER_APO_OFFLINE_INTEROP_PASS")
     from test_apo_soak import run_soaks

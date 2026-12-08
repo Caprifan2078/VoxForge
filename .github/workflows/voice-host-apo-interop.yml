@@ -106,9 +106,9 @@ jobs:
           Copy-Item voice-host-plugin/README-RU.txt host-plugin/README-RU.txt -Force
           "Setup source=$env:GITHUB_SHA; DSP binaries=a0e1457fcd63ab0cfc46dbd327df890bbc3fcba5" | Set-Content host-plugin/SETUP-BUILD.txt
           Get-FileHash host-plugin/VoxForge-Mic-Setup.html -Algorithm SHA256 | Format-List | Out-File host-plugin/SETUP-SHA256.txt
-          Compress-Archive -Path host-plugin/* -DestinationPath VoxForge-Voice-Mic-0.2.3-Controller-Preview-x64.zip
+          Compress-Archive -Path host-plugin/* -DestinationPath VoxForge-Voice-Mic-0.2.4-Controller-Preview-x64.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: VoxForge-Voice-Mic-0.2.3-Controller-Preview-x64
-          path: VoxForge-Voice-Mic-0.2.3-Controller-Preview-x64.zip
+          name: VoxForge-Voice-Mic-0.2.4-Controller-Preview-x64
+          path: VoxForge-Voice-Mic-0.2.4-Controller-Preview-x64.zip
           if-no-files-found: error

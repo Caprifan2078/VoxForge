@@ -14,24 +14,24 @@ using System.Windows.Forms;
 namespace VoxForgeMic {
     sealed class VoiceConfig {
         internal string Guid;
-        internal int Channels=1;
+        internal int Channels=1,Effect=0;
         internal decimal Pitch=-5,Formant=-3,Gain=65;
         internal bool Enabled=true;
         const string Header="# VoxForge Voice Preview - capture only";
         static readonly CultureInfo Inv=CultureInfo.InvariantCulture;
         static readonly Regex Pattern=new Regex(
-            @"\A# VoxForge Voice Preview - capture only\nIf: stage == ""capture"" and tolower\(deviceGuid\) == ""(?<guid>\{[0-9a-fA-F-]{36}\})""\n  VSTPlugin: Library ""VoxForge(?<kind>Mono|Stereo)-vst2\.dll"" Pitch (?<p>[0-9]+(?:\.[0-9]{1,8})?) Formant (?<f>[0-9]+(?:\.[0-9]{1,8})?) Gain (?<g>[0-9]+(?:\.[0-9]{1,8})?) Effect 0\nEndIf:\n?\z",
+            @"\A# VoxForge Voice Preview - capture only\nIf: stage == ""capture"" and tolower\(deviceGuid\) == ""(?<guid>\{[0-9a-fA-F-]{36}\})""\n  VSTPlugin: Library ""VoxForge(?<kind>Mono|Stereo)-vst2\.dll"" Pitch (?<p>[0-9]+(?:\.[0-9]{1,8})?) Formant (?<f>[0-9]+(?:\.[0-9]{1,8})?) Gain (?<g>[0-9]+(?:\.[0-9]{1,8})?) Effect (?<e>[0-9]+(?:\.[0-9]{1,8})?)\nEndIf:\n?\z",
             RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
         // Disabled block uses exactly the same scope with every active line commented.
         internal string Render(){
             System.Guid g;
             if(!System.Guid.TryParseExact(Guid,"B",out g)||g==System.Guid.Empty||Channels<1||Channels>2||
-                Pitch< -12||Pitch>12||Formant< -6||Formant>6||Gain<0||Gain>100)
+                Pitch< -12||Pitch>12||Formant< -6||Formant>6||Gain<0||Gain>100||Effect<0||Effect>12)
                 throw new InvalidDataException("Проверьте GUID, каналы и параметры голоса.");
             string prefix=Enabled?"":"# ";
             return Header+"\r\n"+prefix+"If: stage == \"capture\" and tolower(deviceGuid) == \""+g.ToString("B")+"\"\r\n"+
                 prefix+"  VSTPlugin: Library \"VoxForge"+(Channels==1?"Mono":"Stereo")+"-vst2.dll\" Pitch "+Norm((Pitch+12)/24)+
-                " Formant "+Norm((Formant+6)/12)+" Gain "+Norm(Gain/100)+" Effect 0\r\n"+prefix+"EndIf:\r\n";
+                " Formant "+Norm((Formant+6)/12)+" Gain "+Norm(Gain/100)+" Effect "+Norm(Effect/12M)+"\r\n"+prefix+"EndIf:\r\n";
         }
         static string Norm(decimal d){return d.ToString("0.########",Inv);}
         static decimal Number(Group g){
@@ -59,7 +59,10 @@ namespace VoxForgeMic {
             if(!m.Success||
                 !System.Guid.TryParseExact(m.Groups["guid"].Value,"B",out guid)||guid==System.Guid.Empty)
                 throw new InvalidDataException("Это не отдельный файл VoxForge. Изменение запрещено.");
-            return new VoiceConfig{Guid=guid.ToString("B"),Channels=m.Groups["kind"].Value=="Mono"?1:2,
+            decimal effect=Number(m.Groups["e"])*12;
+            int effectId=(int)Math.Round(effect);
+            if(Math.Abs(effect-effectId)>.000001M)throw new InvalidDataException("Неизвестный звуковой эффект.");
+            return new VoiceConfig{Guid=guid.ToString("B"),Channels=m.Groups["kind"].Value=="Mono"?1:2,Effect=effectId,
                 Pitch=Math.Round(Number(m.Groups["p"])*24-12,2),
                 Formant=Math.Round(Number(m.Groups["f"])*12-6,2),
                 Gain=Math.Round(Number(m.Groups["g"])*100,2),Enabled=enabled};
@@ -232,7 +235,7 @@ namespace VoxForgeMic {
 
     sealed class Controller:Form {
         readonly TextBox guid=new TextBox(),location=new TextBox();
-        readonly ComboBox channels=new ComboBox(),preset=new ComboBox(),devices=new ComboBox();
+        readonly ComboBox channels=new ComboBox(),preset=new ComboBox(),devices=new ComboBox(),effects=new ComboBox();
         readonly NumericUpDown pitch=Number(-12,12,-5),formant=Number(-6,6,-3),gain=Number(0,100,65);
         readonly Label status=new Label();
         readonly Button save=new Button(),disable=new Button(),undo=new Button(),listen=new Button();
@@ -263,7 +266,7 @@ namespace VoxForgeMic {
             control.Dock=DockStyle.Fill;layout.Controls.Add(control,0,row);layout.SetColumnSpan(control,2);
         }
         internal Controller(){
-            Text="VoxForge — управление микрофоном (Preview 0.2.3)";
+            Text="VoxForge — управление микрофоном (Preview 0.2.4)";
             AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
             StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(760,700);MinimumSize=new Size(570,520);
             var scroll=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Padding=new Padding(20)};
@@ -312,6 +315,7 @@ namespace VoxForgeMic {
             preset.DropDownStyle=ComboBoxStyle.DropDownList;preset.Items.AddRange(new object[]{"Глубокий голос","Высокий голос","Лёгкое изменение","Свои настройки"});
             preset.SelectedIndex=0;Row("Пресет",preset);
             Row("Высота, полутоны",pitch);Row("Тембр, полутоны",formant);Row("Громкость, %",gain);
+            effects.DropDownStyle=ComboBoxStyle.DropDownList;effects.Items.AddRange(new object[]{"Без эффекта","Робот","Радио","8-бит","Тремоло","Перегруз","Призрак","Бархат","Эхо","Комната","Шлем","Металл","Хрипотца"});effects.SelectedIndex=0;Row("Звуковой эффект",effects);
             preset.SelectedIndexChanged+=delegate{
                 if(loading||preset.SelectedIndex==3)return;
                 loading=true;try{
@@ -355,7 +359,7 @@ namespace VoxForgeMic {
                     (mic.ApoDeclared?"":"\r\nРегистрация APO для этого микрофона не подтверждена. Сначала настройте устройство в Device Selector.")+
                     "\r\nПродолжить?";
                 if(MessageBox.Show(this,msg,"VoxForge",MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK)return;
-                var config=new VoiceConfig{Guid=mic.Guid,Channels=mic.Channels,Pitch=pitch.Value,Formant=formant.Value,Gain=gain.Value,Enabled=false};
+                var config=new VoiceConfig{Guid=mic.Guid,Channels=mic.Channels,Pitch=pitch.Value,Formant=formant.Value,Gain=gain.Value,Effect=effects.SelectedIndex,Enabled=false};
                 // Recheck chosen endpoint just before the transaction.
                 MicChoice current=null;
                 foreach(var candidate in MicInventory.Read())if(candidate.Guid==mic.Guid)current=candidate;
@@ -457,7 +461,7 @@ namespace VoxForgeMic {
             target=candidate;expected=snapshot;previous=null;undo.Enabled=false;location.Text=target;
             if(config!=null){
                 loading=true;try{guid.Text=config.Guid;channels.SelectedIndex=config.Channels-1;
-                    pitch.Value=config.Pitch;formant.Value=config.Formant;gain.Value=config.Gain;preset.SelectedIndex=3;
+                    pitch.Value=config.Pitch;formant.Value=config.Formant;gain.Value=config.Gain;effects.SelectedIndex=config.Effect;preset.SelectedIndex=3;
                 }finally{loading=false;}
             }
             save.Enabled=true;disable.Enabled=expected!=null;
@@ -468,7 +472,7 @@ namespace VoxForgeMic {
             try{
                 // Disable the persisted effect even if unsaved GUID/parameters are invalid.
                 var config=enabled?new VoiceConfig{Guid=guid.Text.Trim(),Channels=channels.SelectedIndex+1,
-                    Pitch=pitch.Value,Formant=formant.Value,Gain=gain.Value,Enabled=true}:VoiceConfig.Parse(expected);
+                    Pitch=pitch.Value,Formant=formant.Value,Gain=gain.Value,Effect=effects.SelectedIndex,Enabled=true}:VoiceConfig.Parse(expected);
                 config.Enabled=enabled;
                 if(expected!=null&&ConfigStore.Read(target)!=expected)throw new IOException("Файл изменился. Откройте его заново.");
                 if(expected==config.Render()){status.Text="Файл уже содержит эти настройки. Состояние микрофона не проверено.";return;}
@@ -503,7 +507,10 @@ namespace VoxForgeMic {
             });
             string oldGuid=guid.Text;devices.SelectedIndex=0;Check(guid.Text==oldGuid,"unsupported choice unchanged");
             devices.SelectedIndex=1;Check(channels.SelectedIndex==1&&guid.Text.StartsWith("{32345678"),"supported choice");
-            save.PerformClick();Check(VoiceConfig.Parse(ConfigStore.Read(path)).Channels==2,"device selection saved");
+            effects.SelectedIndex=11;save.PerformClick();Check(VoiceConfig.Parse(ConfigStore.Read(path)).Channels==2&&VoiceConfig.Parse(ConfigStore.Read(path)).Effect==11,"device and effect saved");
+            SelectTarget(path,false);Check(effects.SelectedIndex==11,"effect restored");
+            disable.PerformClick();Check(!VoiceConfig.Parse(ConfigStore.Read(path)).Enabled&&VoiceConfig.Parse(ConfigStore.Read(path)).Effect==11,"effect retained on disable");
+            undo.PerformClick();Check(VoiceConfig.Parse(ConfigStore.Read(path)).Enabled&&effects.SelectedIndex==11,"effect restored on undo");
             // Exercise the real child process ownership without any recording.
             audition=Process.Start(new ProcessStartInfo{FileName=Path.Combine(Environment.SystemDirectory,"ping.exe"),Arguments="-n 15 127.0.0.1",UseShellExecute=false,CreateNoWindow=true});
             Check(audition!=null&&!audition.HasExited,"QA child running");
@@ -531,7 +538,9 @@ namespace VoxForgeMic {
             Controller.Check(VoiceConfig.Parse(expected).Enabled,"active parse");
             c.Enabled=false;Controller.Check(!VoiceConfig.Parse(c.Render()).Enabled,"disabled parse");c.Enabled=true;
             ExpectFailure(delegate{VoiceConfig.Parse(expected+"Preamp: 10 dB\n");});
-            ExpectFailure(delegate{VoiceConfig.Parse(expected.Replace("Effect 0","Effect 1"));});
+            ExpectFailure(delegate{VoiceConfig.Parse(expected.Replace("Effect 0","Effect 0.1"));});
+            ExpectFailure(delegate{VoiceConfig.Parse(expected.Replace("Effect 0","Effect 1.01"));});
+            for(int i=0;i<=12;i++){c.Effect=i;Controller.Check(VoiceConfig.Parse(c.Render()).Effect==i,"effect round trip");c.Enabled=false;Controller.Check(VoiceConfig.Parse(c.Render()).Effect==i&&!VoiceConfig.Parse(c.Render()).Enabled,"disabled effect round trip");c.Enabled=true;}c.Effect=0;
             ExpectFailure(delegate{VoiceConfig.Parse(expected.Replace("capture","post-mix"));});
             ExpectFailure(delegate{VoiceConfig.Parse(expected.Replace("0.65","1.01"));});
             string path=Path.Combine(root,"voxforge-mic.txt");
