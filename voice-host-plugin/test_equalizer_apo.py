@@ -64,13 +64,20 @@ def run_case(root,exe,plugin,rate,channels,tag,params,guid=None,speech=None):
     else:
         pcm=write_speech(src,speech,rate,channels)
     conf=root/"config"/"config.txt"
-    conf.write_text(params+"\n",encoding="ascii")
+    # Preserve exact LF/CRLF bytes. Windows text-mode translation would
+    # turn an existing CRLF into CRCRLF and break Include/channel parsing.
+    raw=params.encode("ascii")
+    if not raw.endswith(b"\n"):raw+=b"\n"
+    if b"\r\r\n" in raw:raise ValueError("Invalid doubled CR in fixture")
+    conf.write_bytes(raw)
     cmd=[str(exe), "--nopause","-v","--batchsize","480","-i",str(src),"-o",str(dst)]
     if guid is not None:cmd.extend(["--guid",guid])
     result=subprocess.run(cmd,cwd=exe.parent,capture_output=True,timeout=60)
     log=(result.stdout+result.stderr).decode("utf-8",errors="replace")
     (root/(tag+".log")).write_text(log,encoding="utf-8")
     print(tag,"exit",result.returncode,log[-1500:])
+    if tag.startswith("link-") and ("Error while reading configuration file" in log or "Invalid channel position" in log):
+        raise ValueError("Managed configuration parse failed: "+tag)
     if result.returncode or not dst.is_file():
         raise ValueError("Benchmark execution failed")
     out=read_wav(dst,rate,channels,len(pcm))
