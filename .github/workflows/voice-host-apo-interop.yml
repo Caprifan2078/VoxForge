@@ -2,7 +2,7 @@ name: VoxForge Equalizer APO offline interoperability
 on:
   push:
     branches: ['lab/windows-capture-dsp-adapter-20261207']
-    paths: ['voice-host-plugin/test_equalizer_apo.py','voice-host-plugin/test_equalizer_apo.ps1','voice-host-plugin/setup.html','voice-host-plugin/test_setup.cjs','.github/workflows/voice-host-apo-interop.yml']
+    paths: ['voice-host-plugin/test_equalizer_apo.py','voice-host-plugin/test_equalizer_apo.ps1','voice-host-plugin/setup.html','voice-host-plugin/test_setup.cjs','voice-host-plugin/Mic-Check.ps1','voice-host-plugin/Mic-Check.cmd','.github/workflows/voice-host-apo-interop.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,6 +36,11 @@ jobs:
           if((Get-Content host-plugin/BUILD.txt -Raw) -notmatch 'source=a0e1457fcd63ab0cfc46dbd327df890bbc3fcba5'){throw 'Unexpected plugin source'}
       - name: Verify offline setup generator
         run: node voice-host-plugin/test_setup.cjs
+      - name: Exercise microphone inventory parser and read-only Windows summary
+        shell: pwsh
+        run: |
+          & voice-host-plugin/Mic-Check.ps1 -SelfTest
+          & voice-host-plugin/Mic-Check.ps1
       - name: Exercise official Equalizer APO benchmark without installing it
         shell: pwsh
         run: '& voice-host-plugin/test_equalizer_apo.ps1'
@@ -53,12 +58,13 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item voice-host-plugin/setup.html host-plugin/VoxForge-Mic-Setup.html
+          Copy-Item voice-host-plugin/Mic-Check.ps1,voice-host-plugin/Mic-Check.cmd host-plugin/
           Copy-Item voice-host-plugin/README-RU.txt host-plugin/README-RU.txt -Force
           "Setup source=$env:GITHUB_SHA; DSP binaries=a0e1457fcd63ab0cfc46dbd327df890bbc3fcba5" | Set-Content host-plugin/SETUP-BUILD.txt
           Get-FileHash host-plugin/VoxForge-Mic-Setup.html -Algorithm SHA256 | Format-List | Out-File host-plugin/SETUP-SHA256.txt
           Compress-Archive -Path host-plugin/* -DestinationPath VoxForge-Voice-Mic-0.2-Preview-x64.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: VoxForge-Voice-Mic-Preview-x64
-          path: VoxForge-Voice-Mic-Preview-x64.zip
+          name: VoxForge-Voice-Mic-0.2-Preview-x64
+          path: VoxForge-Voice-Mic-0.2-Preview-x64.zip
           if-no-files-found: error
