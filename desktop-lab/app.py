@@ -664,6 +664,7 @@ class App:
         except Exception as exc:
             self.clip_label.set(old_label);self.status.set("Soundboard: "+str(exc))
     def play_clip(self):
+        if self.live is not None and self.live.stop_event.is_set():return
         if not self.live or self.clip is None:self.status.set("Запустите LIVE и откройте WAV");return
         if self.live.muted:self.status.set("Сначала верните звук LIVE");return
         self.live.board.play(self.clip,self.clip_gain.get()/100)
@@ -782,6 +783,7 @@ class App:
         try:
             if self.live:
                 l=self.live
+                if l._close_failure is not None:return
                 error,monitor_error=l.health()
                 if error:
                     if self.stop():self.status.set(error)
@@ -841,6 +843,24 @@ def main():
                         raise AssertionError("Control clipped at "+size+": "+str(w))
                 if app.preset.size()!=len(PRESETS):raise AssertionError("Voice catalog incomplete")
                 if app.mic_state.get()!="Микрофон выключен" or app.live is not None:raise AssertionError("Mic not off")
+            # Exercise ownership failure on real widgets, without a device.
+            from types import SimpleNamespace
+            from threading import Event
+            owner=SimpleNamespace(stop_event=Event())
+            owner.stop_event.set()
+            failure=LiveShutdownError(owner,"QA close refused")
+            def refuse_close():raise failure
+            owner.close=refuse_close
+            app.live=owner
+            if app.stop() or app.live is not owner:
+                raise AssertionError("Unconfirmed close lost ownership")
+            if str(app.start_btn.cget("state"))!="disabled" or str(app.preview_btn.cget("state"))!="disabled":
+                raise AssertionError("Quarantine allowed a new route")
+            if app.mic_state.get()!="Остановка не подтверждена":
+                raise AssertionError("Quarantine falsely reported microphone off")
+            owner.close=lambda:None
+            if not app.stop() or app.live is not None:
+                raise AssertionError("Confirmed close did not restore UI")
             if preset_values("QA",2,-1,0,10,PRESETS)!=("QA",4,2.,-1.,0.,10):raise AssertionError("Custom preset form")
             try:preset_values(PRESETS[0][0],0,0,0,0,PRESETS)
             except ValueError:pass

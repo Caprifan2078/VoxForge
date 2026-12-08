@@ -54,6 +54,12 @@ class ShutdownTests(unittest.TestCase):
         self.assertFalse(any(out))
         with self.assertRaises(LiveShutdownError):live.close()
         self.assertEqual(s.closes,1)
+    def test_main_failure_still_closes_monitor(self):
+        s=Stream(fail_close=True);m=Stream()
+        live=self.make(Audio(s,m),monitor=(2,1))
+        with self.assertRaises(LiveShutdownError):live.close()
+        self.assertIsNone(live.monitor_stream)
+        self.assertEqual(m.closes,1);self.assertFalse(live.engine.closed)
     def test_failed_start_retains_owner(self):
         s=Stream(fail_close=True,fail_start=True)
         with self.assertRaises(LiveShutdownError) as err:self.make(Audio(s))

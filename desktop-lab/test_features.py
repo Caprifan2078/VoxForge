@@ -17,6 +17,7 @@ class FeatureTests(unittest.TestCase):
         def session(main,monitor=None,enabled=False):
             l=Live.__new__(Live)
             l.error=l.monitor_error=None
+            l._close_failure=None;l.route_guard=None
             l.stop_event=Event()
             l.stream=main;l.monitor_stream=monitor
             l._output_state=(False,object() if enabled else None)

@@ -203,15 +203,19 @@ class Live:
             stream.close(ignore_errors=False)
         except Exception as exc:
             self.stop_event.set()
-            self._close_failure=LiveShutdownError(self,f"Закрытие аудиопотока не подтверждено: {exc}")
+            if self._close_failure is None:
+                self._close_failure=LiveShutdownError(self,f"Закрытие аудиопотока не подтверждено: {exc}")
             raise self._close_failure from exc
         setattr(self,attr,None)
 
     def close(self):
         self.stop_event.set()
         if self._close_failure is not None:raise self._close_failure
-        self._close_stream("stream")
-        self._close_stream("monitor_stream")
+        failure=None
+        for attr in ("stream","monitor_stream"):
+            try:self._close_stream(attr)
+            except LiveShutdownError as exc:failure=exc
+        if failure is not None:raise failure
         # No DSP destruction while a native callback may still be in process().
         self.engine.close()
         if self.second is not None:self.second.close();self.second=None
