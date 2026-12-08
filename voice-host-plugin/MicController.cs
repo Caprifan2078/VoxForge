@@ -290,7 +290,7 @@ namespace VoxForgeMic {
                 try{
                     string dir=MicInventory.InstallCandidate();
                     if(MessageBox.Show(this,"Скопировать две DLL из этого комплекта в "+dir+"? Существующие другие версии не заменяются.","VoxForge",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
-                    SetupLink.CopyPlugins(AppDomain.CurrentDomain.BaseDirectory,dir);
+                    SetupLink.CopyPlugins(AppDomain.CurrentDomain.BaseDirectory,dir,PackageHashes.Expected);
                     status.Text="DLL проверены по хешам. Регистрация APO не изменена.";
                 }catch(Exception e){status.Text=e.Message+" При отказе доступа используйте обычные права доступа Windows, не отключайте защиту.";}
             }));

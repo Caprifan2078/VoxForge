@@ -141,6 +141,32 @@ def main():
     assert match["difference_rms"]>.015 and abs(match["dominant_hz"]-143)<2,match
     results.extend((capture,mismatch,match))
     print("EQUALIZER_APO_SCOPE_GUARD_PASS (capture excluded from playback; exact GUID match)")
+    # Exercise exact managed root syntax with a genuine Include. The
+    # playback benchmark must ignore capture-only active and disabled
+    # fragments. Only the test-only post-mix positive may change pitch.
+    config=root/"config"
+    fragment=config/"voxforge-mic.txt"
+    original="# Existing user's preamp\nPreamp: -3 dB\nInclude: example.txt"
+    (config/"example.txt").write_text("# Existing example\nPreamp: -1 dB\n",encoding="ascii")
+    suffix="\r\n# BEGIN VOXFORGE MANAGED LINK\r\nDevice: all\r\nChannel: all\r\nInclude: voxforge-mic.txt\r\n# END VOXFORGE MANAGED LINK\r\n"
+    # Keep these tests aligned with the controller's actual managed suffix.
+    plain=run_case(root,exe,None,48000,1,"link-original",original,guid.upper())
+    fragment.write_text(scoped("capture"),encoding="ascii")
+    linked=run_case(root,exe,None,48000,1,"link-capture-excluded",original+suffix,guid.upper())
+    fragment.write_text("# VoxForge Voice Preview - capture only\n"+"\n".join("# "+line for line in scoped("capture").splitlines()[1:])+"\n",encoding="ascii")
+    disabled=run_case(root,exe,None,48000,1,"link-disabled",original+suffix,guid.upper())
+    fragment.write_text(scoped("post-mix"),encoding="ascii")
+    other=run_case(root,exe,None,48000,1,"link-wrong-guid",original+suffix,wrong)
+    match_link=run_case(root,exe,None,48000,1,"link-test-positive",original+suffix,guid.upper())
+    def bytes_of(tag):
+        return (root/(tag+"-output.wav")).read_bytes()
+    base=bytes_of("link-original")
+    for tag in ("link-capture-excluded","link-disabled","link-wrong-guid"):
+        assert bytes_of(tag)==base,tag
+    assert abs(match_link["dominant_hz"]-143)<=2 and match_link["rms"]>.005,match_link
+    assert bytes_of("link-test-positive")!=base
+    results.extend((plain,linked,disabled,other,match_link))
+    print("APO_MANAGED_LINK_PASS: original filters retained; disabled/playback/wrong GUID byte-identical")
     speech=a.speech.resolve(strict=True)
     dll=plugins/"VoxForgeMono-vst2.dll"
     command='VSTPlugin: Library "'+str(dll)+'"'

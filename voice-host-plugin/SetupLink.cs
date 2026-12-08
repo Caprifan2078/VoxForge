@@ -102,17 +102,20 @@ namespace VoxForgeMic {
             }finally{if(created&&File.Exists(temp))File.Delete(temp);}
         }
         internal static byte[] Snapshot(string root){return Read(ConfigStore.CheckLocalPath(root,"config.txt"),65536);}
-        static bool SameHash(byte[] a,byte[] b){
-            using(var hash=SHA256.Create()){return Equal(hash.ComputeHash(a),hash.ComputeHash(b));}
+        static string Hash(byte[] bytes){
+            using(var hash=SHA256.Create()){return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-","");}
         }
-        internal static void CopyPlugins(string package,string destination){
+        static bool SameHash(byte[] a,byte[] b){return String.Equals(Hash(a),Hash(b),StringComparison.Ordinal);}
+        internal static bool MatchesPackage(byte[] bytes,string expected){return expected!=null&&expected.Length==64&&String.Equals(Hash(bytes),expected,StringComparison.OrdinalIgnoreCase);}
+        internal static void CopyPlugins(string package,string destination,string[] expectedHashes){
+            if(expectedHashes==null||expectedHashes.Length!=2)throw new IOException("Отсутствуют контрольные суммы комплекта.");
             // Preflight both files before copying either. Existing distinct DLLs
             // must never be replaced. No directory creation in system paths.
             byte[][] bytes=new byte[2][];
             for(int i=0;i<2;i++){
                 string src=Path.Combine(package,Dlls[i]),dst=Path.Combine(destination,Dlls[i]);
                 bytes[i]=Read(src,16*1024*1024);
-                if(bytes[i].Length<1024||bytes[i][0]!=77||bytes[i][1]!=90)throw new IOException("Некорректная DLL.");
+                if(bytes[i].Length<1024||bytes[i][0]!=77||bytes[i][1]!=90||!MatchesPackage(bytes[i],expectedHashes[i]))throw new IOException("DLL не соответствует исходной сборке VoxForge: "+Dlls[i]);
                 ConfigStore.CheckLocalPath(dst,Dlls[i]);
                 if(File.Exists(dst)&&!SameHash(bytes[i],Read(dst,16*1024*1024)))
                     throw new IOException("Существует другая версия "+Dlls[i]+". Файл не изменён.");
@@ -154,10 +157,15 @@ namespace VoxForgeMic {
             string src=Path.Combine(dir,"src"),dst=Path.Combine(dir,"dst");Directory.CreateDirectory(src);Directory.CreateDirectory(dst);
             byte[] mock=new byte[2048];mock[0]=77;mock[1]=90;
             foreach(string dll in Dlls)File.WriteAllBytes(Path.Combine(src,dll),mock);
-            CopyPlugins(src,dst);CopyPlugins(src,dst);
+            string[] expectedHashes={Hash(mock),Hash(mock)};
+            CopyPlugins(src,dst,expectedHashes);CopyPlugins(src,dst,expectedHashes);
             mock[100]=1;File.WriteAllBytes(Path.Combine(dst,Dlls[1]),mock);
-            bool conflict=false;try{CopyPlugins(src,dst);}catch(IOException){conflict=true;}
+            bool conflict=false;try{CopyPlugins(src,dst,expectedHashes);}catch(IOException){conflict=true;}
             Controller.Check(conflict&&File.ReadAllBytes(Path.Combine(dst,Dlls[1]))[100]==1,"foreign DLL preserved");
+            File.WriteAllBytes(Path.Combine(src,Dlls[1]),mock);
+            string clean=Path.Combine(dir,"clean");Directory.CreateDirectory(clean);
+            bool tampered=false;try{CopyPlugins(src,clean,expectedHashes);}catch(IOException){tampered=true;}
+            Controller.Check(tampered&&Directory.GetFiles(clean).Length==0,"tampered source refused before either copy");
         }
     }
 }

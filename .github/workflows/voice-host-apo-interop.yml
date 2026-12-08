@@ -76,7 +76,12 @@ jobs:
           $source=(Resolve-Path -LiteralPath 'voice-host-plugin\MicController.cs').Path
           $exe=Join-Path (Resolve-Path -LiteralPath 'host-plugin').Path 'VoxForge-Mic-Control.exe'
           $linkSource=(Resolve-Path -LiteralPath 'voice-host-plugin\SetupLink.cs').Path
-          & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$exe" $source $linkSource
+          # Pin the two exact verified DSP bytes in the controller itself.
+          $mono=(Get-FileHash -LiteralPath 'host-plugin/VoxForgeMono-vst2.dll' -Algorithm SHA256).Hash
+          $stereo=(Get-FileHash -LiteralPath 'host-plugin/VoxForgeStereo-vst2.dll' -Algorithm SHA256).Hash
+          $hashSource=Join-Path $pwd 'PackageHashes.generated.cs'
+          ('namespace VoxForgeMic { internal static class PackageHashes { internal static readonly string[] Expected = {"'+$mono+'","'+$stereo+'"}; } }') | Set-Content -LiteralPath $hashSource -Encoding ascii
+          & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$exe" $source $linkSource $hashSource
           if($LASTEXITCODE -ne 0){throw 'Controller compilation failed'}
           $qa=Join-Path $pwd 'controller-qa'
           $p=Start-Process -FilePath $exe -ArgumentList @('--selftest',('"' + $qa + '"')) -PassThru
