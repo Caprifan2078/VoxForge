@@ -40,13 +40,20 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path voxmic-probe-kit | Out-Null
-          Copy-Item build-identity/Release/voxmic_identity.exe,virtual-mic-tools/run_probe.ps1,virtual-mic-tools/VM-TEST-README.txt voxmic-probe-kit/
+          Copy-Item build-identity/Release/voxmic_identity.exe,virtual-mic-tools/run_probe.ps1,virtual-mic-tools/check_installed_lab.ps1,virtual-mic-tools/VM-TEST-README.txt voxmic-probe-kit/
           "source=$env:GITHUB_SHA" | Set-Content voxmic-probe-kit/BUILD.txt
           Get-FileHash -LiteralPath voxmic-probe-kit/voxmic_identity.exe -Algorithm SHA256 | Format-List | Out-File voxmic-probe-kit/SHA256.txt
           & pwsh -NoProfile -File voxmic-probe-kit/run_probe.ps1 -Mode Probe
           $code=$LASTEXITCODE
           if($code -notin @(0,3,4)){throw 'Packaged diagnostic preflight failed'}
           Write-Host "PACKAGED_PROBE_PREFLIGHT_EXIT=$code (no installed driver claim)"
+          # Missing/invalid provenance must fail before any synthetic audio.
+          & pwsh -NoProfile -File voxmic-probe-kit/run_probe.ps1 -Mode Verify -ConfirmVirtualOnly
+          if($LASTEXITCODE -eq 0){throw 'Missing manifest was accepted'}
+          '{}' | Set-Content invalid-test-manifest.json
+          & pwsh -NoProfile -File voxmic-probe-kit/run_probe.ps1 -Mode Verify -ConfirmVirtualOnly -TestManifest invalid-test-manifest.json
+          if($LASTEXITCODE -eq 0){throw 'Invalid manifest was accepted'}
+          Write-Host 'VM_PROVENANCE_NEGATIVE_PASS'
           Compress-Archive -Path voxmic-probe-kit/* -DestinationPath VoxForge-VM-Diagnostic-x64.zip
           exit 0
       - uses: actions/upload-artifact@v4

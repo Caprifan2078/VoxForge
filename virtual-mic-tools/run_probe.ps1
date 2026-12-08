@@ -4,10 +4,14 @@
 param(
     [ValidateSet('Probe','Verify')][string]$Mode='Probe',
     [ValidateRange(1,5)][int]$Runs=3,
+    [string]$TestManifest,
     [switch]$ConfirmVirtualOnly
 )
 $ErrorActionPreference='Stop'
-if($Mode -eq 'Verify' -and !$ConfirmVirtualOnly){throw 'Explicit -ConfirmVirtualOnly is required'}
+if($Mode -eq 'Verify'){
+    if(!$ConfirmVirtualOnly -or !$TestManifest){throw 'Explicit -ConfirmVirtualOnly and -TestManifest are required'}
+    & (Join-Path $PSScriptRoot 'check_installed_lab.ps1') -Manifest $TestManifest
+}
 $exe=(Get-Item -LiteralPath (Join-Path $PSScriptRoot 'voxmic_identity.exe')).FullName
 $temp=New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('voxprobe-'+[Guid]::NewGuid().ToString('N')))
 function Invoke-Probe([string[]]$Arguments){
@@ -29,6 +33,7 @@ try {
     if($Mode -eq 'Probe'){exit $pre.code}
     if($pre.code -ne 0){throw 'Unique verified virtual pair/default policy absent; no audio opened'}
     for($i=1;$i -le $Runs;$i++){
+        & (Join-Path $PSScriptRoot 'check_installed_lab.ps1') -Manifest $TestManifest
         $result=Invoke-Probe @('--verify-synthetic','--confirm-virtual-only')
         if($result.code -ne 0 -or $result.log -notmatch 'WASAPI_SYNTHETIC_PASS'){
             throw "Synthetic route run $i failed"
