@@ -107,7 +107,10 @@ namespace VoxForgeMic {
             if(expected==null){
                 if(File.Exists(path))throw new IOException("Файл уже существует. Откройте его заново.");
             }else{
-                VoiceConfig.Parse(expected);
+                var old=VoiceConfig.Parse(expected);
+                var next=VoiceConfig.Parse(desired);
+                if(old.Enabled&&(old.Guid!=next.Guid||old.Channels!=next.Channels))
+                    throw new IOException("Сначала отключите прежний микрофон, затем выберите новый.");
                 if(!String.Equals(Read(path),expected,StringComparison.Ordinal))
                     throw new IOException("Файл изменился вне VoxForge. Откройте его заново.");
             }
@@ -507,7 +510,12 @@ namespace VoxForgeMic {
             });
             string oldGuid=guid.Text;devices.SelectedIndex=0;Check(guid.Text==oldGuid,"unsupported choice unchanged");
             devices.SelectedIndex=1;Check(channels.SelectedIndex==1&&guid.Text.StartsWith("{32345678"),"supported choice");
-            effects.SelectedIndex=11;save.PerformClick();Check(VoiceConfig.Parse(ConfigStore.Read(path)).Channels==2&&VoiceConfig.Parse(ConfigStore.Read(path)).Effect==11,"device and effect saved");
+            string beforeSwitch=ConfigStore.Read(path);
+            effects.SelectedIndex=11;save.PerformClick();
+            Check(ConfigStore.Read(path)==beforeSwitch,"active microphone switch refused");
+            disable.PerformClick();
+            Check(!VoiceConfig.Parse(ConfigStore.Read(path)).Enabled&&VoiceConfig.Parse(ConfigStore.Read(path)).Guid==oldGuid,"old microphone disabled");
+            save.PerformClick();Check(VoiceConfig.Parse(ConfigStore.Read(path)).Channels==2&&VoiceConfig.Parse(ConfigStore.Read(path)).Effect==11,"device and effect saved after disable");
             SelectTarget(path,false);Check(effects.SelectedIndex==11,"effect restored");
             disable.PerformClick();Check(!VoiceConfig.Parse(ConfigStore.Read(path)).Enabled&&VoiceConfig.Parse(ConfigStore.Read(path)).Effect==11,"effect retained on disable");
             undo.PerformClick();Check(VoiceConfig.Parse(ConfigStore.Read(path)).Enabled&&effects.SelectedIndex==11,"effect restored on undo");
@@ -550,6 +558,11 @@ namespace VoxForgeMic {
             string backup=ConfigStore.Write(path,expected,c);
             Controller.Check(File.ReadAllText(backup)==expected&&VoiceConfig.Parse(ConfigStore.Read(path)).Pitch==6,"replace backup");
             ExpectFailure(delegate{ConfigStore.Write(path,expected,c);});
+            string activeSnapshot=ConfigStore.Read(path);var retarget=VoiceConfig.Parse(activeSnapshot);retarget.Guid="{92345678-abcd-4321-abcd-1234567890ab}";
+            ExpectFailure(delegate{ConfigStore.Write(path,activeSnapshot,retarget);});
+            retarget=VoiceConfig.Parse(activeSnapshot);retarget.Channels=2;
+            ExpectFailure(delegate{ConfigStore.Write(path,activeSnapshot,retarget);});
+            Controller.Check(ConfigStore.Read(path)==activeSnapshot,"active target and channels preserved");
             string foreign=Path.Combine(root,"foreign");Directory.CreateDirectory(foreign);
             string other=Path.Combine(foreign,"voxforge-mic.txt");File.WriteAllText(other,"Preamp: 10 dB");
             ExpectFailure(delegate{ConfigStore.Write(other,"Preamp: 10 dB",c);});
