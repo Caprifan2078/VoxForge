@@ -287,6 +287,7 @@ namespace VoxForgeMic {
             }));
             Full(fileButtons);
             var connection=new FlowLayoutPanel{AutoSize=true,WrapContents=true};
+            connection.Controls.Add(ButtonFor("Подготовить микрофон",delegate{PrepareMic();}));
             connection.Controls.Add(ButtonFor("Копировать DLL в APO",delegate{
                 try{
                     string dir=MicInventory.InstallCandidate();
@@ -333,6 +334,38 @@ namespace VoxForgeMic {
             save.Click+=delegate{Save(true);};disable.Click+=delegate{Save(false);};undo.Click+=delegate{Undo();};Full(buttons);
             status.AutoSize=true;status.MaximumSize=new Size(620,0);status.Text="Выберите отдельный voxforge-mic.txt.";Full(status);
             Full(new Label{Text="Закрытие окна не отключает эффект. Сначала подключите файл через Include в Equalizer APO. Сохранение не подтверждает обработку физического микрофона.",AutoSize=true,MaximumSize=new Size(620,0),ForeColor=SystemColors.GrayText,Margin=new Padding(3,12,3,8)});
+        }
+        void PrepareMic(){
+            try{
+                System.Guid selected;
+                if(!System.Guid.TryParseExact(guid.Text.Trim(),"B",out selected)||selected==System.Guid.Empty)
+                    throw new IOException("Сначала выберите активный микрофон из списка Windows.");
+                MicChoice mic=null;
+                foreach(var candidate in MicInventory.Read())
+                    if(String.Equals(candidate.Guid,selected.ToString("B"),StringComparison.OrdinalIgnoreCase)){
+                        if(mic!=null)throw new IOException("Неоднозначный GUID микрофона.");
+                        mic=candidate;
+                    }
+                if(mic==null||!mic.Supported)throw new IOException("Выбранный микрофон отсутствует или формат не поддерживается.");
+                if(channels.SelectedIndex+1!=mic.Channels)throw new IOException("Число каналов не соответствует выбранному микрофону.");
+                if(mic.EnhancementsDisabled)throw new IOException("Улучшения аудио выключены. Проверьте настройки Windows.");
+                string fragment=MicInventory.ConfigCandidate(),vst=MicInventory.InstallCandidate();
+                string msg="Микрофон: "+mic.Name+"\r\n"+fragment+"\r\nDLL: "+vst+
+                    "\r\nБудут скопированы DLL, подготовлен выключенный профиль и добавлен отдельный блок config.txt с резервной копией. Другие версии DLL не заменяются."+
+                    (mic.ApoDeclared?"":"\r\nРегистрация APO для этого микрофона не подтверждена. Сначала настройте устройство в Device Selector.")+
+                    "\r\nПродолжить?";
+                if(MessageBox.Show(this,msg,"VoxForge",MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK)return;
+                var config=new VoiceConfig{Guid=mic.Guid,Channels=mic.Channels,Pitch=pitch.Value,Formant=formant.Value,Gain=gain.Value,Enabled=false};
+                // Recheck chosen endpoint just before the transaction.
+                MicChoice current=null;
+                foreach(var candidate in MicInventory.Read())if(candidate.Guid==mic.Guid)current=candidate;
+                if(current==null||!current.Supported||current.Rate!=mic.Rate||current.Channels!=mic.Channels||current.EnhancementsDisabled)
+                    throw new IOException("Микрофон изменился. Повторите выбор.");
+                string backup=SetupLink.Prepare(AppDomain.CurrentDomain.BaseDirectory,vst,fragment,config,PackageHashes.Expected);
+                SelectTarget(fragment,false);
+                status.Text="Подготовлено. Эффект выключен; нажмите «Сохранить / включить», затем прослушайте микрофон."+
+                    (backup==null?"":" Резервная копия: "+backup);
+            }catch(Exception e){status.Text="Подготовка не завершена: "+e.Message+" Некоторые DLL или выключенный профиль могли быть сохранены; повторите проверку.";}
         }
         void Link(bool attach){
             try{

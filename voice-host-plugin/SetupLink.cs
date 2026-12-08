@@ -131,6 +131,29 @@ namespace VoxForgeMic {
                 if(!SameHash(bytes[i],Read(dst,16*1024*1024)))throw new IOException("Хеш DLL не совпал.");
             }
         }
+        // All file operations require the UI's explicit confirmation.
+        // On interruption the fragment is either absent or disabled; root is
+        // edited last. Existing unrelated profiles or binaries are preserved.
+        internal static string Prepare(string package,string vstDir,string fragment,VoiceConfig requested,string[] hashes){
+            fragment=ConfigStore.CheckPath(fragment);
+            string dir=Path.GetDirectoryName(fragment),root=Path.Combine(dir,"config.txt");
+            byte[] snapshot=Snapshot(root);
+            Plan(snapshot,true,dir);
+            if(requested.Enabled)throw new IOException("Подготовка разрешена только с выключенным эффектом.");
+            string wanted=requested.Render();
+            string existing=null;
+            if(File.Exists(fragment)){
+                existing=ConfigStore.Read(fragment);
+                VoiceConfig current=VoiceConfig.Parse(existing);
+                if(current.Enabled||!String.Equals(current.Guid,requested.Guid,StringComparison.OrdinalIgnoreCase)||current.Channels!=requested.Channels)
+                    throw new IOException("Существующий профиль включён или относится к другому микрофону. Откройте его вручную.");
+            }
+            CopyPlugins(package,vstDir,hashes);
+            if(!Equal(Snapshot(root),snapshot))throw new IOException("config.txt изменился во время подготовки.");
+            if(existing==null)ConfigStore.Write(fragment,null,VoiceConfig.Parse(wanted));
+            else if(ConfigStore.Read(fragment)!=existing)throw new IOException("Профиль изменился во время подготовки.");
+            return Change(root,snapshot,true);
+        }
         internal static void SelfTest(string root){
             string dir=Path.Combine(root,"link-test");Directory.CreateDirectory(dir);
             string config=Path.Combine(dir,"config.txt"),fragment=Path.Combine(dir,"voxforge-mic.txt");
@@ -166,6 +189,21 @@ namespace VoxForgeMic {
             string clean=Path.Combine(dir,"clean");Directory.CreateDirectory(clean);
             bool tampered=false;try{CopyPlugins(src,clean,expectedHashes);}catch(IOException){tampered=true;}
             Controller.Check(tampered&&Directory.GetFiles(clean).Length==0,"tampered source refused before either copy");
+            // End-to-end preparation in temporary local directories, with
+            // an actual root replace, DLL copies and disabled config.
+            mock[100]=0;File.WriteAllBytes(Path.Combine(src,Dlls[1]),mock);
+            string prep=Path.Combine(dir,"prep");Directory.CreateDirectory(prep);
+            string pr=Path.Combine(prep,"config.txt"),pf=Path.Combine(prep,"voxforge-mic.txt");
+            File.WriteAllText(pr,"# existing\nPreamp: -2 dB\n");
+            var request=new VoiceConfig{Guid="{12345678-abcd-4321-abcd-1234567890ab}",Enabled=false,Pitch=6};
+            string prepBackup=Prepare(src,clean,pf,request,expectedHashes);
+            Controller.Check(File.Exists(prepBackup)&&!VoiceConfig.Parse(ConfigStore.Read(pf)).Enabled,"prepared disabled profile");
+            Controller.Check(Ends(Snapshot(pr),Encoding.ASCII.GetBytes(Block))&&Directory.GetFiles(clean).Length==2,"prepared link and DLLs");
+            Controller.Check(Prepare(src,clean,pf,request,expectedHashes)==null,"prepare idempotent");
+            request.Guid="{22345678-abcd-4321-abcd-1234567890ab}";
+            bool foreignProfile=false;try{Prepare(src,clean,pf,request,expectedHashes);}catch(IOException){foreignProfile=true;}
+            Controller.Check(foreignProfile&&VoiceConfig.Parse(ConfigStore.Read(pf)).Guid.StartsWith("{12345678"),"foreign profile preserved");
+
         }
     }
 }
