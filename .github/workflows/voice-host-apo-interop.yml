@@ -68,6 +68,8 @@ jobs:
           if($p.ExitCode -ne 0){throw 'Audition format/PCM selftest failed'}
           $p=Start-Process -FilePath $exe -ArgumentList @('--listen','{12345678-abcd-4321-abcd-1234567890ab}') -PassThru -Wait
           if($p.ExitCode -ne 2){throw 'Unconfirmed capture not refused'}
+          $p=Start-Process -FilePath $exe -ArgumentList @('--listen','{12345678-abcd-4321-abcd-1234567890ab}','--confirm-capture','--unknown-mode') -PassThru -Wait
+          if($p.ExitCode -ne 2){throw 'Unknown stream category not refused'}
           Write-Host 'MIC_LISTEN_SELFTEST_PASS (no device opened)'
       - name: Build and exercise portable Windows controller
         shell: pwsh

@@ -117,11 +117,21 @@ Com<IMMDevice> find(const GUID& g){
     return selected;
 }
 struct Stop {IAudioClient* client=nullptr;bool started=false;~Stop(){if(started)client->Stop();}};
-bool record(IMMDevice* device,const GUID& guid,Clip& clip,Format& f){
+bool record(IMMDevice* device,const GUID& guid,Clip& clip,Format& f,bool communications){
     if(!active(device)||!matches(device,guid))return false;
     IAudioClient* raw=nullptr;
     auto hr=device->Activate(__uuidof(IAudioClient),CLSCTX_INPROC_SERVER,nullptr,reinterpret_cast<void**>(&raw));
     Com<IAudioClient> client(raw);if(FAILED(hr)||!client)return false;
+    if(communications){
+        IAudioClient2* advancedRaw=nullptr;
+        hr=client->QueryInterface(__uuidof(IAudioClient2),reinterpret_cast<void**>(&advancedRaw));
+        Com<IAudioClient2> advanced(advancedRaw);
+        if(FAILED(hr)||!advanced)return false;
+        AudioClientProperties props{};
+        props.cbSize=sizeof(props);props.bIsOffload=FALSE;
+        props.eCategory=AudioCategory_Communications;props.Options=AUDCLNT_STREAMOPTIONS_NONE;
+        if(FAILED(advanced->SetClientProperties(&props)))return false;
+    }
     WAVEFORMATEX* fmt=nullptr;
     hr=client->GetMixFormat(&fmt);
     std::unique_ptr<WAVEFORMATEX,TaskFree> owner(fmt);
@@ -187,13 +197,15 @@ bool selftest(){
 int run(int argc,wchar_t** argv){
     if(argc==2&&std::wcscmp(argv[1],L"--selftest")==0)return selftest()?0:2;
     GUID guid{};
-    if(argc!=4||std::wcscmp(argv[1],L"--listen")||std::wcscmp(argv[3],L"--confirm-capture")||!parseGuid(argv[2],guid))return 2;
-    if(MessageBoxW(nullptr,L"Сейчас будет записано 3 секунды с выбранного микрофона. После остановки записи звук воспроизведётся через системный выход. Используйте наушники или уменьшите громкость. Запись не сохраняется. Начать?",
+    if((argc!=4&&argc!=5)||std::wcscmp(argv[1],L"--listen")||std::wcscmp(argv[3],L"--confirm-capture")||!parseGuid(argv[2],guid))return 2;
+    const bool communications=argc==5;
+    if(communications&&std::wcscmp(argv[4],L"--communications"))return 2;
+    if(MessageBoxW(nullptr,communications?L"Будет записано 3 секунды с выбранного микрофона в режиме связи Windows, затем звук воспроизведётся через системный выход. Используйте наушники. Запись не сохраняется. Начать?":L"Сейчас будет записано 3 секунды с выбранного микрофона. После остановки записи звук воспроизведётся через системный выход. Используйте наушники или уменьшите громкость. Запись не сохраняется. Начать?",
         L"VoxForge — проверка микрофона",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK)return 8;
     Apartment apartment;if(FAILED(apartment.hr))return 3;
     auto device=find(guid);if(!device){MessageBoxW(nullptr,L"Выбранный активный микрофон не найден.",L"VoxForge",MB_ICONWARNING);return 3;}
     Clip clip;Format f;
-    if(!record(device.get(),guid,clip,f)){
+    if(!record(device.get(),guid,clip,f,communications)){
         MessageBoxW(nullptr,L"Не удалось получить непрерывный звук выбранного микрофона. Проверьте разрешение, подключение и формат.",L"VoxForge",MB_ICONWARNING);return 4;
     }
     double energy=0;int peak=0;for(auto x:clip.pcm){const int a=std::abs(int(x));peak=std::max(peak,a);energy+=double(x)*x;}
@@ -205,7 +217,7 @@ int run(int argc,wchar_t** argv){
         MessageBoxW(nullptr,L"Не удалось воспроизвести запись через системный выход.",L"VoxForge",MB_ICONWARNING);return 6;
     }
     wchar_t result[350];
-    swprintf_s(result,L"Микрофон: %u Гц, %u канал(а).\nУровень RMS: %.1f%%, пик: %.1f%%.\nВы услышали звук системного аудиопотока. Сравните с выключенным эффектом. Сам факт записи не доказывает применение VoxForge.",f.rate,f.channels,rms*100,peak*100./32768.);
+    swprintf_s(result,L"Режим: %ls. Микрофон: %u Гц, %u канал(а).\nУровень RMS: %.1f%%, пик: %.1f%%.\nВы услышали звук системного аудиопотока. Сравните с выключенным эффектом. Сам факт записи не доказывает применение VoxForge.",communications?L"Связь (Communications)":L"Обычный",f.rate,f.channels,rms*100,peak*100./32768.);
     MessageBoxW(nullptr,result,L"VoxForge — проверка завершена",MB_OK|MB_ICONINFORMATION);
     return 0;
 }

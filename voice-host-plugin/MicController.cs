@@ -236,6 +236,7 @@ namespace VoxForgeMic {
         readonly NumericUpDown pitch=Number(-12,12,-5),formant=Number(-6,6,-3),gain=Number(0,100,65);
         readonly Label status=new Label();
         readonly Button save=new Button(),disable=new Button(),undo=new Button(),listen=new Button();
+        readonly CheckBox communicationMode=new CheckBox{Text="Проверять в режиме связи Windows (Communications)",Checked=true,AutoSize=true};
         Process audition;
         readonly System.Windows.Forms.Timer auditionTimer=new System.Windows.Forms.Timer{Interval=300};
         string target,expected,previous;
@@ -321,6 +322,7 @@ namespace VoxForgeMic {
             var buttons=new FlowLayoutPanel{AutoSize=true,WrapContents=true,Margin=new Padding(0,8,0,8)};
             save.Text="Сохранить / включить";disable.Text="Отключить эффект";undo.Text="Отменить последнее сохранение";
             foreach(var b in new[]{save,disable,undo}){b.AutoSize=true;b.Padding=new Padding(10,6,10,6);b.Enabled=false;buttons.Controls.Add(b);}
+            Full(communicationMode);
             listen.Text="Проверить / прослушать микрофон";listen.AutoSize=true;listen.Padding=new Padding(8,4,8,4);
             listen.Click+=delegate{Listen();};Full(listen);
             auditionTimer.Tick+=delegate{PollListen();};
@@ -387,7 +389,7 @@ namespace VoxForgeMic {
                     throw new InvalidDataException("Сначала выберите микрофон или введите GUID.");
                 string exe=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"VoxForge-Mic-Listen.exe");
                 if(!File.Exists(exe))throw new IOException("Диагностический EXE отсутствует в комплекте.");
-                audition=Process.Start(new ProcessStartInfo{FileName=exe,Arguments="--listen "+selected.ToString("B")+" --confirm-capture",UseShellExecute=false});
+                audition=Process.Start(new ProcessStartInfo{FileName=exe,Arguments="--listen "+selected.ToString("B")+" --confirm-capture"+(communicationMode.Checked?" --communications":""),UseShellExecute=false});
                 if(audition==null)throw new IOException("Не удалось запустить проверку.");
                 listen.Text="Остановить проверку";
                 auditionTimer.Start();
