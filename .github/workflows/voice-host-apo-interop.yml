@@ -2,7 +2,7 @@ name: VoxForge Equalizer APO offline interoperability
 on:
   push:
     branches: ['lab/windows-capture-dsp-adapter-20261207']
-    paths: ['voice-host-plugin/test_equalizer_apo.py','voice-host-plugin/test_equalizer_apo.ps1','voice-host-plugin/setup.html','voice-host-plugin/test_setup.cjs','voice-host-plugin/Mic-Check.ps1','voice-host-plugin/Mic-Check.cmd','voice-host-plugin/MicController.cs','.github/workflows/voice-host-apo-interop.yml']
+    paths: ['voice-host-plugin/test_equalizer_apo.py','voice-host-plugin/test_apo_soak.py','voice-host-plugin/test_equalizer_apo.ps1','voice-host-plugin/setup.html','voice-host-plugin/test_setup.cjs','voice-host-plugin/Mic-Check.ps1','voice-host-plugin/Mic-Check.cmd','voice-host-plugin/MicController.cs','.github/workflows/voice-host-apo-interop.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -51,6 +51,7 @@ jobs:
           path: |
             apo-test/*.log
             apo-test/interop.json
+            apo-test/soak.json
             apo-test/*-output.wav
             apo-test/*-input.wav
           if-no-files-found: warn

@@ -158,5 +158,7 @@ def main():
     print("EQUALIZER_APO_RUSSIAN_SPEECH_PASS (synthetic eSpeak speech; listening quality not rated)")
     (root/"interop.json").write_text(json.dumps(results,indent=2),encoding="utf-8")
     print("EQUALIZER_APO_OFFLINE_INTEROP_PASS")
+    from test_apo_soak import run_soaks
+    run_soaks(root,exe,plugins)
 
 if __name__=="__main__":main()
