@@ -296,6 +296,7 @@ namespace VoxForgeMic {
             connection.Controls.Add(ButtonFor("Подготовить микрофон",delegate{PrepareMic();}));
             connection.Controls.Add(ButtonFor("Копировать DLL в APO",delegate{
                 try{
+                    RequireAuditionIdle();
                     string dir=MicInventory.InstallCandidate();
                     if(MessageBox.Show(this,"Скопировать две DLL из этого комплекта в "+dir+"? Существующие другие версии не заменяются.","VoxForge",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
                     SetupLink.CopyPlugins(AppDomain.CurrentDomain.BaseDirectory,dir,PackageHashes.Expected);
@@ -344,6 +345,7 @@ namespace VoxForgeMic {
         }
         void PrepareMic(){
             try{
+                RequireAuditionIdle();
                 System.Guid selected;
                 if(!System.Guid.TryParseExact(guid.Text.Trim(),"B",out selected)||selected==System.Guid.Empty)
                     throw new IOException("Сначала выберите активный микрофон из списка Windows.");
@@ -376,6 +378,7 @@ namespace VoxForgeMic {
         }
         void Link(bool attach){
             try{
+                if(attach)RequireAuditionIdle();
                 string fragment=MicInventory.ConfigCandidate();
                 string root=Path.Combine(Path.GetDirectoryName(fragment),"config.txt");
                 byte[] snapshot=SetupLink.Snapshot(root);
@@ -387,8 +390,10 @@ namespace VoxForgeMic {
                 }
                 string action=attach?"Добавить в конец config.txt блок подключения VoxForge?":"Удалить только точный блок подключения VoxForge из конца config.txt?";
                 if(MessageBox.Show(this,action+"\r\n"+root+"\r\nИсходный файл будет сохранён в резервной копии.","VoxForge",MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK)return;
+                // Detach is a safety-off action; never block it on child failure.
+                bool stopped=attach||StopListen();
                 string backup=SetupLink.Change(root,snapshot,attach);
-                status.Text=(attach?"Подключение записано. Включите эффект отдельно.":"Блок подключения удалён.")+" Резервная копия: "+backup;
+                status.Text=(attach?"Подключение записано. Включите эффект отдельно.":"Блок подключения удалён.")+" Резервная копия: "+backup+StopWarning(stopped);
             }catch(Exception e){status.Text=e.Message;}
         }
         void ReleaseListen(){
@@ -406,6 +411,19 @@ namespace VoxForgeMic {
                     result==8?"Проверка отменена до записи.":"Проверка не завершена (код "+result+").";
             }catch(Exception e){status.Text="Статус проверки неизвестен: "+e.Message;auditionTimer.Stop();}
         }
+        void RequireAuditionIdle(){
+            if(audition==null)return;
+            if(audition.HasExited){ReleaseListen();return;}
+            throw new IOException("Сначала завершите прослушивание микрофона. Отключение эффекта доступно всегда.");
+        }
+        static string StopWarning(bool stopped){return stopped?"":" Остановка прослушивания не подтверждена; остановите его отдельно.";}
+        bool ConfirmExited(){
+            try{
+                if(audition!=null&&!audition.HasExited)return false;
+                ReleaseListen();return true;
+            }catch(InvalidOperationException){return false;}
+             catch(System.ComponentModel.Win32Exception){return false;}
+        }
         bool StopListen(){
             if(audition==null)return true;
             try{
@@ -414,8 +432,8 @@ namespace VoxForgeMic {
                     if(!audition.WaitForExit(1500))return false;
                 }
                 ReleaseListen();return true;
-            }catch(InvalidOperationException){return false;}
-             catch(System.ComponentModel.Win32Exception){return false;}
+            }catch(InvalidOperationException){return ConfirmExited();}
+             catch(System.ComponentModel.Win32Exception){return ConfirmExited();}
         }
         void Listen(){
             try{
@@ -473,22 +491,25 @@ namespace VoxForgeMic {
         }
         void Save(bool enabled){
             try{
+                if(enabled)RequireAuditionIdle();
                 // Disable the persisted effect even if unsaved GUID/parameters are invalid.
                 var config=enabled?new VoiceConfig{Guid=guid.Text.Trim(),Channels=channels.SelectedIndex+1,
                     Pitch=pitch.Value,Formant=formant.Value,Gain=gain.Value,Effect=effects.SelectedIndex,Enabled=true}:VoiceConfig.Parse(expected);
                 config.Enabled=enabled;
                 if(expected!=null&&ConfigStore.Read(target)!=expected)throw new IOException("Файл изменился. Откройте его заново.");
-                if(expected==config.Render()){status.Text="Файл уже содержит эти настройки. Состояние микрофона не проверено.";return;}
+                bool stopped=enabled||StopListen();
+                if(expected==config.Render()){status.Text="Файл уже содержит эти настройки. Состояние микрофона не проверено."+StopWarning(stopped);return;}
                 string old=expected;
                 ConfigStore.Write(target,expected,config);
                 expected=ConfigStore.Read(target);previous=old;undo.Enabled=previous!=null;disable.Enabled=true;
                 status.Text=(enabled?"Настройки эффекта сохранены.":"Эффект отключён в файле.")+
-                    " Проверьте микрофон в приложении. Предыдущий файл сохранён при обновлении.";
+                    " Проверьте микрофон в приложении. Предыдущий файл сохранён при обновлении."+StopWarning(stopped);
             }catch(Exception e){status.Text="Не удалось сохранить: "+e.Message;}
         }
         void Undo(){
             try{
                 if(previous==null)return;
+                RequireAuditionIdle();
                 string restore=previous;
                 ConfigStore.Write(target,expected,VoiceConfig.Parse(restore));
                 SelectTarget(target,false);
@@ -522,7 +543,21 @@ namespace VoxForgeMic {
             // Exercise the real child process ownership without any recording.
             audition=Process.Start(new ProcessStartInfo{FileName=Path.Combine(Environment.SystemDirectory,"ping.exe"),Arguments="-n 15 127.0.0.1",UseShellExecute=false,CreateNoWindow=true});
             Check(audition!=null&&!audition.HasExited,"QA child running");
-            auditionTimer.Start();Check(StopListen()&&audition==null&&!auditionTimer.Enabled,"confirmed child stop");
+            auditionTimer.Start();
+            string activeBeforeTest=ConfigStore.Read(path);
+            pitch.Value=1;save.PerformClick();
+            Check(ConfigStore.Read(path)==activeBeforeTest&&audition!=null,"enable refused during audition");
+            Check(status.Text.Contains("Сначала завершите прослушивание"),"audition conflict explained");
+            // Prepare/attach are refused before registry inspection or dialogs.
+            PrepareMic();Check(status.Text.Contains("Сначала завершите прослушивание"),"prepare refused during audition");
+            Link(true);Check(status.Text.Contains("Сначала завершите прослушивание"),"attach refused during audition");
+            disable.PerformClick();
+            Check(!VoiceConfig.Parse(ConfigStore.Read(path)).Enabled&&audition==null&&!auditionTimer.Enabled,"disable stops audition");
+            undo.PerformClick();Check(ConfigStore.Read(path)==activeBeforeTest,"undo restored after audition ended");
+            // A process that already exited must also release ownership.
+            audition=Process.Start(new ProcessStartInfo{FileName=Path.Combine(Environment.SystemDirectory,"cmd.exe"),Arguments="/d /c exit 0",UseShellExecute=false,CreateNoWindow=true});
+            Check(audition!=null&&audition.WaitForExit(3000),"QA child exited");
+            auditionTimer.Start();RequireAuditionIdle();Check(audition==null&&!auditionTimer.Enabled,"exited child released");
             Check(StopListen(),"idempotent child stop");
             Application.DoEvents();
             using(var bitmap=new Bitmap(Width,Height)){DrawToBitmap(bitmap,new Rectangle(0,0,Width,Height));bitmap.Save(screenshot);}
