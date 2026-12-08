@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install numpy==2.2.6
+      - run: python -m pip install numpy==2.2.6 sounddevice==0.5.3
       - run: python -m unittest discover -s virtual-mic-tools -p test_verify_route.py -v
       - name: Compile native PnP diagnostic and identity policy test
         shell: pwsh
@@ -31,3 +31,8 @@ jobs:
           if ($probe -eq 3 -or $probe -eq 4) { Write-Warning "Lab endpoint absent/unresolved; no installed driver verified" }
           elseif ($probe -ne 0) { exit $probe }
           exit 0
+      - name: Check actual pinned PortAudio DLL and fail-closed invalid indices
+        shell: pwsh
+        run: |
+          python -c "import sys; sys.path.insert(0,'desktop-lab'); import sounddevice as sd; from native_lab_gate import native_api; from pathlib import Path; lib,addr=native_api(sd,Path('build-identity/Release/voxmic_identity_bridge.dll')); assert lib.voxmic_check_portaudio_pair(addr,-1,0,1)!=0; print('PORTAUDIO_NATIVE_GATE_PASS')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

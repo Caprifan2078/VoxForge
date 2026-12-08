@@ -21,6 +21,7 @@ jobs:
       - run: python3 desktop-lab/test_native.py build-desktop/voxdesktop.so
       - run: python3 desktop-lab/test_features.py
       - run: python3 desktop-lab/test_virtual_mic_route.py
+      - run: python3 desktop-lab/test_native_lab_gate.py
       - run: python3 desktop-lab/test_mode_paths.py
       - run: python3 desktop-lab/test_audition.py
       - run: python3 -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py desktop-lab/virtual_mic_route.py
@@ -55,6 +56,7 @@ jobs:
       - run: python desktop-lab/test_native.py build-desktop/voxdesktop.dll
       - run: python desktop-lab/test_features.py
       - run: python desktop-lab/test_virtual_mic_route.py
+      - run: python desktop-lab/test_native_lab_gate.py
       - run: python desktop-lab/test_mode_paths.py
       - run: python desktop-lab/test_audition.py
       - run: python -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py desktop-lab/virtual_mic_route.py
@@ -62,19 +64,30 @@ jobs:
         with:
           name: VoxForge-Classic-Test-Speech
           path: desktop-lab
+      - name: Build native PnP identity gate
+        shell: pwsh
+        run: |
+          cmake -S virtual-mic-tools -B build-identity -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-identity --config Release --target voxmic_identity_bridge
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --disable-pip-version-check -r desktop-lab/requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import sys; sys.path.insert(0,'desktop-lab'); import sounddevice as sd; from native_lab_gate import native_api; from pathlib import Path; lib,addr=native_api(sd,Path('build-identity/Release/voxmic_identity_bridge.dll')); assert lib.voxmic_check_portaudio_pair(addr,-1,-1,-1)!=0; print('PORTAUDIO_NATIVE_GATE_PASS')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package source-based desktop test kit
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force desktop-kit | Out-Null
-          Copy-Item desktop-lab/app.py,desktop-lab/native.py,desktop-lab/features.py,desktop-lab/live.py,desktop-lab/ui.py,desktop-lab/virtual_mic_route.py,desktop-lab/README.md,desktop-lab/requirements.txt,desktop-lab/start.cmd desktop-kit/
-          Copy-Item build-desktop/voxdesktop.dll,build-desktop/libwinpthread-1.dll,desktop-lab/test-voice.wav desktop-kit/
+          Copy-Item desktop-lab/app.py,desktop-lab/native.py,desktop-lab/features.py,desktop-lab/live.py,desktop-lab/ui.py,desktop-lab/virtual_mic_route.py,desktop-lab/native_lab_gate.py,desktop-lab/README.md,desktop-lab/requirements.txt,desktop-lab/start.cmd desktop-kit/
+          Copy-Item build-desktop/voxdesktop.dll,build-desktop/libwinpthread-1.dll,desktop-lab/test-voice.wav,build-identity/Release/voxmic_identity_bridge.dll desktop-kit/
           Copy-Item android-lab/app/src/main/assets/licenses desktop-kit/licenses -Recurse
           Compress-Archive -Path desktop-kit/* -DestinationPath VoxForge-Desktop-Test.zip
           # Exercise the actual archive, outside the source checkout's module path.
           Expand-Archive -LiteralPath VoxForge-Desktop-Test.zip -DestinationPath desktop-kit-verify
           Push-Location desktop-kit-verify
           try {
-            python -I -c "import sys; sys.path.insert(0,'.'); import features, virtual_mic_route; assert virtual_mic_route.lab_name('VoxForge Lab Input'); print('SOURCE_KIT_IMPORT_PASS')"
+            python -I -c "import sys; sys.path.insert(0,'.'); import features, virtual_mic_route, native_lab_gate; assert virtual_mic_route.lab_name('VoxForge Lab Input'); print('SOURCE_KIT_IMPORT_PASS')"
             if ($LASTEXITCODE -ne 0) { throw 'Source archive import failed' }
           } finally { Pop-Location }
       - uses: actions/upload-artifact@v4
@@ -86,7 +99,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --disable-pip-version-check -r desktop-lab/requirements.txt pyinstaller==6.22.3
-          python -m PyInstaller --noconfirm --clean --onedir --windowed --name VoxForge-LIVE --collect-all sounddevice --collect-all _sounddevice_data --add-binary "build-desktop/voxdesktop.dll;." --add-binary "build-desktop/libwinpthread-1.dll;." desktop-lab/app.py
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name VoxForge-LIVE --collect-all sounddevice --collect-all _sounddevice_data --add-binary "build-desktop/voxdesktop.dll;." --add-binary "build-desktop/libwinpthread-1.dll;." --add-binary "build-identity/Release/voxmic_identity_bridge.dll;." desktop-lab/app.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $report = Join-Path (Get-Location) "desktop-selftest.txt"
           $p = Start-Process -FilePath "dist/VoxForge-LIVE/VoxForge-LIVE.exe" -ArgumentList @("--self-test","--report",('"' + $report + '"')) -PassThru

@@ -9,6 +9,7 @@ from native import Engine, FRAME, RATE, default_library
 from live import Live, export_clip, start_render_task, monitor_format, quick_audition
 from ui import Choice, Sheet, install_theme, device_parts, notice, edit_preset, preset_values
 from virtual_mic_route import lab_name, virtual_audio_name
+from native_lab_gate import require_verified_lab_route
 from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, discord_diagnostic, confirm_cable_route, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label, tested_profile_hint
 
 PRESETS=(
@@ -596,6 +597,7 @@ class App:
                 notice(self.root,"Настройка Discord",message)
                 return
             output_id,peer=pair
+            require_verified_lab_route(sd,current,input_id,output_id)
             self.output.set(next(k for k,v in self.outputs.items() if v==output_id))
             self.reset_monitor()
             note="VoxForge Lab (эксперимент, драйвер не поставляется): " if lab_name(peer) else ""
@@ -707,6 +709,7 @@ class App:
             latest,_,_=device_catalog(sd.query_devices(),sd.query_hostapis())
             try:
                 confirm_cable_route(self.device_rows,latest,i,o)
+                require_verified_lab_route(sd,latest,i,o)
                 if monitor is not None and latest[monitor[0]]!=current[monitor[0]]:
                     raise ValueError("Наушники изменились. Настройте мониторинг заново.")
             except (ValueError,IndexError):
