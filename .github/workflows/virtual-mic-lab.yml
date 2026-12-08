@@ -16,6 +16,7 @@ jobs:
       - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_dma_limits.cpp -o /tmp/voxmic-dma && /tmp/voxmic-dma
       - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_packet_clock.cpp -o /tmp/voxmic-clock && /tmp/voxmic-clock
       - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_render_packets.cpp -o /tmp/voxmic-render && /tmp/voxmic-render
+      - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_dma_clock.cpp -o /tmp/voxmic-dma-clock && /tmp/voxmic-dma-clock
       - run: python3 -m py_compile virtual-mic-lab/stage_wdk.py
       - run: python3 -m unittest discover -s virtual-mic-lab -p 'test_*.py' -v
   wdk-compile-only:

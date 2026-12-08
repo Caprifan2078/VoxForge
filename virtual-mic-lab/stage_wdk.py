@@ -311,6 +311,121 @@ def overlay(files):
         '        InterlockedExchange(&m_voxBlocked,1);VoxStop(this);\n'
         '    }\n'
         '    if(!drmRights)return STATUS_INVALID_PARAMETER;')
+    # Final lab-specific state machine: publish RUN/STOP atomically under
+    # position lock. Repeated RUN is idempotent, pause invalidates old epochs,
+    # and no new DMA movement occurs after a stopped state is published.
+    start=src.index("NTSTATUS CMiniportWaveRTStream::SetState")
+    end=src.index("\n}",start)+2
+    src=src[:start]+body(src[start:end],"""{
+    bool cancel=false,arm=false;
+    {
+        VoxPositionGuard guard(&m_PositionSpinLock);
+        if(State_==m_KsState)return STATUS_SUCCESS;
+        switch(State_){
+        case KSSTATE_RUN:{
+            if(!m_pDmaBuffer||!m_ulDmaBufferSize||!m_pNotificationTimer||
+                !VoxFormat(m_pWfExt,!!m_bCapture))return STATUS_INVALID_DEVICE_STATE;
+            LARGE_INTEGER frequency;
+            const auto qpc=KeQueryPerformanceCounter(&frequency);
+            voxmic::U64 now=0;
+            if(qpc.QuadPart<0||frequency.QuadPart<=0||
+               !voxmic::mulDiv(static_cast<voxmic::U64>(qpc.QuadPart),voxmic::hnsPerSecond,
+                   static_cast<voxmic::U64>(frequency.QuadPart),now))return STATUS_DEVICE_NOT_READY;
+            if(!VoxStart(m_pMiniport->GetAdapterCommObj(),this,!!m_bCapture,&m_voxBlocked))
+                return STATUS_DEVICE_BUSY;
+            m_ullPerformanceCounterFrequency=frequency;
+            m_ullDmaTimeStamp=m_ullLastDPCTimeStamp=now;
+            m_hnsElapsedTimeCarryForward=m_hnsDPCTimeCarryForward=m_byteDisplacementCarryForward=0;
+            m_KsState=KSSTATE_RUN;
+            arm=m_ulNotificationIntervalMs>0;
+            break;
+        }
+        case KSSTATE_STOP:
+        case KSSTATE_ACQUIRE:
+        case KSSTATE_PAUSE:
+            cancel=m_KsState==KSSTATE_RUN||State_==KSSTATE_STOP;
+            if(cancel||State_==KSSTATE_STOP){
+                VoxStop(this);m_voxPackets.reset();
+                if(m_bCapture&&m_pDmaBuffer&&m_ulDmaBufferSize)
+                    RtlZeroMemory(m_pDmaBuffer,m_ulDmaBufferSize);
+            }
+            if(State_==KSSTATE_STOP){
+                m_llPacketCounter=0;
+                m_ullPlayPosition=m_ullWritePosition=m_ullLinearPosition=m_ullPresentationPosition=0;
+                m_ulLastOsReadPacket=m_ulLastOsWritePacket=ULONG_MAX;
+                m_ulCurrentWritePosition=0;m_bEoSReceived=FALSE;m_bLastBufferRendered=FALSE;
+                m_hnsElapsedTimeCarryForward=m_hnsDPCTimeCarryForward=m_byteDisplacementCarryForward=0;
+            }
+            m_KsState=State_;break;
+        default:return STATUS_INVALID_PARAMETER;
+        }
+    }
+    // PortCls serializes state-control callbacks. Never wait while holding
+    // the position lock that the callback needs.
+    if(cancel&&m_pNotificationTimer)ExCancelTimer(m_pNotificationTimer,NULL);
+    if(arm)ExSetTimer(m_pNotificationTimer,-HNSTIME_PER_MILLISECOND,HNSTIME_PER_MILLISECOND,NULL);
+    return STATUS_SUCCESS;
+}""")+src[end:]
+    # Use checked 64-bit time conversion and bounded DMA access. A valid
+    # long stall advances logical position without replaying circular memory.
+    start=src.index("VOID CMiniportWaveRTStream::UpdatePosition")
+    end=src.index("\n}",start)+2
+    src=src[:start]+body(src[start:end],"""{
+    if(!m_pDmaBuffer||!m_ulDmaBufferSize||!m_pWfExt)return;
+    voxmic::U64 now=0;
+    voxmic::DmaAdvance advance;
+    if(ilQPC.QuadPart<0||m_ullPerformanceCounterFrequency.QuadPart<=0||
+       !voxmic::mulDiv(static_cast<voxmic::U64>(ilQPC.QuadPart),voxmic::hnsPerSecond,
+           static_cast<voxmic::U64>(m_ullPerformanceCounterFrequency.QuadPart),now)||
+       !voxmic::dmaAdvance(now,m_ullDmaTimeStamp,m_hnsElapsedTimeCarryForward,
+           m_pWfExt->Format.nBlockAlign,m_ulDmaBufferSize,m_ullLinearPosition,
+           m_ullPresentationPosition,advance)){
+        InterlockedExchange(&m_voxBlocked,1);VoxStop(this);m_voxPackets.reset();
+        if(m_bCapture)RtlZeroMemory(m_pDmaBuffer,m_ulDmaBufferSize);
+        return;
+    }
+    if(advance.discontinuity||m_bEoSReceived){
+        VoxDiscard(m_pMiniport->GetAdapterCommObj(),this);m_voxPackets.reset();
+        if(m_bCapture)RtlZeroMemory(m_pDmaBuffer,m_ulDmaBufferSize);
+    }else if(advance.bytes){
+        const auto bytes=static_cast<ULONG>(advance.bytes);
+        if(m_bCapture)WriteBytes(bytes);else ReadBytes(bytes);
+    }
+    m_ullPlayPosition=m_ullWritePosition=advance.offset;
+    m_ullLinearPosition=advance.linear;m_ullPresentationPosition=advance.presentation;
+    m_ullDmaTimeStamp=now;m_hnsElapsedTimeCarryForward=advance.carry;
+}""")+src[end:]
+    # A one-slot render buffer cannot hold the next committed packet
+    # without overwriting the currently consumed slot.
+    src=replace_once(src,"||!NotificationCount_||!voxmic::dmaRequest",
+        "||!NotificationCount_||(!m_bCapture&&NotificationCount_<2)||!voxmic::dmaRequest")
+    # Keep producer acceptance aligned with the actual byte position,
+    # even when an OS query has advanced it between timer callbacks.
+    start=src.index("NTSTATUS CMiniportWaveRTStream::SetWritePacket")
+    end=src.index("NTSTATUS CMiniportWaveRTStream::GetOutputStreamPresentationPosition",start)
+    write=src[start:end]
+    write=replace_once(write,"    LONGLONG currentPacket = m_llPacketCounter;",
+        "    if(m_KsState==KSSTATE_RUN)UpdatePosition(KeQueryPerformanceCounter(NULL));\n"
+        "    voxmic::U64 completed=0;\n"
+        "    if(m_bCapture||!voxmic::completedPackets(m_ullLinearPosition,m_ulDmaBufferSize,m_ulNotificationsPerBuffer,completed))return STATUS_INVALID_DEVICE_STATE;\n"
+        "    LONGLONG currentPacket=static_cast<LONGLONG>(completed);")
+    write=replace_once(write,"    ULONG packetSize = (m_ulDmaBufferSize / m_ulNotificationsPerBuffer);",
+        "    if(m_voxPackets.ready(absolutePacket,m_ulNotificationsPerBuffer))return STATUS_DATA_OVERRUN;\n"
+        "    ULONG packetSize = (m_ulDmaBufferSize / m_ulNotificationsPerBuffer);")
+    src=src[:start]+write+src[end:]
+    start=src.index("NTSTATUS CMiniportWaveRTStream::GetPacketCount")
+    end=src.index("\n}",start)+2
+    src=src[:start]+body(src[start:end],"""{
+    if(!pPacketCount)return STATUS_INVALID_PARAMETER;
+    VoxPositionGuard guard(&m_PositionSpinLock);
+    if(!m_pDmaBuffer||!m_ulNotificationsPerBuffer)return STATUS_NOT_SUPPORTED;
+    if(m_KsState==KSSTATE_RUN)UpdatePosition(KeQueryPerformanceCounter(NULL));
+    voxmic::U64 completed=0;
+    if(!voxmic::completedPackets(m_ullLinearPosition,m_ulDmaBufferSize,m_ulNotificationsPerBuffer,completed))
+        return STATUS_DEVICE_NOT_READY;
+    *pPacketCount=LODWORD(completed);
+    return STATUS_SUCCESS;
+}""")+src[end:]
     files["minwavertstream.cpp"] = src
     return files
 
@@ -322,8 +437,11 @@ def stage(root):
     for name, content in files.items():
         (root/BASE/name).write_bytes(content.encode("utf-8"))
     local = pathlib.Path(__file__).parent
-    for source,target in (("route_buffer.h","vox_route_buffer.h"),("wdk_route.h","vox_wdk_route.h"),("dma_limits.h","vox_dma_limits.h"),("packet_clock.h","vox_packet_clock.h"),("render_packets.h","vox_render_packets.h")):
-        (root/BASE/target).write_bytes((local/source).read_bytes())
+    for source,target in (("route_buffer.h","vox_route_buffer.h"),("wdk_route.h","vox_wdk_route.h"),("dma_limits.h","vox_dma_limits.h"),("packet_clock.h","vox_packet_clock.h"),("render_packets.h","vox_render_packets.h"),("dma_clock.h","vox_dma_clock.h")):
+        data=(local/source).read_bytes()
+        if source=="dma_clock.h":
+            data=data.replace(b'#include "packet_clock.h"',b'#include "vox_packet_clock.h"')
+        (root/BASE/target).write_bytes(data)
     print("VOXMIC_STAGED", REV)
 
 if __name__ == "__main__":
