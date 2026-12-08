@@ -436,6 +436,50 @@ def overlay(files):
     *pPacketCount=LODWORD(completed);
     return STATUS_SUCCESS;
 }""")+src[end:]
+    # Microsoft's input contract timestamps the first sample, not the
+    # last sample. Refresh packet position before reading availability;
+    # timer's notification counter remains separate to signal completions.
+    start=src.index("NTSTATUS CMiniportWaveRTStream::GetReadPacket")
+    end=src.index("NTSTATUS CMiniportWaveRTStream::SetWritePacket",start)
+    read=src[start:end]
+    read=replace_once(read,"    LONGLONG packetCounter = m_llPacketCounter;",
+        "    if(!m_bCapture)return STATUS_INVALID_DEVICE_STATE;\n"
+        "    if(m_KsState==KSSTATE_RUN)UpdatePosition(KeQueryPerformanceCounter(NULL));\n"
+        "    voxmic::U64 completed=0;\n"
+        "    if(!voxmic::completedPackets(m_ullLinearPosition,m_ulDmaBufferSize,m_ulNotificationsPerBuffer,completed))return STATUS_DEVICE_NOT_READY;\n"
+        "    LONGLONG packetCounter=static_cast<LONGLONG>(completed);")
+    src=src[:start]+read+src[end:]
+    # EOS is valid with a zero-length or partial final packet. Clip reads
+    # at an absolute terminal byte, but continue nominal packet accounting.
+    header=files["minwavertstream.h"]
+    header=replace_once(header,"    voxmic::RenderPackets       m_voxPackets;",
+        "    voxmic::RenderPackets       m_voxPackets;\n    unsigned long long          m_voxEosEnd;")
+    files["minwavertstream.h"]=header
+    src=replace_once(src,"    m_voxPackets.reset();\n    m_ulCurrentWritePosition", 
+        "    m_voxPackets.reset();m_voxEosEnd=0;\n    m_ulCurrentWritePosition") if "    m_voxPackets.reset();\n    m_ulCurrentWritePosition" in src else replace_once(src,"    m_voxBlocked = 0;\n    m_voxPackets.reset();","    m_voxBlocked = 0;\n    m_voxPackets.reset();m_voxEosEnd=0;")
+    src=replace_once(src,"m_ulCurrentWritePosition=0;m_bEoSReceived=FALSE;m_bLastBufferRendered=FALSE;",
+        "m_ulCurrentWritePosition=0;m_bEoSReceived=FALSE;m_bLastBufferRendered=FALSE;m_voxEosEnd=0;")
+    start=src.index("NTSTATUS CMiniportWaveRTStream::SetWritePacket")
+    end=src.index("NTSTATUS CMiniportWaveRTStream::GetOutputStreamPresentationPosition",start)
+    write=src[start:end]
+    a_eos=write.index("    // Check if EOS flag was passed")
+    b_eos=write.index("    if (!NT_SUCCESS(ntStatus))",a_eos)
+    write=write[:a_eos]+"""    const DWORD eosFlag=KSSTREAM_HEADER_OPTIONSF_ENDOFSTREAM;
+    if(Flags&~eosFlag)return STATUS_INVALID_PARAMETER;
+    const bool eos=(Flags&eosFlag)!=0;
+    unsigned long long terminal=0;
+    if(eos&&!voxmic::eosEnd(absolutePacket,packetSize,EosPacketLength,terminal))return STATUS_INVALID_PARAMETER;
+    m_ulLastOsWritePacket=PacketNumber;
+    ntStatus=SetCurrentWritePositionInternal(ulCurrentWritePosition);
+"""+write[b_eos:]
+    write=replace_once(write,"    return ntStatus;\n}","    if(NT_SUCCESS(ntStatus)&&eos){m_voxEosEnd=terminal;m_bEoSReceived=TRUE;}\n    return ntStatus;\n}")
+    src=src[:start]+write+src[end:]
+    src=replace_once(src,"    if(advance.discontinuity||m_bEoSReceived){","    if(advance.discontinuity){")
+    src=replace_once(src,"    if(!_this->m_bEoSReceived){\n        voxmic::U64 completed=0;","    {\n        voxmic::U64 completed=0;")
+    src=replace_once(src,"    auto linear=m_ullLinearPosition;\n    while(ByteDisplacement){",
+        "    auto linear=m_ullLinearPosition;\n"
+        "    if(m_bEoSReceived)ByteDisplacement=voxmic::eosBytes(linear,ByteDisplacement,m_voxEosEnd);\n"
+        "    while(ByteDisplacement){")
     files["minwavertstream.cpp"] = src
     return files
 

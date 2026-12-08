@@ -18,5 +18,19 @@ int main(){
             REQ(!r.ready(k+slots,slots));r.consume(k,slots);REQ(!r.ready(k,slots));
         }
     }
+    unsigned long long end=0;
+    REQ(voxmic::eosEnd(0,1920,0,end)&&end==0);
+    REQ(voxmic::eosEnd(2,1920,960,end)&&end==4800);
+    REQ(voxmic::eosBytes(3840,1920,end)==960);
+    REQ(voxmic::eosBytes(4800,1920,end)==0);
+    REQ(voxmic::eosBytes(0,1920,end)==1920);
+    REQ(!voxmic::eosEnd(2,1920,1924,end));
+    REQ(!voxmic::eosEnd(2,1920,3,end));
+    REQ(!voxmic::eosEnd(~0ull,1920,0,end));
+    for(unsigned packet=4;packet<=1920;packet+=4)
+        for(unsigned tail=0;tail<=packet;tail+=4){
+            REQ(voxmic::eosEnd(3,packet,tail,end));
+            REQ(voxmic::eosBytes(3ull*packet,packet,end)==tail);
+        }
     std::puts("RENDER_PACKETS_PASS: 1000000 epoch cycles, stale slots, wrap and reset");
 }

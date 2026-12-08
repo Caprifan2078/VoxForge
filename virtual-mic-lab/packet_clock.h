@@ -20,18 +20,18 @@ inline bool mulDiv(U64 v,U64 m,U64 d,U64& out) noexcept {
     if(whole>maxU64-frac)return false;
     out=whole+frac;return true;
 }
-// Timestamp of end of last completed packet, consistent with the pinned
-// sample's packet counter convention. Reject inconsistent state rather than
+// Timestamp of the FIRST sample of the last completed packet, as required
+// by IMiniportWaveRTInputStream::GetReadPacket. Reject inconsistent state rather than
 // unsigned subtraction/overflow producing a timestamp in the far future.
 inline bool packetQpc(U64 completed,U64 packetBytes,U64 linear,U64 carryHns,
     U64 byteRate,U64 timeHns,U64 frequency,U64& out) noexcept {
     if(!completed||!packetBytes||!byteRate||!frequency||carryHns>=10000)return false;
-    U64 carry=0,deltaHns=0;
-    if(!mulDiv(carryHns,byteRate,hnsPerSecond,carry)||linear>maxU64-carry)return false;
-    const auto pos=linear+carry;
-    if(completed>pos/packetBytes)return false;
-    const auto delta=pos-completed*packetBytes;
-    if(!mulDiv(delta,hnsPerSecond,byteRate,deltaHns)||deltaHns>timeHns)return false;
+    if(completed>linear/packetBytes)return false;
+    const auto delta=linear-(completed-1)*packetBytes;
+    U64 deltaHns=0;
+    if(!mulDiv(delta,hnsPerSecond,byteRate,deltaHns)||deltaHns>maxU64-carryHns)return false;
+    deltaHns+=carryHns;
+    if(deltaHns>timeHns)return false;
     return mulDiv(timeHns-deltaHns,frequency,hnsPerSecond,out);
 }
 }
