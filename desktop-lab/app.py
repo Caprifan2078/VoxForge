@@ -769,8 +769,8 @@ class App:
             except LiveShutdownError as e:
                 self.quarantine_live(e)
                 return False
-            self.status.set("Остановлено")
         self.live=None;self.active_voice=None
+        if live:self.status.set("Остановлено")
         if live is not None and previous is not None and previous not in self.visible_indices:
             self.category.set("Все");self.search.set("");self.update_catalog(previous)
         for w in (self.input,self.output):w.configure(state="readonly")
@@ -817,7 +817,12 @@ class App:
             self.close_after_wav=True
             if getattr(self,"audition_cancel",None) is not None:self.audition_cancel.set()
             self.status.set("Завершение операции перед закрытием.");return
-        if self.stop():self.root.destroy()
+        try:
+            if not self.stop():return
+        except Exception:
+            if self.live is None:self.root.destroy()
+            raise
+        self.root.destroy()
 
 def main():
     parser=argparse.ArgumentParser()

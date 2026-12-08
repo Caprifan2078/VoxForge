@@ -35,19 +35,25 @@ class ModePaths(unittest.TestCase):
                   for m in n.body if isinstance(m,ast.FunctionDef) and m.name=="stop")
         scope={}
         exec(compile(ast.Module(body=[node],type_ignores=[]),"app.py","exec"),scope)
+        from live import LiveShutdownError
+        scope['LiveShutdownError']=LiveShutdownError
         for close_error in (False,True):
             events=[]
             def close():
                 events.append("audio closed")
-                if close_error:raise OSError("device removed")
+                if close_error:raise LiveShutdownError(app.live,"device removed")
             def status(value):
                 events.append("status")
                 raise RuntimeError("widget destroyed")
-            app=SimpleNamespace(live=SimpleNamespace(close=close),active_voice=1,
-                                status=SimpleNamespace(set=status))
+            owner=SimpleNamespace(close=close)
+            app=SimpleNamespace(live=owner,active_voice=1,
+                                status=SimpleNamespace(set=status),quarantine_live=lambda e:status(str(e)))
             with self.assertRaisesRegex(RuntimeError,"widget destroyed"):scope["stop"](app)
             self.assertEqual(events,["audio closed","status"])
-            self.assertIsNone(app.live);self.assertIsNone(app.active_voice)
+            if close_error:
+                self.assertIs(app.live,owner);self.assertEqual(app.active_voice,1)
+            else:
+                self.assertIsNone(app.live);self.assertIsNone(app.active_voice)
 
     def test_poll_closes_audio_and_reschedules_on_ui_error(self):
         from types import SimpleNamespace
@@ -59,7 +65,7 @@ class ModePaths(unittest.TestCase):
         events=[]
         class BrokenMeter:
             def __setitem__(self,key,value):raise RuntimeError("widget destroyed")
-        app=SimpleNamespace(live=SimpleNamespace(health=lambda:(None,None),input_peak=.2),
+        app=SimpleNamespace(live=SimpleNamespace(health=lambda:(None,None),input_peak=.2,_close_failure=None),
                             meter=BrokenMeter(),root=SimpleNamespace(after=lambda ms,fn:events.append(("after",ms))))
         app.poll=lambda:scope["poll"](app)
         def stop():
@@ -70,7 +76,7 @@ class ModePaths(unittest.TestCase):
         self.assertEqual(events,["audio closed",("after",250)])
         self.assertIsNone(app.live)
 
-    def test_quit_destroys_window_even_when_stop_fails(self):
+    def test_quit_destroys_window_after_confirmed_close_even_when_ui_fails(self):
         from types import SimpleNamespace
         tree=ast.parse((ROOT/"desktop-lab/app.py").read_text(encoding="utf-8"))
         node=next(m for n in tree.body if isinstance(n,ast.ClassDef)
@@ -81,9 +87,13 @@ class ModePaths(unittest.TestCase):
         def stop():
             events.append("stop")
             raise RuntimeError("UI cleanup failed")
-        app=SimpleNamespace(clip_job=None,wav_job=None,stop=stop,root=SimpleNamespace(destroy=lambda:events.append("destroy")))
+        app=SimpleNamespace(clip_job=None,wav_job=None,live=None,stop=stop,root=SimpleNamespace(destroy=lambda:events.append("destroy")))
         with self.assertRaisesRegex(RuntimeError,"UI cleanup failed"):scope["quit"](app)
         self.assertEqual(events,["stop","destroy"])
+        events.clear();app.live=object();app.stop=lambda:False
+        scope["quit"](app)
+        self.assertEqual(events,[])
+        self.assertIsNotNone(app.live)
 
     def test_clip_load_close_cancels_and_releases_audio(self):
         from types import SimpleNamespace
@@ -94,7 +104,7 @@ class ModePaths(unittest.TestCase):
         events=[]
         app=SimpleNamespace(clip_job=SimpleNamespace(done=lambda:True),
             clip_cancel=SimpleNamespace(set=lambda:events.append("cancel")),
-            closing_clip=False,wav_job=None,audition_cancel=None,stop=lambda:events.append("stop"),
+            closing_clip=False,wav_job=None,audition_cancel=None,stop=lambda:events.append("stop") or True,
             status=SimpleNamespace(set=lambda _:None),
             root=SimpleNamespace(destroy=lambda:events.append("destroy")))
         app.quit=lambda:scope["quit"](app)
