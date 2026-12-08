@@ -2,6 +2,8 @@
 // driver install, or automatic modification of Equalizer APO's root config.
 using System;
 using System.Drawing;
+using System.Collections.Generic;
+using Microsoft.Win32;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -129,13 +131,100 @@ namespace VoxForgeMic {
         }
     }
 
+    sealed class MicChoice {
+        internal string Guid,Name;
+        internal int Rate,Channels;
+        internal bool ApoDeclared,EnhancementsDisabled;
+        internal bool Supported {get{return Channels>=1&&Channels<=2&&Array.IndexOf(new[]{16000,24000,32000,44100,48000,88200,96000},Rate)>=0;}}
+        public override string ToString(){
+            return Name+" — "+(Rate>0?Rate+" Гц / "+Channels+" кан.":"формат неизвестен")+
+                (Supported?"":" (не подтверждён)")+(ApoDeclared?"":" · APO не найден")+
+                (EnhancementsDisabled?" · эффекты отключены":"");
+        }
+    }
+    static class MicInventory {
+        const string PreMix="{eacd2258-fcac-4ff4-b36d-419e924a6d79}";
+        internal static bool ReadFormat(byte[] b,out int rate,out int channels){
+            rate=channels=0;
+            if(b==null||b.Length<26||b.Length>4096)return false;
+            int tag=BitConverter.ToUInt16(b,8),ch=BitConverter.ToUInt16(b,10);
+            uint sr=BitConverter.ToUInt32(b,12),avg=BitConverter.ToUInt32(b,16);
+            int align=BitConverter.ToUInt16(b,20),bits=BitConverter.ToUInt16(b,22),extra=BitConverter.ToUInt16(b,24);
+            if((tag!=1&&tag!=3&&tag!=65534)||ch<1||ch>32||sr<8000||sr>384000||
+               (bits!=8&&bits!=16&&bits!=24&&bits!=32&&bits!=64)||align!=ch*bits/8||
+               avg!=sr*(uint)align||b.Length<26+extra)return false;
+            if(tag==65534){
+                if(extra<22)return false;
+                int valid=BitConverter.ToUInt16(b,26);
+                byte[] sub=new byte[16];Array.Copy(b,32,sub,0,16);
+                string id=new Guid(sub).ToString();
+                if(valid<1||valid>bits||(id!="00000001-0000-0010-8000-00aa00389b71"&&id!="00000003-0000-0010-8000-00aa00389b71"))return false;
+            }
+            rate=(int)sr;channels=ch;return true;
+        }
+        static string Name(object value){
+            string s=Convert.ToString(value,CultureInfo.InvariantCulture);
+            s=Regex.Replace(s??"","[\\x00-\\x1f\\x7f\\u202a-\\u202e\\u2066-\\u2069]"," ").Trim();
+            return s.Length>100?s.Substring(0,100):s;
+        }
+        static bool HasApo(RegistryKey fx){
+            if(fx==null)return false;
+            foreach(int n in new[]{1,5,13}){
+                object value=fx.GetValue("{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},"+n);
+                string[] many=value as string[];
+                if(many==null)many=new[]{value as string};
+                foreach(string s in many)if(String.Equals(s,PreMix,StringComparison.OrdinalIgnoreCase))return true;
+            }
+            return false;
+        }
+        internal static List<MicChoice> Read(){
+            var rows=new List<MicChoice>();
+            using(var baseKey=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,RegistryView.Registry64))
+            using(var capture=baseKey.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture",false)){
+                if(capture==null)return rows;
+                string[] names=capture.GetSubKeyNames();
+                if(names.Length>4096)throw new IOException("Слишком много устройств.");
+                foreach(string name in names){
+                    Guid g;if(!Guid.TryParseExact(name,"B",out g)||g==Guid.Empty)continue;
+                    using(var dev=capture.OpenSubKey(name,false)){
+                        if(dev==null||!Object.Equals(dev.GetValue("DeviceState"),1))continue;
+                        using(var props=dev.OpenSubKey("Properties",false))
+                        using(var fx=dev.OpenSubKey("FxProperties",false)){
+                            var row=new MicChoice{Guid=g.ToString("B"),Name="Микрофон"};
+                            if(props!=null){
+                                string label=Name(props.GetValue("{a45c254e-df1c-4efd-8020-67d146a850e0},2"));
+                                string driver=Name(props.GetValue("{b3f8fa53-0004-438e-9003-51a46e139bfc},6"));
+                                if(label.Length>0)row.Name=label;
+                                if(driver.Length>0)row.Name+=" / "+driver;
+                                ReadFormat(props.GetValue("{f19f064d-082c-4e27-bc73-6882a1bb8e4c},0") as byte[],out row.Rate,out row.Channels);
+                            }
+                            row.ApoDeclared=HasApo(fx);
+                            row.EnhancementsDisabled=fx!=null&&!Object.Equals(fx.GetValue("{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5",0),0);
+                            rows.Add(row);
+                        }
+                    }
+                }
+            }
+            return rows;
+        }
+        internal static string ConfigCandidate(){
+            using(var root=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,RegistryView.Registry64))
+            using(var key=root.OpenSubKey(@"SOFTWARE\EqualizerAPO",false)){
+                string path=key==null?null:key.GetValue("ConfigPath") as string;
+                if(String.IsNullOrEmpty(path)||path.Length<3||path[1]!=':'||path[2]!='\\')
+                    throw new IOException("Папка Equalizer APO не найдена. Выберите файл вручную.");
+                return ConfigStore.CheckPath(Path.Combine(path,"voxforge-mic.txt"));
+            }
+        }
+    }
+
     sealed class Controller:Form {
         readonly TextBox guid=new TextBox(),location=new TextBox();
-        readonly ComboBox channels=new ComboBox(),preset=new ComboBox();
+        readonly ComboBox channels=new ComboBox(),preset=new ComboBox(),devices=new ComboBox();
         readonly NumericUpDown pitch=Number(-12,12,-5),formant=Number(-6,6,-3),gain=Number(0,100,65);
         readonly Label status=new Label();
-        readonly Button save=new Button(),disable=new Button();
-        string target,expected;
+        readonly Button save=new Button(),disable=new Button(),undo=new Button();
+        string target,expected,previous;
         bool loading;
         static NumericUpDown Number(decimal min,decimal max,decimal val){
             return new NumericUpDown{Minimum=min,Maximum=max,Value=val,DecimalPlaces=2,Increment=.5M,Width=110};
@@ -161,7 +250,7 @@ namespace VoxForgeMic {
         internal Controller(){
             Text="VoxForge — управление микрофоном (Preview 0.2)";
             AutoScaleMode=AutoScaleMode.Dpi;Font=new Font("Segoe UI",10);
-            StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(700,620);MinimumSize=new Size(570,520);
+            StartPosition=FormStartPosition.CenterScreen;ClientSize=new Size(760,700);MinimumSize=new Size(570,520);
             var scroll=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Padding=new Padding(20)};
             Controls.Add(scroll);
             layout.Dock=DockStyle.Top;layout.AutoSize=true;layout.AutoSizeMode=AutoSizeMode.GrowAndShrink;
@@ -174,7 +263,21 @@ namespace VoxForgeMic {
             var fileButtons=new FlowLayoutPanel{AutoSize=true,WrapContents=true};
             fileButtons.Controls.Add(ButtonFor("Открыть файл",delegate{Choose(false);}));
             fileButtons.Controls.Add(ButtonFor("Создать файл",delegate{Choose(true);}));
+            fileButtons.Controls.Add(ButtonFor("Найти файл APO",delegate{
+                try{
+                    string path=MicInventory.ConfigCandidate();
+                    if(MessageBox.Show(this,path+"\r\nОткрыть или подготовить этот отдельный файл?","VoxForge",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+                    SelectTarget(path,!File.Exists(path));
+                }catch(Exception e){status.Text=e.Message;}
+            }));
             Full(fileButtons);
+            devices.DropDownStyle=ComboBoxStyle.DropDownList;devices.DropDownWidth=650;
+            Row("Микрофон Windows",devices);
+            Full(ButtonFor("Обновить список микрофонов",delegate{
+                try{LoadDevices(MicInventory.Read());status.Text="Найдено активных микрофонов: "+devices.Items.Count+". Выберите нужный. Это снимок настроек, не проверка записи.";}
+                catch(Exception e){status.Text=e.Message;}
+            }));
+            devices.SelectedIndexChanged+=delegate{if(!loading&&devices.SelectedItem is MicChoice)ChooseMic((MicChoice)devices.SelectedItem);};
             guid.MaxLength=38;Row("GUID микрофона",guid);
             channels.DropDownStyle=ComboBoxStyle.DropDownList;channels.Items.AddRange(new object[]{"Моно","Стерео"});channels.SelectedIndex=0;
             Row("Каналы",channels);
@@ -190,11 +293,23 @@ namespace VoxForgeMic {
             };
             foreach(var n in new[]{pitch,formant,gain})n.ValueChanged+=delegate{if(!loading)preset.SelectedIndex=3;};
             var buttons=new FlowLayoutPanel{AutoSize=true,WrapContents=true,Margin=new Padding(0,8,0,8)};
-            save.Text="Сохранить / включить";disable.Text="Отключить эффект";
-            foreach(var b in new[]{save,disable}){b.AutoSize=true;b.Padding=new Padding(10,6,10,6);b.Enabled=false;buttons.Controls.Add(b);}
-            save.Click+=delegate{Save(true);};disable.Click+=delegate{Save(false);};Full(buttons);
+            save.Text="Сохранить / включить";disable.Text="Отключить эффект";undo.Text="Отменить последнее сохранение";
+            foreach(var b in new[]{save,disable,undo}){b.AutoSize=true;b.Padding=new Padding(10,6,10,6);b.Enabled=false;buttons.Controls.Add(b);}
+            save.Click+=delegate{Save(true);};disable.Click+=delegate{Save(false);};undo.Click+=delegate{Undo();};Full(buttons);
             status.AutoSize=true;status.MaximumSize=new Size(620,0);status.Text="Выберите отдельный voxforge-mic.txt.";Full(status);
             Full(new Label{Text="Закрытие окна не отключает эффект. Сначала подключите файл через Include в Equalizer APO. Сохранение не подтверждает обработку физического микрофона.",AutoSize=true,MaximumSize=new Size(620,0),ForeColor=SystemColors.GrayText,Margin=new Padding(3,12,3,8)});
+        }
+        internal void LoadDevices(List<MicChoice> choices){
+            loading=true;try{
+                devices.Items.Clear();foreach(var row in choices)devices.Items.Add(row);
+                devices.SelectedIndex=-1;
+            }finally{loading=false;}
+        }
+        void ChooseMic(MicChoice mic){
+            if(!mic.Supported){status.Text="Формат этого микрофона не поддержан или неизвестен. GUID не изменён.";return;}
+            guid.Text=mic.Guid;channels.SelectedIndex=mic.Channels-1;
+            status.Text="Выбран "+mic.Name+". "+(mic.ApoDeclared&&!mic.EnhancementsDisabled?
+                "APO указан в настройках.":"Проверьте подключение APO и улучшения звука.")+" Реальная обработка не подтверждена.";
         }
         void Choose(bool create){
             try{
@@ -203,14 +318,14 @@ namespace VoxForgeMic {
                     if(dialog.ShowDialog(this)!=DialogResult.OK)return;
                     SelectTarget(dialog.FileName,create);
                 }
-            }catch(Exception e){save.Enabled=false;disable.Enabled=false;status.Text=e.Message+" Откройте нужный файл заново.";}
+            }catch(Exception e){save.Enabled=false;disable.Enabled=false;undo.Enabled=false;status.Text=e.Message+" Откройте нужный файл заново.";}
         }
         internal void SelectTarget(string path,bool create){
             string candidate=ConfigStore.CheckPath(path),snapshot=null;
             VoiceConfig config=null;
             if(create){if(File.Exists(candidate))throw new IOException("Файл существует — используйте «Открыть файл».");}
             else{snapshot=ConfigStore.Read(candidate);config=VoiceConfig.Parse(snapshot);}
-            target=candidate;expected=snapshot;location.Text=target;
+            target=candidate;expected=snapshot;previous=null;undo.Enabled=false;location.Text=target;
             if(config!=null){
                 loading=true;try{guid.Text=config.Guid;channels.SelectedIndex=config.Channels-1;
                     pitch.Value=config.Pitch;formant.Value=config.Formant;gain.Value=config.Gain;preset.SelectedIndex=3;
@@ -222,21 +337,44 @@ namespace VoxForgeMic {
         }
         void Save(bool enabled){
             try{
-                var config=new VoiceConfig{Guid=guid.Text.Trim(),Channels=channels.SelectedIndex+1,
-                    Pitch=pitch.Value,Formant=formant.Value,Gain=gain.Value,Enabled=enabled};
+                // Disable the persisted effect even if unsaved GUID/parameters are invalid.
+                var config=enabled?new VoiceConfig{Guid=guid.Text.Trim(),Channels=channels.SelectedIndex+1,
+                    Pitch=pitch.Value,Formant=formant.Value,Gain=gain.Value,Enabled=true}:VoiceConfig.Parse(expected);
+                config.Enabled=enabled;
+                if(expected!=null&&ConfigStore.Read(target)!=expected)throw new IOException("Файл изменился. Откройте его заново.");
+                if(expected==config.Render()){status.Text="Файл уже содержит эти настройки. Состояние микрофона не проверено.";return;}
+                string old=expected;
                 ConfigStore.Write(target,expected,config);
-                expected=ConfigStore.Read(target);disable.Enabled=true;
+                expected=ConfigStore.Read(target);previous=old;undo.Enabled=previous!=null;disable.Enabled=true;
                 status.Text=(enabled?"Настройки эффекта сохранены.":"Эффект отключён в файле.")+
                     " Проверьте микрофон в приложении. Предыдущий файл сохранён при обновлении.";
             }catch(Exception e){status.Text="Не удалось сохранить: "+e.Message;}
+        }
+        void Undo(){
+            try{
+                if(previous==null)return;
+                string restore=previous;
+                ConfigStore.Write(target,expected,VoiceConfig.Parse(restore));
+                SelectTarget(target,false);
+                status.Text="Предыдущее состояние восстановлено. Проверьте микрофон.";
+            }catch(Exception e){status.Text="Восстановление не выполнено: "+e.Message;}
         }
         internal void ExerciseUi(string path,string screenshot){
             SelectTarget(path,true);guid.Text="{12345678-abcd-4321-abcd-1234567890ab}";
             preset.SelectedIndex=1;save.PerformClick();
             Check(File.Exists(path)&&VoiceConfig.Parse(ConfigStore.Read(path)).Pitch==6,"UI save high");
-            disable.PerformClick();Check(!VoiceConfig.Parse(ConfigStore.Read(path)).Enabled,"UI disable");
+            guid.Text="invalid unsaved";disable.PerformClick();Check(!VoiceConfig.Parse(ConfigStore.Read(path)).Enabled,"UI disable ignores invalid draft");
+            undo.PerformClick();Check(VoiceConfig.Parse(ConfigStore.Read(path)).Enabled,"UI undo");
+            disable.PerformClick();Check(!VoiceConfig.Parse(ConfigStore.Read(path)).Enabled,"UI disable again");
             SelectTarget(path,false);Check(pitch.Value==6&&gain.Value==65,"UI reload");
             preset.SelectedIndex=0;save.PerformClick();Check(VoiceConfig.Parse(ConfigStore.Read(path)).Enabled&&VoiceConfig.Parse(ConfigStore.Read(path)).Pitch==-5,"UI enable");
+            LoadDevices(new List<MicChoice>{
+                new MicChoice{Guid="{22345678-abcd-4321-abcd-1234567890ab}",Name="Unsupported QA",Rate=22050,Channels=1},
+                new MicChoice{Guid="{32345678-abcd-4321-abcd-1234567890ab}",Name="USB QA",Rate=44100,Channels=2,ApoDeclared=true}
+            });
+            string oldGuid=guid.Text;devices.SelectedIndex=0;Check(guid.Text==oldGuid,"unsupported choice unchanged");
+            devices.SelectedIndex=1;Check(channels.SelectedIndex==1&&guid.Text.StartsWith("{32345678"),"supported choice");
+            save.PerformClick();Check(VoiceConfig.Parse(ConfigStore.Read(path)).Channels==2,"device selection saved");
             Application.DoEvents();
             using(var bitmap=new Bitmap(Width,Height)){DrawToBitmap(bitmap,new Rectangle(0,0,Width,Height));bitmap.Save(screenshot);}
         }
@@ -245,6 +383,13 @@ namespace VoxForgeMic {
     static class Program {
         static void ExpectFailure(Action action){bool failed=false;try{action();}catch(IOException){failed=true;}catch(InvalidDataException){failed=true;}Controller.Check(failed,"expected failure");}
         static void SelfTest(string root){
+            int rate,ch;byte[] blob=new byte[26];
+            BitConverter.GetBytes((ushort)1).CopyTo(blob,8);BitConverter.GetBytes((ushort)2).CopyTo(blob,10);
+            BitConverter.GetBytes((uint)44100).CopyTo(blob,12);BitConverter.GetBytes((uint)176400).CopyTo(blob,16);
+            BitConverter.GetBytes((ushort)4).CopyTo(blob,20);BitConverter.GetBytes((ushort)16).CopyTo(blob,22);
+            Controller.Check(MicInventory.ReadFormat(blob,out rate,out ch)&&rate==44100&&ch==2,"format fixture");
+            for(int i=0;i<26;i++){byte[] shortBlob=new byte[i];Array.Copy(blob,shortBlob,i);Controller.Check(!MicInventory.ReadFormat(shortBlob,out rate,out ch),"truncated format");}
+            MicInventory.Read(); // actual read-only Windows registry, no device names logged
             var c=new VoiceConfig{Guid="{12345678-ABCD-4321-ABCD-1234567890AB}"};
             string expected=c.Render();
             Controller.Check(expected.Contains("Pitch 0.29166667 Formant 0.25 Gain 0.65 Effect 0"),"normalization");
