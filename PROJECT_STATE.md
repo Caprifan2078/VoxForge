@@ -72,3 +72,5 @@ Current code checkpoint is 68949e0; this documentation-only commit does not chan
 - Append opt-in Classic preset Гелий · проба (10/+2.5), keep original and indices, permit same-source A/B, add explicit profile hint and GUI/unit regressions. 56 built-ins. New packaging/CI pending; no device run, no main modifications.
 
 - 56d4014 desktop CI 48312592731: 90 tests (21+31+7+6+10+7+8) passed, but gallery generation failed on obsolete fixed five-variant count. Windows/quality jobs skipped. Fix dynamic expected Cartesian coverage, reject missing/duplicate pairs, add catalog-based regression. New CI pending.
+
+- d9200f9: gallery coverage repair committed; desktop run 48313001560 in progress. Ultra experiment adds isolated seeded 16/24/32 ms window builds (same 4 ms hop), fast control, two synthetic speech files and four harmonic sources, both positive and negative pitch, actual measured DSP delay and offline RTF. 48 planned renders; no stock native changes or hardware validation. Candidate must be validated on real speech before any product integration. CI pending.

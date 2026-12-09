@@ -1,0 +1,44 @@
+name: Classic Ultra window lab
+on:
+  push:
+    branches: ['lab/**']
+    paths:
+      - 'quality-lab/ultra_window_qa.py'
+      - 'quality-lab/test_ultra_window_qa.py'
+      - '.github/workflows/ultra-window-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ultra-window-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  window-study:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python quality-lab/test_ultra_window_qa.py
+      - run: VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
+      - run: python -m pip install --disable-pip-version-check numpy==2.2.6 scipy==1.15.3 praat-parselmouth==0.4.6
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Classic-Test-Speech
+          run-id: 48286196647
+          github-token: ${{ github.token }}
+          path: quality-speech
+      - run: python quality-lab/ultra_window_qa.py --speech quality-speech --output ultra-window-results --build build-ultra-qa --libs ultra-libs
+      - name: Confirm production sources were restored
+        if: always()
+        run: git diff --exit-code -- android-lab/native/processor.cpp android-lab/native/desktop_api.cpp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Ultra-Window-QA
+          path: ultra-window-results/
+          if-no-files-found: error
