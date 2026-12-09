@@ -29,6 +29,15 @@ jobs:
       - run: python3 -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py desktop-lab/virtual_mic_route.py
       - run: sudo apt-get update -q && sudo apt-get install -y espeak-ng
       - run: espeak-ng -v ru -s 150 -w test-voice.wav 'Это тестовая запись. Сравните обычный голос и выбранный эффект.'
+      - name: Render matched character audition gallery
+        run: |
+          espeak-ng -v ru+f3 -s 150 -w test-voice-female.wav 'Это тестовая запись. Сравните обычный голос и выбранный эффект.'
+          python3 desktop-lab/character_gallery.py build-desktop/voxdesktop.so character-gallery test-voice.wav test-voice-female.wav
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Character-Audition-QA
+          path: character-gallery
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: VoxForge-Classic-Test-Speech

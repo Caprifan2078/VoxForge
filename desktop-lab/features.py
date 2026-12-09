@@ -380,6 +380,18 @@ def dsp_mode_label(mode):
     name,delay=DSP_MODE_INFO[mode]
     return f"{name} · DSP {delay} мс"
 
+def character_variant_pair(preset,catalog):
+    """Exact built-in pair, original first; never modify the caller’s presets."""
+    name=validate_preset(preset)[0]
+    for suffix in (" · стиль"," · проба"):
+        if name.endswith(suffix):
+            key=name[:-len(suffix)]
+            by_name={v[0]:validate_preset(v) for v in catalog}
+            original=by_name.get(key+" · стиль");alternate=by_name.get(key+" · проба")
+            if original and alternate and original[1]==alternate[1] and original[2:]!=alternate[2:]:return original,alternate
+            return None
+    return None
+
 def tested_profile_hint(preset):
     """Only exact presets with comparatively strong exploratory WER evidence."""
     p=validate_preset(preset)

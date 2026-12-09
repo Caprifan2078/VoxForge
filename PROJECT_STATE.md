@@ -25,3 +25,11 @@ Prior MeanVC2 CI 47705052246 actually ran input-level, not stream-level. 12 elig
 5. Keep passing preview artifact separate from pending source. Main remains untouched.
 
 Current code checkpoint is 68949e0; this documentation-only commit does not change compiled inputs. Recheck run state rather than treating this snapshot as live status.
+
+
+## 2026-12-09 Windows follow-up
+
+- Ultra source 5e1cbc376bd2e082f3dfc5eed0cd6843e8a1813f, Windows/Linux CI 48196423821 passed. Actual declared 20 ms DSP (30 ms cleanup), tested ± pitch shifts at 440 Hz, simulated 400 callbacks mono/stereo p95 1.336/1.475 ms, no 10 ms misses. Not physical round-trip latency.
+- Checkbox removal and Ultra/Fast audition e25c6689446a72ae39952917ac11adecdcbdaa17: Windows/Linux CI 48199461819 passed; [LIVE package](https://github.com/Caprifan2078/VoxForge/actions/runs/48199461819/artifacts/16235108341). Physical Discord and own driver still not verified.
+- Controller CI 48118223673 and causal MeanVC2 CI 48118012235 both passed; model metrics need review before any selection changes.
+- Next source adds five opt-in character alternatives and matched gallery; inspect CI before claiming a new package. No old preset replaced. No likeness claim.

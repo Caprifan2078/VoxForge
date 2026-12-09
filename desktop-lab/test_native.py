@@ -501,6 +501,13 @@ class DesktopDSP(unittest.TestCase):
             report=quick_audition(LIB,ultra,None,1,source,None,1,lambda:False,audio=audio,comparison=fast)
             self.assertEqual(b"".join(collected),render_clip(LIB,pcm,ultra,None,.25)+bytes(28800*2)+a)
             self.assertAlmostEqual(report["comparison_seconds"],2.6)
+            collected.clear()
+            orig=("Йода · стиль",4,3,-5,0,7);alt=("Йода · проба",4,1,-4,0,12)
+            report=quick_audition(LIB,orig,None,1,source,None,1,lambda:False,audio=audio,comparison=alt,comparison_kind="variant")
+            self.assertAlmostEqual(report["comparison_seconds"],2.6)
+            self.assertEqual(b"".join(collected),render_clip(LIB,pcm,orig,None,.25)+bytes(28800*2)+render_clip(LIB,pcm,alt,None,.25))
+            with self.assertRaises(ValueError):quick_audition(LIB,orig,None,1,source,None,1,lambda:False,audio=audio,comparison=alt)
+            with self.assertRaises(ValueError):quick_audition(LIB,orig,None,1,source,None,1,lambda:False,audio=audio,comparison=alt[:1]+(12,)+alt[2:],comparison_kind="variant")
             with self.assertRaises(ValueError):
                 quick_audition(LIB,fast,None,1,source,None,1,lambda:False,audio=audio,
                     comparison=("Bass",10,-7,-3,0,0))

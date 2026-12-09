@@ -284,12 +284,17 @@ def export_clip(lib,source,output,preset,blend=None,gain=.25):
     return len(data)//2
 
 
-def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=lambda:None,comparison=None):
+def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=lambda:None,comparison=None,comparison_kind="profile"):
     """Bounded in-memory sample or 3 s capture, then processed playback.
     Never open input and output concurrently. No recording saved to disk.
     """
-    if comparison is not None and (source is None or blend is not None or (preset[1],comparison[1]) not in ((4,10),(5,11),(12,4),(13,5)) or comparison[:1]+comparison[2:]!=preset[:1]+preset[2:]):
-        raise ValueError("A/B: нужна одна фраза и одинаковые параметры двух DSP-профилей без микшера.")
+    if comparison_kind not in ("profile","variant"):raise ValueError("Invalid A/B kind")
+    if comparison is not None:
+        preset=validate_preset(preset);comparison=validate_preset(comparison)
+        same_profile_parameters=((preset[1],comparison[1]) in ((4,10),(5,11),(12,4),(13,5)) and comparison[:1]+comparison[2:]==preset[:1]+preset[2:])
+        same_variant_engine=(preset[1]==comparison[1] and preset[1] not in (0,1) and preset[0].endswith(" · стиль") and comparison[0]==preset[0][:-len(" · стиль")]+" · проба" and preset[2:]!=comparison[2:])
+        if source is None or blend is not None or not (same_profile_parameters if comparison_kind=="profile" else same_variant_engine):
+            raise ValueError("A/B: нужна одна фраза, совместимые пресеты и выключенный микшер.")
     if cancel():raise InterruptedError("Тест отменён")
     if source is None:
         check()
@@ -315,7 +320,7 @@ def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=
     if comparison is not None:
         second=render_clip(lib,pcm,comparison,None,min(.25,gain),cancel=cancel)
         if cancel():raise InterruptedError("Тест отменён")
-        # Same PCM, settings and gain. 600 ms silence makes the split audible.
+        # Same PCM and master gain. 600 ms silence makes the split audible.
         result+=bytes(int(RATE*.6)*2)+second
     check()
     channels=1

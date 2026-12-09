@@ -10,7 +10,7 @@ from live import Live, export_clip, start_render_task, monitor_format, quick_aud
 from ui import Choice, Sheet, install_theme, device_parts, notice, edit_preset, preset_values
 from virtual_mic_route import lab_name, virtual_audio_name
 from native_lab_gate import require_verified_lab_route
-from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, discord_diagnostic, confirm_cable_route, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label, tested_profile_hint, route_gain_limit
+from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, discord_diagnostic, confirm_cable_route, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label, tested_profile_hint, route_gain_limit, character_variant_pair
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
@@ -48,6 +48,12 @@ PRESETS=(
     ("Дебатёр · стиль",4,1,-2,0,7),
     ("Эхо",4,0,0,0,8),("Малая комната",4,0,0,0,9),
     ("Мягкий бас · F0",8,-3.75,-2.25,0,0),
+    # Opt-in alternate DSP voicings. Keep the original presets and their indices.
+    ("Йода · проба",4,1,-4,0,12),
+    ("Бэтмен · проба",4,-4,-3,0,12),
+    ("Губка Боб · проба",4,8,6,0,7),
+    ("Миньон · проба",4,12,5,0,4),
+    ("GLaDOS · проба",4,3,1,0,11),
 )
 
 def sibling_executable(executable, target):
@@ -118,7 +124,7 @@ class App:
         body.columnconfigure(0,weight=0,minsize=230);body.columnconfigure(1,weight=1);body.rowconfigure(0,weight=1)
         left=ttk.Frame(body,style="Panel.TFrame",padding=14);left.grid(row=0,column=0,sticky="nsew",padx=(0,12))
         ttk.Label(left,text="Голоса",style="Title.TLabel").pack(anchor="w")
-        self.category=Choice(left,state="readonly",title="Категория голосов",values=("Все","Избранное","Classic","Characters","Кино","Мультфильмы","Аниме","Игры","Пародии","Мои"),width=20)
+        self.category=Choice(left,state="readonly",title="Категория голосов",values=("Все","Избранное","Classic","Characters","Кино","Мультфильмы","Аниме","Игры","Пародии","Пробные","Мои"),width=20)
         self.category.set("Все");self.category.pack(fill="x",pady=(2,5));self.category.bind("<<ComboboxSelected>>",lambda _:self.change_category())
         self.search=tk.StringVar()
         self.search_entry=ttk.Entry(left,textvariable=self.search,width=22)
@@ -214,7 +220,10 @@ class App:
         if not self.preset.curselection():
             self.status.set("Выберите голос.");return
         sheet=Sheet(self.root,"Тест голоса","Без Discord и виртуального кабеля. Выберите способ проверки.")
-        for label,value in (("▶ Встроенная фраза","sample"),("● Записать 3 секунды и прослушать","record"),("Сравнить Быстрый / Баланс","compare"),("Сравнить Ultra / Быстрый","compare_ultra"),("Сохранить свой WAV","export")):
+        actions=[("▶ Встроенная фраза","sample"),("● Записать 3 секунды и прослушать","record"),("Сравнить Быстрый / Баланс","compare"),("Сравнить Ultra / Быстрый","compare_ultra")]
+        if character_variant_pair(self.presets[self.selected_index()],PRESETS):actions.append(("Сравнить исходный / пробный","compare_variant"))
+        actions.append(("Сохранить свой WAV","export"))
+        for label,value in actions:
             ttk.Button(sheet.body,text=label,command=lambda v=value:sheet.accept(v)).pack(fill="x",pady=4)
         sheet.actions("Закрыть",sheet.close,None)
         mode=sheet.show()
@@ -227,20 +236,25 @@ class App:
         from pathlib import Path
         if self.live is not None or self.wav_job is not None:return
         try:
-            if mode not in ("sample","record","compare","compare_ultra"):raise ValueError("Неизвестный тест")
+            if mode not in ("sample","record","compare","compare_ultra","compare_variant"):raise ValueError("Неизвестный тест")
             index=self.selected_index();p=self.presets[index]
             pitch,formant,mix,effect,gain=self.voice_settings(index)
             if self.reconcile_mix():raise ValueError("Несовместимый второй голос отключён. Повторите тест.")
             preset=effective_preset((p[0],p[1],pitch,formant,mix,effect),self.dsp_profile)
             blend=effective_blend(self.blend,self.dsp_profile)
-            source=None;comparison=None
+            source=None;comparison=None;comparison_kind="profile"
             if mode in ("compare","compare_ultra"):
                 if p[1] not in (4,5) or self.blend is not None:
                     raise ValueError("A/B доступен для обычных изменённых голосов без микшера.")
                 base_preset=(p[0],p[1],pitch,formant,mix,effect)
                 preset=effective_preset(base_preset,"fast");comparison=effective_preset(base_preset,"balanced")
                 if mode=="compare_ultra":preset,comparison=effective_preset(base_preset,"ultra"),preset
-            if mode in ("sample","compare","compare_ultra"):
+            if mode=="compare_variant":
+                pair=character_variant_pair(p,PRESETS)
+                if pair is None or self.blend is not None:raise ValueError("A/B вариантов доступен для парных пресетов без микшера.")
+                preset,comparison=(effective_preset(v,self.dsp_profile) for v in pair)
+                comparison_kind="variant"
+            if mode in ("sample","compare","compare_ultra","compare_variant"):
                 base=Path(sys.executable).parent if getattr(sys,"frozen",False) else Path(__file__).parent
                 source=base/"test-voice.wav"
                 if not source.is_file():
@@ -252,7 +266,11 @@ class App:
             inputs={k:i for k,i in inputs.items() if not virtual(i)}
             outputs={k:i for k,i in outputs.items() if not virtual(i)}
             if not outputs or (mode=="record" and not inputs):raise ValueError("Не найден физический микрофон или выход. Проверьте устройства Windows.")
-            sheet=Sheet(self.root,"Прослушивание без кабеля",("Одна фраза: Быстрый (50 мс), затем пауза 0,6 с и Баланс (90 мс). Выход ограничен 25%." if mode=="compare" else "Запись будет только в памяти. Выход ограничен 25%. Проверьте выбранные устройства."))
+            description={"compare":"Быстрый (50 мс) → Баланс (90 мс).","compare_ultra":"Ultra (20 мс) → Быстрый (50 мс).","compare_variant":"Исходный → пробный, штатные параметры выбранного DSP."}.get(mode)
+            if description:
+                description+=" Одна фраза, одинаковая громкость, пауза 0,6 с."
+            else:description="Запись будет только в памяти. Проверьте выбранные устройства."
+            sheet=Sheet(self.root,"Прослушивание без кабеля",description+" Выход ограничен 25%.")
             # A non-default physical device may be the only available choice.
             # Do not silently select arbitrary hardware; show an actionable error.
             error=tk.StringVar(master=sheet.window)
@@ -281,7 +299,7 @@ class App:
                     if i is not None and (i>=len(current) or rows[i]!=current[i]):
                         raise RuntimeError("Устройство изменилось. Повторите выбор.")
             event=threading.Event()
-            self.wav_job=start_render_task(lambda:quick_audition(self.lib,preset,blend,min(.25,gain),source,input_id,output_id,event.is_set,audio=sd,check=check,comparison=comparison))
+            self.wav_job=start_render_task(lambda:quick_audition(self.lib,preset,blend,min(.25,gain),source,input_id,output_id,event.is_set,audio=sd,check=check,comparison=comparison,comparison_kind=comparison_kind))
             self.audition_cancel=event
             for w in (self.wav_test_btn,self.start_btn,self.preview_btn,self.profile_choice):w.configure(state="disabled")
             self.stop_btn.configure(state="normal")
@@ -299,7 +317,7 @@ class App:
         try:
             report=job.result();peak=report["input_peak"]
             if "comparison_seconds" in report:
-                self.status.set(f"A/B завершён · {report['comparison_seconds']:.1f} с. Выберите понравившийся DSP-профиль в верхней панели.")
+                self.status.set(f"A/B завершён · {report['comparison_seconds']:.1f} с. Выберите понравившийся голос или DSP-профиль.")
             else:self.status.set("Тест завершён · "+str(round(report["seconds"],1))+" с"+(f" · пик микрофона {peak/32768*100:.0f}%" if peak is not None else ""))
         except Exception as exc:self.status.set(str(exc))
         if self.close_after_wav:self.quit()
@@ -428,7 +446,7 @@ class App:
         label=("LIVE · " if self.live is not None else "")+p[0]+"\n"+dsp_mode_label(effective_preset(p,self.dsp_profile)[1])
         hint=tested_profile_hint(p) if index<len(PRESETS) and (self.tune_pitch.get(),self.tune_formant.get())==(p[2],p[3]) else None
         if hint and self.live is None and hint[0]!=self.dsp_profile:label+="\n"+hint[1]
-        if p[0].endswith(" · стиль") and self.live is None:label+="\nИмитация эффектами, не клон голоса"
+        if p[0].endswith((" · стиль"," · проба")) and self.live is None:label+="\nИмитация эффектами, не клон голоса"
         self.voice_name.set(label)
     def change_voice(self):
         if not self.preset.curselection():return
@@ -456,7 +474,8 @@ class App:
             (category=="Избранное" and self.presets[i][0].casefold() in self.favorites) or
             (category=="Classic" and i in basic) or
             (category=="Characters" and i<len(PRESETS) and i not in basic) or
-            (category=="Мои" and i>=len(PRESETS)) or i in groups.get(category,())) and voice_matches(self.presets[i][0],self.search.get())]
+            (category=="Мои" and i>=len(PRESETS)) or
+            (category=="Пробные" and i<len(PRESETS) and self.presets[i][0].endswith(" · проба")) or i in groups.get(category,())) and voice_matches(self.presets[i][0],self.search.get())]
         self.result_count.set(f"Голоса: {len(self.visible_indices)} / {len(self.presets)}")
         self.preset.delete(0,"end")
         for i in self.visible_indices:
@@ -1020,6 +1039,11 @@ def main():
             for label in ("▶ Встроенная фраза","● Записать 3 секунды и прослушать","Сравнить Быстрый / Баланс","Сравнить Ultra / Быстрый","Сохранить свой WAV","Закрыть"):
                 choose(label)
             if selected!=["sample","record","compare","compare_ultra","export"]:raise AssertionError("Voice test modal dispatch")
+            app.category.set("Пробные");app.change_category()
+            if len(app.visible_indices)!=5:raise AssertionError("Variant category")
+            choose("Сравнить исходный / пробный")
+            if selected[-1]!="compare_variant":raise AssertionError("Variant A/B dispatch")
+            app.category.set("Все");app.change_category()
             app.begin_audition=original_audition;app.wav_test=original_wav
             # Verify the packaged neural button's dispatch with a controlled
             # process stub, never launch an unrelated executable during CI.

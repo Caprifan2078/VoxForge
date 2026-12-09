@@ -128,3 +128,6 @@ Select Ultra in the DSP profile dropdown while stopped. Existing Fast/F0/Balance
 
 
 Windows LIVE: removed the mandatory safe-output checkbox. Route identity, API compatibility, native virtual driver gate, mute and stop checks remain. A verified cable permits normal master gain; unverified/local output is capped at 25% for listening, without blocking start. Discord setup shows the exact detected input in a separate dialog. Added Ultra/Fast matched audition using the existing fixed recording; character-style presets are DSP approximations, not validated voice clones.
+
+
+Character preview: five optional alternate voicings (Yoda, Batman, SpongeBob, Minion, GLaDOS) are separate from existing presets. The «Пробные» filter and voice-test A/B compare exact built-in defaults under the same effective DSP on one fixed phrase. Linux CI exports 30 matched pairs across two synthetic Russian sources and Fast/Balanced/Ultra, with peak/RMS and coarse band-energy features. Distinct PCM/spectral shape does not establish resemblance or naturalness. Keep previous presets intact.
