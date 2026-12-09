@@ -96,7 +96,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force desktop-kit | Out-Null
-          Copy-Item desktop-lab/app.py,desktop-lab/native.py,desktop-lab/features.py,desktop-lab/live.py,desktop-lab/ui.py,desktop-lab/virtual_mic_route.py,desktop-lab/native_lab_gate.py,desktop-lab/README.md,desktop-lab/requirements.txt,desktop-lab/start.cmd desktop-kit/
+          Copy-Item desktop-lab/app.py,desktop-lab/native.py,desktop-lab/features.py,desktop-lab/live.py,desktop-lab/ui.py,desktop-lab/virtual_mic_route.py,desktop-lab/native_lab_gate.py,desktop-lab/voice_quality.py,desktop-lab/README.md,desktop-lab/requirements.txt,desktop-lab/start.cmd desktop-kit/
           Copy-Item build-desktop/voxdesktop.dll,build-desktop/libwinpthread-1.dll,desktop-lab/test-voice.wav,build-identity/Release/voxmic_identity_bridge.dll desktop-kit/
           Copy-Item android-lab/app/src/main/assets/licenses desktop-kit/licenses -Recurse
           Compress-Archive -Path desktop-kit/* -DestinationPath VoxForge-Desktop-Test.zip

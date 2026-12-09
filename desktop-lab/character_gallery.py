@@ -65,9 +65,9 @@ def main():
                 retunes.append({"source":source_id,"name":before[0],"profile":profile,"parameters":effective,
                     "files":[f"{stem}-before.wav",f"{stem}-after.wav"],"metrics":measured,
                     "rms_change_db":round(20*math.log10(measured[1]["rms"]/measured[0]["rms"]),3)})
-    if len(retunes)!=24:raise ValueError("incomplete retune comparison")
+    if len(retunes)!=54:raise ValueError("incomplete retune comparison")
     report["retunes"]=retunes
-    print("EXISTING_VOICE_RETUNE_QA pairs=24 renders=48",json.dumps(retunes,ensure_ascii=False))
+    print("EXISTING_VOICE_RETUNE_QA pairs=54 renders=108",json.dumps(retunes,ensure_ascii=False))
     (out/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     (out/"README.txt").write_text("Compare original and variant at the same playback volume. Synthetic Russian inputs only. No voice-cloning or subjective-quality claim. See report.json for names, settings, file pairs and original-preset retunes.\n",encoding="utf-8")
     print("CHARACTER_GALLERY_PASS pairs=30 renders=60 sources=2 profiles=3")

@@ -6,27 +6,28 @@ import tkinter as tk
 from tkinter import ttk, filedialog
 import sounddevice as sd
 from native import Engine, FRAME, RATE, default_library
+from voice_quality import find_retune
 from live import Live, export_clip, start_render_task, monitor_format, quick_audition, LiveShutdownError
 from ui import Choice, Sheet, install_theme, device_parts, notice, edit_preset, preset_values
 from virtual_mic_route import lab_name, virtual_audio_name
 from native_lab_gate import require_verified_lab_route
-from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, discord_diagnostic, confirm_cable_route, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label, tested_profile_hint, route_gain_limit, character_variant_pair, check_active_route
+from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, discord_diagnostic, confirm_cable_route, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label, tested_profile_hint, pitch_quality_hint, route_gain_limit, character_variant_pair, check_active_route
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
     ("Глубокий бас",4,-5,-3,0,0),("Светлый голос",4,4,2,0,0),
-    ("Мультяшный",4,9,5,0,0),("Робот",4,-2,-1,0,1),
+    ("Мультяшный",4,9,5,0,0),("Робот",4,-2,-1,0,13),
     ("Рация",4,0,0,0,2),("Призрак",4,-3,-4,0,6),
     ("Гелий",4,12,6,0,0),("Великан",4,-9,-5,0,0),
-    ("Демон",4,-8,-4,0,6),("Инопланетянин",4,7,3,0,1),
+    ("Демон",4,-8,-4,0,6),("Инопланетянин",4,7,3,0,13),
     ("Гоблин",4,5,-4,0,0),("Командир по рации",4,-4,-2,0,2),
-    ("Киборг",4,-5,2,0,1),("Мрачный рассказчик",4,-3,-2,0,0),
+    ("Киборг",4,-5,2,0,11),("Мрачный рассказчик",4,-3,-2,0,0),
     ("Пещерный хитрец",4,3,-4,0,5),("Древний мудрец",4,-2,-1,0,7),
     ("Космический шлем",4,-3,1,0,10),("Чародей",4,1,-2,0,4),
     ("Низкий мужской",4,-4,-1,0,0),("Высокий женский",4,5,3,0,0),
     ("Детский",4,7,4,0,0),("Телефон",4,1,0,0,2),
     ("Аниме · юный герой",4,6,2,0,0),("Фэнтези · орк",4,-7,-5,0,5),
-    ("Космоопера · лорд",4,-6,-2,0,1),("Сатирический оратор",4,-1,-2,0,7),
+    ("Космоопера · лорд",4,-6,-2,0,11),("Сатирический оратор",4,-1,-2,0,7),
     ("Дарт Вейдер · стиль",4,-7,-3,0,10),
     ("Йода · стиль",4,3,-5,0,12),
     ("Бэтмен · стиль",4,-5,-4,0,12),
@@ -43,7 +44,7 @@ PRESETS=(
     ("Геральт · стиль",4,-4,-4,0,12),
     ("Палач Рока · стиль",4,-6,-4,0,2),
     ("GLaDOS · стиль",4,4,2,0,11),
-    ("Санс · стиль",4,-6,2,0,3),
+    ("Санс · стиль",4,-6,2,0,14),
     ("Трибун · стиль",4,-2,0,0,2),
     ("Дебатёр · стиль",4,1,-2,0,7),
     ("Эхо",4,0,0,0,8),("Малая комната",4,0,0,0,9),
@@ -232,6 +233,8 @@ class App:
             self.status.set("Выберите голос.");return
         sheet=Sheet(self.root,"Тест голоса","Без Discord и виртуального кабеля. Выберите способ проверки.")
         actions=[("▶ Встроенная фраза","sample"),("● Записать 3 секунды и прослушать","record"),("Сравнить Быстрый / Баланс","compare"),("Сравнить Ultra / Быстрый","compare_ultra")]
+        if find_retune(self.presets[self.selected_index()],PRESETS):
+            actions.append(("Свой голос: до / после улучшения","record_retune"))
         if character_variant_pair(self.presets[self.selected_index()],PRESETS):
             actions.extend([("Сравнить исходный / пробный","compare_variant"),("Свой голос: исходный / пробный","record_variant")])
         actions.append(("Сохранить свой WAV","export"))
@@ -248,13 +251,13 @@ class App:
         from pathlib import Path
         if self.live is not None or self.wav_job is not None:return
         try:
-            if mode not in ("sample","record","compare","compare_ultra","compare_variant","record_variant"):raise ValueError("Неизвестный тест")
+            if mode not in ("sample","record","compare","compare_ultra","compare_variant","record_variant","record_retune"):raise ValueError("Неизвестный тест")
             index=self.selected_index();p=self.presets[index]
             pitch,formant,mix,effect,gain=self.voice_settings(index)
             if self.reconcile_mix():raise ValueError("Несовместимый второй голос отключён. Повторите тест.")
             preset=effective_preset((p[0],p[1],pitch,formant,mix,effect),self.dsp_profile)
             blend=effective_blend(self.blend,self.dsp_profile)
-            source=None;comparison=None;comparison_kind="profile";record=mode in ("record","record_variant")
+            source=None;comparison=None;comparison_kind="profile";record=mode in ("record","record_variant","record_retune")
             if mode in ("compare","compare_ultra"):
                 if p[1] not in (4,5) or self.blend is not None:
                     raise ValueError("A/B доступен для обычных изменённых голосов без микшера.")
@@ -266,6 +269,11 @@ class App:
                 if pair is None or self.blend is not None:raise ValueError("A/B вариантов доступен для парных пресетов без микшера.")
                 preset,comparison=(effective_preset(v,self.dsp_profile) for v in pair)
                 comparison_kind="variant"
+            if mode=="record_retune":
+                pair=find_retune(p,PRESETS)
+                if pair is None or self.blend is not None:raise ValueError("A/B улучшения доступен для штатного голоса без микшера.")
+                preset,comparison=(effective_preset(v,self.dsp_profile) for v in pair)
+                comparison_kind="retune"
             if mode in ("sample","compare","compare_ultra","compare_variant"):
                 base=Path(sys.executable).parent if getattr(sys,"frozen",False) else Path(__file__).parent
                 source=base/"test-voice.wav"
@@ -278,7 +286,7 @@ class App:
             inputs={k:i for k,i in inputs.items() if not virtual(i)}
             outputs={k:i for k,i in outputs.items() if not virtual(i)}
             if not outputs or (record and not inputs):raise ValueError("Не найден физический микрофон или выход. Проверьте устройства Windows.")
-            description={"compare":"Быстрый (50 мс) → Баланс (90 мс).","compare_ultra":"Ultra (20 мс) → Быстрый (50 мс).","compare_variant":"Исходный → пробный, штатные параметры выбранного DSP.","record_variant":"Запишите одну фразу (3 с). Затем исходный и пробный эффекты на этой же записи."}.get(mode)
+            description={"compare":"Быстрый (50 мс) → Баланс (90 мс).","compare_ultra":"Ultra (20 мс) → Быстрый (50 мс).","compare_variant":"Исходный → пробный, штатные параметры выбранного DSP.","record_variant":"Запишите одну фразу (3 с). Затем исходный и пробный эффекты на этой же записи.","record_retune":"Запишите одну фразу (3 с). Затем старый и улучшенный эффект с заводскими настройками."}.get(mode)
             if description:
                 description+=" Одна фраза, одинаковая громкость, пауза 0,6 с."
             else:description="Запись будет только в памяти. Проверьте выбранные устройства."
@@ -458,6 +466,8 @@ class App:
         label=("LIVE · " if self.live is not None else "")+p[0]+"\n"+dsp_mode_label(effective_preset(p,self.dsp_profile)[1])
         hint=tested_profile_hint(p) if index<len(PRESETS) and (self.tune_pitch.get(),self.tune_formant.get())==(p[2],p[3]) else None
         if hint and self.live is None and hint[0]!=self.dsp_profile:label+="\n"+hint[1]
+        pitch_hint=pitch_quality_hint(p,self.dsp_profile)
+        if pitch_hint and self.live is None and (self.tune_pitch.get(),self.tune_formant.get())==(p[2],p[3]):label+="\n"+pitch_hint
         if p[0].endswith((" · стиль"," · проба")) and self.live is None:label+="\nИмитация эффектами, не клон голоса"
         self.voice_name.set(label)
     def change_voice(self):

@@ -535,6 +535,18 @@ class DesktopDSP(unittest.TestCase):
         self.assertEqual(report["input_peak"],4000)
         audio.RawInputStream.assert_called_once();audio.RawOutputStream.assert_called_once()
         with self.assertRaises(ValueError):quick_audition(LIB,orig,None,1,None,None,1,lambda:False,audio=audio,comparison=alt,comparison_kind="variant")
+    def test_retuned_robot_and_retro_keep_direct_speech(self):
+        from live import render_clip
+        pcm=array.array("h",[int(8000*math.sin(2*math.pi*173*i/48000)+2000*math.sin(2*math.pi*1700*i/48000)) for i in range(48000)]).tobytes()
+        dry=render_clip(LIB,pcm,("plain",4,0,0,0,0),None,.5)
+        reference=array.array("h",dry)
+        for old,new in ((1,13),(3,14)):
+            before=array.array("h",render_clip(LIB,pcm,("fx",4,0,0,0,old),None,.5))
+            after=array.array("h",render_clip(LIB,pcm,("fx",4,0,0,0,new),None,.5))
+            self.assertEqual(len(before),len(reference));self.assertEqual(len(after),len(reference))
+            self.assertNotEqual(before,after)
+            self.assertLess(sum((x-y)**2 for x,y in zip(reference,after)),sum((x-y)**2 for x,y in zip(reference,before)))
+            self.assertLessEqual(max(abs(v) for v in after),16384)
     def test_render_cancel_between_blocks(self):
         from live import render_clip
         data=bytes(48000*2)

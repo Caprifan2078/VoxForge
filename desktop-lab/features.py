@@ -18,7 +18,7 @@ def validate_preset(p):
     if not isinstance(p,(list,tuple)) or len(p)!=6:raise ValueError("Invalid preset")
     name,mode,pitch,formant,mix,effect=p
     if not isinstance(name,str) or not name.strip() or len(name)>48 or any(ord(c)<32 for c in name):raise ValueError("Invalid name")
-    if type(mode)!=int or not 0<=mode<=13 or type(effect)!=int or not 0<=effect<=12:raise ValueError("Invalid engine/effect")
+    if type(mode)!=int or not 0<=mode<=13 or type(effect)!=int or not 0<=effect<=14:raise ValueError("Invalid engine/effect")
     for x,lo,hi in ((pitch,-12,12),(formant,-6,6),(mix,0,1)):
         if type(x) not in (int,float) or not math.isfinite(x) or not lo<=x<=hi:raise ValueError("Invalid DSP parameter")
     return (name.strip(),mode,float(pitch),float(formant),float(mix),effect)
@@ -406,6 +406,18 @@ def tested_profile_hint(preset):
     p=validate_preset(preset)
     if p==("Глубокий бас",4,-5,-3,0,0):return "tracked","По тесту речи: F0"
     if p==("Дарт Вейдер · стиль",4,-7,-3,0,10):return "fast","По тесту речи: быстрый"
+    return None
+
+def pitch_quality_hint(preset,profile):
+    """Two synthetic Russian samples, 2026-12-09; pitch tracking, not speech WER."""
+    p=validate_preset(preset)
+    difficult={("Глубокий бас",4,-5,-3,0,0),("Великан",4,-9,-5,0,0),
+               ("Кратос · стиль",4,-8,-5,0,7),("Демон",4,-8,-4,0,6),
+               ("Дарт Вейдер · стиль",4,-7,-3,0,10),("Бэтмен · стиль",4,-5,-4,0,12)}
+    if p not in difficult:return None
+    if profile=="ultra":return "Точность низкого тона: попробуйте Баланс (90 мс)"
+    if profile in ("fast","tracked") and p[0] not in ("Глубокий бас","Дарт Вейдер · стиль"):
+        return "Баланс точнее по высоте (синт. тест)"
     return None
 
 def effective_preset(preset,profile="fast"):

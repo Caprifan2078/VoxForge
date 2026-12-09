@@ -104,6 +104,13 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(mixer_candidates([a,b,gentle],gentle,"tracked"),[a,b,gentle])
         self.assertEqual(mixer_candidates([a,b,gentle],a,"studio"),[a,b])
         self.assertEqual(mixer_candidates([a,b,gentle],("Dry",0,0,0,0,0)),[])
+    def test_low_pitch_hint(self):
+        from features import pitch_quality_hint
+        p=("Демон",4,-8,-4,0,6)
+        self.assertIn("Баланс",pitch_quality_hint(p,"fast"))
+        self.assertIn("90 мс",pitch_quality_hint(p,"ultra"))
+        self.assertIsNone(pitch_quality_hint(p,"balanced"))
+        self.assertIsNone(pitch_quality_hint(("Демон",4,-7,-4,0,6),"fast"))
     def test_existing_voice_retunes(self):
         import ast
         from voice_quality import BASELINE, retuned_pairs
@@ -113,7 +120,7 @@ class FeatureTests(unittest.TestCase):
         for before,after in retuned_pairs(catalog):
             self.assertEqual(before[:-1],after[:-1])
             self.assertNotEqual(before[-1],after[-1])
-        self.assertEqual(len(BASELINE),4)
+        self.assertEqual(len(BASELINE),9)
     def test_character_variants(self):
         import ast
         tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))
@@ -129,11 +136,11 @@ class FeatureTests(unittest.TestCase):
     def test_preset_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"presets.json"
-            values=[("Голос "+str(i),5,-2,3,.6,i%13) for i in range(64)]
+            values=[("Голос "+str(i),5,-2,3,.6,i%15) for i in range(64)]
             save_presets(p,values)
             self.assertEqual(load_presets(p),values)
             old=p.read_bytes()
-            for bad in [("bad",14,0,0,0,0),("bad",5,float("nan"),0,0,0),("bad",5,0,7,0,0),("bad",5,0,0,2,0),("bad",4,0,0,0,13),("bad",4,0,0,0,-1)]:
+            for bad in [("bad",14,0,0,0,0),("bad",5,float("nan"),0,0,0),("bad",5,0,7,0,0),("bad",5,0,0,2,0),("bad",4,0,0,0,15),("bad",4,0,0,0,-1)]:
                 with self.assertRaises(ValueError):save_presets(p,[bad])
             with self.assertRaises(ValueError):save_presets(p,[values[0],values[0]])
             self.assertEqual(p.read_bytes(),old)

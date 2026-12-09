@@ -1,4 +1,5 @@
 #include "processor.h"
+#include "speech_color.h"
 #include "pitch_tracker.h"
 #include "parameter_ramp.h"
 #include <random>
@@ -21,6 +22,7 @@ struct Processor::Impl {
     ParameterRamp pitchRamp,formantRamp;
     struct FxState {float hp=0,prev=0,lp=0,held=0,envelope=0;unsigned phase=0,ticks=0;};
     std::array<FxState,13> fx{};
+    std::array<SpeechColor,2> speechColor{};
     std::array<float,317> helmet{};
     std::array<float,229> metallic{};
     size_t helmetPos=0,metallicPos=0;
@@ -33,6 +35,7 @@ struct Processor::Impl {
     size_t echoPos=0,roomPosA=0,roomPosB=0;
     int lastEffect=-1;
     float applyFx(float x,int effect){
+        if(effect>=13)return speechColor[effect-13].process(x,effect);
         auto& s=fx[effect];
         switch(effect){
         case 1:x*=.32f+.68f*std::sin(6.28318530718f*float(s.phase)/480.f);s.phase=(s.phase+1)%480;break;
@@ -93,6 +96,7 @@ struct Processor::Impl {
         return x;
     }
     void resetFx(int effect){
+        if(effect>=13){speechColor[effect-13]=SpeechColor{};return;}
         fx[effect]=FxState{};
         if(effect==6){spectreDelay.fill(0);spectrePos=0;}
         if(effect==8){echo.fill(0);echoPos=0;}
@@ -205,7 +209,7 @@ void Processor::process(const int16_t* input, int16_t* output, float semitones, 
         p->stretch.process(ins,frame,outs,frame);
         src=p->shifted.data();
     }
-    effect=std::clamp(effect,0,12);
+    effect=std::clamp(effect,0,14);
     const int old=p->lastEffect;
     const bool switching=old>=0&&old!=effect;
     if(switching)p->resetFx(effect);
