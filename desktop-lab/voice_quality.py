@@ -21,15 +21,25 @@ ROUND3=(
     (("Губка Боб · стиль",4,10,4,0,0),("Губка Боб · стиль",4,8,2.5,0,0)),
 )
 
+# Fourth pass: independently compare parameter changes and one effect change.
+ROUND4=(
+    (("Гелий",4,12,6,0,0),("Гелий",4,10,5.5,0,0)),
+    (("Гоблин",4,5,-4,0,0),("Гоблин",4,5,-3,0,0)),
+    (("Шрек · стиль",4,-3,-4,0,0),("Шрек · стиль",4,-2.5,-3.5,0,0)),
+    (("Чародей",4,1,-2,0,4),("Чародей",4,1,-2,0,13)),
+)
+
 def retuned_pairs(catalog):
     from features import validate_preset
     by_name={v[0]:validate_preset(v) for v in catalog}
     if len(by_name)!=len(catalog):raise ValueError("duplicate catalog name")
     pairs={old[0]:(validate_preset(old),validate_preset(old[:-1]+(effect,))) for old,effect in zip(BASELINE,EXPECTED_EFFECT)}
-    for before,after in ROUND3:
+    for before,after in ROUND3+ROUND4:
         before=validate_preset(before);after=validate_preset(after)
-        if before[:2]!=after[:2] or before[4:]!=after[4:] or before[2:4]==after[2:4]:
-            raise ValueError("invalid parameter-only retune")
+        changed_parameters=before[2:4]!=after[2:4]
+        changed_effect=before[5]!=after[5]
+        if before[:2]!=after[:2] or before[4]!=after[4] or changed_parameters==changed_effect:
+            raise ValueError("retune must change parameters or effect, not both")
         if before[0] in pairs and pairs[before[0]][1]!=before:
             raise ValueError("previous verified tuning drift: "+before[0])
         pairs[before[0]]=(before,after)
@@ -39,9 +49,9 @@ def retuned_pairs(catalog):
 
 
 def latest_retuned_pairs(catalog):
-    """Only the five new adjustments, versus the previous verified factory settings."""
+    """Only the current four adjustments, versus previous verified factory settings."""
     pairs={before[0]:(before,after) for before,after in retuned_pairs(catalog)}
-    return [pairs[before[0]] for before,_ in ROUND3]
+    return [pairs[before[0]] for before,_ in ROUND4]
 
 
 def find_retune(preset,catalog):

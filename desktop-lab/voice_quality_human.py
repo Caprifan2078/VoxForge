@@ -69,14 +69,14 @@ def main():
     tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))
     catalog=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="PRESETS" for t in n.targets))
     pairs=latest_retuned_pairs(catalog)
-    report={"scope":"FLEURS Russian public recorded speech; ASR WER proxy only, not character likeness","revision":REVISION,"dataset_sha256":SHA,"selection":"Rows 448–767, first six eligible unique IDs per gender; source WER <= .25, 3–10s, >=5 words","profile":"fast","gain":.5,"clips":[],"screened":[]}
+    report={"scope":"FLEURS Russian public recorded speech; ASR WER proxy only, not character likeness","revision":REVISION,"dataset_sha256":SHA,"selection":"Rows 512–767, first six eligible unique IDs per gender; source WER <= .25, 3–10s, >=5 words","profile":"fast","gain":.5,"clips":[],"screened":[]}
     seen=set();counts={"0":0,"1":0};index=-1
     with tempfile.TemporaryDirectory() as tmp:
         source=Path(tmp)/"source.audio"
         for batch in pq.ParquetFile(a.dataset).iter_batches(batch_size=8,columns=["id","audio","transcription","gender"]):
             for row in batch.to_pylist():
                 index+=1
-                if index<448:continue
+                if index<512:continue
                 if index>=768 or min(counts.values())==6:break
                 gender=str(row["gender"]);ident=str(row["id"])
                 truth=norm(row["transcription"]);data=row["audio"]["bytes"]

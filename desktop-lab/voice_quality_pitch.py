@@ -50,7 +50,7 @@ def main():
                  "before_common":measure(base,old,common,before[2]),"after_common":measure(base,new,common,after[2]),
                  "before_all":measure(base,old,v&(old>0),before[2]),"after_all":measure(base,new,v&(new>0),after[2])}
             report["rows"].append(row)
-    if len(report["rows"])!=10:raise ValueError("incomplete pitch comparison")
+    if len(report["rows"])!=2*len(pairs):raise ValueError("incomplete pitch comparison")
     a.report.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
     print("VOICE_RETUNE_PITCH_QA",json.dumps(report,ensure_ascii=False))
 

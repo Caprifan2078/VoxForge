@@ -113,20 +113,23 @@ class FeatureTests(unittest.TestCase):
         self.assertIsNone(pitch_quality_hint(("Демон",4,-7,-4,0,6),"fast"))
     def test_existing_voice_retunes(self):
         import ast
-        from voice_quality import BASELINE, ROUND3, retuned_pairs, latest_retuned_pairs, find_retune
+        from voice_quality import BASELINE, ROUND3, ROUND4, retuned_pairs, latest_retuned_pairs, find_retune
         tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))
         catalog=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="PRESETS" for t in n.targets))
         self.assertEqual(len(catalog),55)
         pairs=retuned_pairs(catalog)
-        self.assertEqual(len(pairs),12)
-        self.assertEqual(len({before[0] for before,_ in pairs}),12)
+        self.assertEqual(len(pairs),16)
+        self.assertEqual(len({before[0] for before,_ in pairs}),16)
         for before,after in pairs:
             self.assertEqual(before[:2],after[:2])
             self.assertEqual(before[4],after[4])
             self.assertNotEqual(before[2:],after[2:])
             self.assertEqual(find_retune(after,catalog),(before,after))
         self.assertEqual(len(BASELINE),9)
-        self.assertEqual(latest_retuned_pairs(catalog),list(ROUND3))
+        self.assertEqual(latest_retuned_pairs(catalog),list(ROUND4))
+        self.assertEqual(len(ROUND4),4)
+        for before,after in ROUND4:
+            self.assertNotEqual(before[2:4]!=after[2:4],before[5]!=after[5])
         self.assertEqual(len(ROUND3),5)
         for before,after in ROUND3:
             self.assertEqual(before[4:],after[4:])

@@ -537,7 +537,7 @@ class DesktopDSP(unittest.TestCase):
         with self.assertRaises(ValueError):quick_audition(LIB,orig,None,1,None,None,1,lambda:False,audio=audio,comparison=alt,comparison_kind="variant")
     def test_stock_parameter_retune_ab(self):
         from live import quick_audition,render_clip
-        from voice_quality import ROUND3
+        from voice_quality import ROUND3,ROUND4
         from unittest.mock import Mock,patch
         pcm=array.array("h",[int(8000*math.sin(2*math.pi*155*i/48000)) for i in range(48000)]).tobytes()
         audio=Mock();audio.PortAudioError=RuntimeError
@@ -547,16 +547,17 @@ class DesktopDSP(unittest.TestCase):
             def __exit__(self,*exc):pass
             def write(self,b):collected.append(bytes(b));return False
         audio.RawOutputStream.return_value=Output()
-        old,new=ROUND3[0]
         with patch("live.load_clip",return_value=pcm):
-            report=quick_audition(LIB,old,None,1,"fixture.wav",None,1,lambda:False,audio=audio,comparison=new,comparison_kind="retune")
-            self.assertAlmostEqual(report["comparison_seconds"],2.6)
-            self.assertEqual(b"".join(collected),render_clip(LIB,pcm,old,None,.25)+bytes(28800*2)+render_clip(LIB,pcm,new,None,.25))
-            audio.RawInputStream.assert_not_called()
-            self.assertNotEqual(render_clip(LIB,pcm,old,None,.25),render_clip(LIB,pcm,new,None,.25))
-            for bad in (old,("Other",)+new[1:],new[:1]+(12,)+new[2:],new[:4]+(.5,)+new[5:]):
-                with self.assertRaises(ValueError):
-                    quick_audition(LIB,old,None,1,"fixture.wav",None,1,lambda:False,audio=audio,comparison=bad,comparison_kind="retune")
+            for old,new in (ROUND3[0],)+ROUND4:
+                collected.clear()
+                report=quick_audition(LIB,old,None,1,"fixture.wav",None,1,lambda:False,audio=audio,comparison=new,comparison_kind="retune")
+                self.assertAlmostEqual(report["comparison_seconds"],2.6)
+                self.assertEqual(b"".join(collected),render_clip(LIB,pcm,old,None,.25)+bytes(28800*2)+render_clip(LIB,pcm,new,None,.25))
+                audio.RawInputStream.assert_not_called()
+                self.assertNotEqual(render_clip(LIB,pcm,old,None,.25),render_clip(LIB,pcm,new,None,.25))
+                for bad in (old,("Other",)+new[1:],new[:1]+(12,)+new[2:],new[:4]+(.5,)+new[5:]):
+                    with self.assertRaises(ValueError):
+                        quick_audition(LIB,old,None,1,"fixture.wav",None,1,lambda:False,audio=audio,comparison=bad,comparison_kind="retune")
     def test_retuned_robot_and_retro_keep_direct_speech(self):
         from live import render_clip
         pcm=array.array("h",[int(8000*math.sin(2*math.pi*173*i/48000)+2000*math.sin(2*math.pi*1700*i/48000)) for i in range(48000)]).tobytes()
