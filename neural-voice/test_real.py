@@ -90,6 +90,22 @@ try:v.reference_embedding(long_ref[:RATE*10])
 except ValueError:pass
 else:raise AssertionError("Short pooled reference accepted")
 print("POOLED REFERENCE PASS")
+# Actual model: robust pooling, cache separation, valid output and short rejection.
+v.reference_mode="robust"
+robust,hit=v.reference_embedding(long_ref)
+assert not hit and robust.shape==(1,256,1) and np.isfinite(robust).all()
+assert v._reference_diagnostics["windows"]<=5
+_,hit=v.reference_embedding(long_ref);assert hit
+z,stats=v.convert(x,long_ref,seed=0,strength=.65)
+assert z.shape==x.shape and np.isfinite(z).all() and stats["reference_mode"]=="robust"
+assert stats["reference_diagnostics"]["inliers"]>=1 and stats["reference_cache_hit"]
+v.reference_mode="whole";_,hit=v.reference_embedding(long_ref);assert not hit
+v.reference_mode="robust"
+try:v.reference_embedding(long_ref[:RATE*2])
+except ValueError:pass
+else:raise AssertionError("Short robust reference accepted")
+v.reference_mode="whole"
+print("ROBUST REFERENCE PASS",json.dumps(stats["reference_diagnostics"]))
 
 # Actual comparison workflow: three real conversions with identical source/reference.
 import tempfile

@@ -4,6 +4,7 @@ import math
 import statistics
 import time
 import numpy as np
+from reference_pool import reference_mode
 
 def choose_threads(rows):
     if not rows:raise ValueError("No measurements")
@@ -26,7 +27,7 @@ def live_calibration_key(path,candidates,reference,pooled,speech_mode,strength,m
     ref=np.asarray(reference,dtype=np.float32)
     if ref.ndim!=1 or not 22050<=len(ref)<=441001 or not np.isfinite(ref).all():
         raise ValueError("Invalid calibration reference")
-    return (path,tuple(candidates),bool(pooled),bool(speech_mode),float(strength),
+    return (path,tuple(candidates),reference_mode(pooled),bool(speech_mode),float(strength),
             match_volume,hashlib.sha256(ref.tobytes()).digest())
 
 

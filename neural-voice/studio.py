@@ -15,7 +15,8 @@ from preview_audio import play_preview,stop_preview,PreviewOwnershipError
 from long_render import run_extended
 from voice_converter import run, VoiceConverter, read_wav, MIX_METHODS
 from install_models import install
-from voice_gallery import available, gallery_root, VOICES
+from voice_gallery import available, gallery_root, VOICES, resolve_reference, resolve_preview
+from reference_pool import REFERENCE_MODES
 import voice_bank
 from record_audio import microphone_wav
 from reference_quality import inspect_reference,trim_reference_edges
@@ -170,7 +171,9 @@ def main(qa=None):
             status.set("Выбран голос: "+chosen[1]+". Можно прослушать пример или включить микрофон.")
     def preview_voice():
         index=voice_choice.current()
-        if 0<=index<len(visible_voices):play_file(visible_voices[index][3])
+        if 0<=index<len(visible_voices):
+            try:play_file(resolve_preview(visible_voices[index],selected_reference_mode()))
+            except (OSError,ValueError) as e:status.set(str(e))
         else:status.set("Сначала выберите голос в списке.")
     def manage_bank():
         if busy:return
@@ -365,8 +368,14 @@ def main(qa=None):
     ttk.Label(advanced,text="Проверяется перед открытием микрофона; может повлиять на задержку. Смесь WAV на LIVE не действует.",wraplength=480).pack(anchor="w")
     trim_ref=tk.BooleanVar(value=False)
     trim_cb=ttk.Checkbutton(advanced,text="Убрать тишину по краям эталона (эксперимент)",variable=trim_ref);trim_cb.pack(anchor="w");widgets.append(trim_cb)
-    pooled_ref=tk.BooleanVar(value=False)
-    pooled_cb=ttk.Checkbutton(advanced,text="Усреднить 3 фрагмента эталона (эксперимент, 15–20 с)",variable=pooled_ref);pooled_cb.pack(anchor="w");widgets.append(pooled_cb)
+    ttk.Label(advanced,text="Подготовка голоса-эталона").pack(anchor="w",pady=(5,0))
+    reference_choice=Choice(advanced,state="readonly",title="Подготовка эталона",values=["Исходный эталон","Усреднение 3 частей · 15–20 с","Устойчивый · 3–20 с (эксп.)"])
+    reference_choice.current(0);reference_choice.pack(fill="x",pady=2);widgets.append(reference_choice)
+    ttk.Label(advanced,text="Устойчивый режим использует расширенные образцы готовых голосов или выбранный WAV, отбрасывает тихие/перегруженные фрагменты и сравнивает эмбеддинги. Сходство не гарантируется.",wraplength=480).pack(anchor="w")
+    def selected_reference_mode():
+        index=reference_choice.current()
+        if not 0<=index<len(REFERENCE_MODES):raise ValueError("Выберите подготовку эталона")
+        return REFERENCE_MODES[index]
     status=tk.StringVar(value="Выберите готовый голос или свой образец")
     consent=tk.BooleanVar(value=False)
     # A permission confirmation applies to the selected reference, not every future file.
@@ -383,7 +392,7 @@ def main(qa=None):
     results=queue.Queue();busy=False
     cached_key=None;cached_model=None;last_output=None;playback_backend=None
     auto_threads=AutoThreads()
-    def get_model(path,threads,pooled=False,speech_mode=False):
+    def get_model(path,threads,reference_mode="whole",speech_mode=False):
         nonlocal cached_key,cached_model
         key=(Path(path).resolve(),threads)
         if cached_key!=key or cached_model is None:
@@ -393,7 +402,8 @@ def main(qa=None):
             publish_progress({"phase":"model_sessions"})
             cached_model=VoiceConverter(key[0],threads=threads);cached_key=key
             if cancelled.is_set():raise InterruptedError("Отменено")
-        cached_model.reference_mode="pooled" if pooled else "whole"
+        if reference_mode not in REFERENCE_MODES:raise ValueError("Invalid reference mode")
+        cached_model.reference_mode=reference_mode
         cached_model.speech_mode=speech_mode
         return cached_model
     cancelled=threading.Event()
@@ -427,6 +437,8 @@ def main(qa=None):
         if busy:return
         path=vals["reference"].get()
         if not path:status.set("Выберите WAV-эталон");return
+        try:path=resolve_reference(voices,path,selected_reference_mode())
+        except (OSError,ValueError) as e:status.set(str(e));return
         if not stop_audio_action():return
         busy=True;cancelled.clear()
         for w in widgets:w.configure(state="disabled")
@@ -488,7 +500,9 @@ def main(qa=None):
         if busy:return
         if not consent.get() or not all(v.get() for v in vals.values()):status.set("Укажите все файлы и подтвердите разрешение");return
         args={k:v.get() for k,v in vals.items()}
-        amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();pooled=pooled_ref.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;method=selected_mix_method()
+        amount=round(strength.get())/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();reference_mode=selected_reference_mode();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;method=selected_mix_method()
+        try:args["reference"]=resolve_reference(voices,args["reference"],reference_mode)
+        except (OSError,ValueError) as e:status.set(str(e));return
         if Path(args["output"]).exists() and not notice(root,"Сохранить","Заменить существующий выходной файл?",confirm=True):return
         if not stop_audio_action():return
         busy=True;cancelled.clear()
@@ -498,7 +512,7 @@ def main(qa=None):
         def work():
             try:
                 path=Path(args["models"]).resolve()
-                model=get_model(path,threads,pooled,speech_mode)
+                model=get_model(path,threads,reference_mode,speech_mode)
                 stats=run_extended(args["source"],args["reference"],args["output"],path,model=model,cancel=cancelled.is_set,strength=amount,match_volume=level_match,trim_reference=trim,progress=lambda n,total:publish_progress({"phase":"render","done":n,"total":total}),wet_mix=wet,mix_method=method)
                 results.put((True,(stats,args["output"])))
             except Exception as e:results.put((False,str(e)))
@@ -510,7 +524,9 @@ def main(qa=None):
             status.set("Для сравнения выберите исходную речь, образец и подтвердите разрешение.");return
         if kind not in ("strength","mix","clarity","conditioning","methods"):raise ValueError("Unknown comparison")
         args={k:vals[k].get() for k in ("models","source","reference")};args["comparison"]=kind
-        threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;amount=round(strength.get())/100;method=selected_mix_method()
+        threads=selected_threads();reference_mode=selected_reference_mode();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;amount=round(strength.get())/100;method=selected_mix_method()
+        try:args["reference"]=resolve_reference(voices,args["reference"],reference_mode)
+        except (OSError,ValueError) as e:status.set(str(e));return
         if kind=="clarity":speech_mode=True;wet=1.;level=True
         if kind in ("conditioning","methods") and amount<=0:status.set("Для A/B выберите тембр выше 0%.");return
         if not stop_audio_action():return
@@ -525,7 +541,7 @@ def main(qa=None):
             temp=None
             try:
                 temp=tempfile.TemporaryDirectory(prefix="vox-audition-")
-                model=get_model(args["models"],threads,pooled,speech_mode)
+                model=get_model(args["models"],threads,reference_mode,speech_mode)
                 if kind=="mix":rows=audition_mix(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level,mix_method=method)
                 elif kind=="methods":rows=audition_methods(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level)
                 elif kind=="conditioning":rows=audition_conditioning(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level)
@@ -634,11 +650,11 @@ def main(qa=None):
             except RuntimeError:
                 route=None;discord_input=None;route_status.set("Выход изменился — настройте заново");raise
             profile=(None,STABLE,FAST,RAPID,SHORT,CONTEXT_RAPID)[profile_choice.current()]
-            amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();automatic_cpu=cpu_choice.current()==0;pooled=pooled_ref.get()
+            amount=round(strength.get())/100;live_gain=live_volume.get()/100;level_match=match_volume.get();trim=trim_ref.get();threads=selected_threads();automatic_cpu=cpu_choice.current()==0;reference_mode=selected_reference_mode()
             speech_mode=live_clarity_mode.get()
             low_latency=low_latency_mode.get()
             if amount<=0:raise ValueError("Для нейросетевого LIVE выберите силу выше 0%")
-            path=Path(vals["models"].get()).resolve();reference_path=vals["reference"].get()
+            path=Path(vals["models"].get()).resolve();reference_path=resolve_reference(voices,vals["reference"].get(),reference_mode)
         except Exception as e:status.set(str(e));return
         if not stop_audio_action():return
         busy=True;cancelled.clear()
@@ -658,12 +674,12 @@ def main(qa=None):
                 if automatic_cpu:
                     candidates=sorted({1,min(2,os.cpu_count() or 1),default_threads})
                     # No personal recordings or calibration results written to disk.
-                    key=live_calibration_key(path,candidates,ref,pooled,speech_mode,amount,level_match)
+                    key=live_calibration_key(path,candidates,ref,reference_mode,speech_mode,amount,level_match)
                     chosen_threads=auto_threads.select(key,lambda:calibrate(
-                        lambda n:get_model(path,n,pooled,speech_mode),ref,candidates,cancelled.is_set,publish_progress,
+                        lambda n:get_model(path,n,reference_mode,speech_mode),ref,candidates,cancelled.is_set,publish_progress,
                         strength=amount,match_volume=level_match),cancelled.is_set)
                 if cancelled.is_set():raise InterruptedError("LIVE cancelled before microphone opened")
-                model=get_model(path,chosen_threads,pooled,speech_mode)
+                model=get_model(path,chosen_threads,reference_mode,speech_mode)
                 devices=current_devices()
                 input_id,output_id=confirm_live_route(input_device,output_device,devices,peer_device)
                 if cancelled.is_set():raise InterruptedError("LIVE cancelled before microphone opened")
@@ -819,6 +835,11 @@ def main(qa=None):
             if not live_btn.winfo_ismapped() or live_btn.winfo_rooty()+live_btn.winfo_height()>footer.winfo_rooty():raise AssertionError("LIVE action not visible above footer at minimum size")
             if not route_btn.winfo_ismapped() or route_btn.winfo_rooty()+route_btn.winfo_height()>footer.winfo_rooty():raise AssertionError("Audio routing not visible above footer at minimum size")
             if not consent.get() or vals["reference"].get()!=str(voices[0][2]):raise AssertionError("Default catalog voice not ready")
+            if selected_reference_mode()!="whole":raise AssertionError("Default reference mode changed")
+            reference_choice.current(2)
+            if selected_reference_mode()!="robust":raise AssertionError("Robust reference selection failed")
+            if not Path(resolve_reference(voices,vals["reference"].get(),"robust")).name.endswith("-reference-extended.wav") or not resolve_preview(voices[0],"robust").is_file():raise AssertionError("Packaged extended gallery missing")
+            reference_choice.current(0)
             if strength.get()!=45:raise AssertionError("Default strength must start at 45%")
             if wet_mix.get()!=100:raise AssertionError("Default wet mix changed")
             if mix_method_choice.current()!=0 or mix_method.get()!="waveform":raise AssertionError("Default WAV mix method changed")
@@ -1030,7 +1051,7 @@ def main(qa=None):
         else:
             busy=False;live_progress=None;comparison_step=0
             for w in widgets:w.configure(state="normal")
-            voice_choice.configure(state="readonly");category.configure(state="readonly");cpu_choice.configure(state="readonly");profile_choice.configure(state="readonly")
+            voice_choice.configure(state="readonly");category.configure(state="readonly");cpu_choice.configure(state="readonly");profile_choice.configure(state="readonly");reference_choice.configure(state="readonly")
             stop.configure(state="disabled");set_strength(round(strength.get()));live_strength_scale.configure(state="normal")
             if ok and data is None:status.set("Модели проверены. Выберите исходник и образец.")
             elif ok and len(data)==4 and data[0]=="audition":
@@ -1071,6 +1092,8 @@ def main(qa=None):
                 stats,path=data;last_output=Path(path).resolve()
                 msg=f"Готово: {stats['seconds']:.2f} с аудио; вычисления {stats['inference_seconds']:.2f} с; CPU {stats['cpu_threads']} пот."
                 if stats.get("long_render"):msg+=f"; длинная запись, {stats['blocks']} блоков"
+                if "reference_diagnostics" in stats:
+                    d=stats["reference_diagnostics"];msg+=f"; эталон {d['inliers']}/{d['windows']} фрагм."
                 if "reference_trim" in stats:msg+=f"; убрано тишины {stats['reference_trim']['removed_seconds']:.2f} с"
                 status.set(msg)
             else:status.set("Ошибка: "+str(data))

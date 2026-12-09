@@ -56,6 +56,8 @@ class CpuTests(unittest.TestCase):
         base=("path",[1,2],ref,False,False,.45,True)
         key=live_calibration_key(*base)
         self.assertEqual(key,live_calibration_key("path",[1,2],ref.copy(),False,False,.45,True))
+        self.assertEqual(key,live_calibration_key("path",[1,2],ref,"whole",False,.45,True))
+        self.assertNotEqual(live_calibration_key("path",[1,2],ref,"robust",False,.45,True),live_calibration_key("path",[1,2],ref,"pooled",False,.45,True))
         for i,value in ((0,"other"),(1,[1,4]),(2,ref+.001),(3,True),(4,True),(5,.25),(6,False)):
             args=list(base);args[i]=value
             self.assertNotEqual(live_calibration_key(*args),key)

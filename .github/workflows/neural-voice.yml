@@ -37,6 +37,7 @@ jobs:
       - run: python neural-voice/test_speech_conditioning.py
       - run: python neural-voice/test_record.py
       - run: python neural-voice/test_reference_quality.py
+      - run: python neural-voice/test_reference_pool.py
       - run: python neural-voice/test_engine_comparison.py
       - run: python neural-voice/test_meanvc2_adapter.py
       - run: python neural-voice/test_cpu_calibration.py
