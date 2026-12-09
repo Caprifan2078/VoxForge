@@ -49,4 +49,19 @@ class AuditionCancellationTests(unittest.TestCase):
         stream.write.return_value=False
         self.assertEqual(self.run_audition('sample.wav'),{'seconds':.01,'input_peak':None})
         stream.abort.assert_not_called()
+    def test_helium_trial_same_source_ab(self):
+        old=('Гелий',4,10,5.5,0,0);new=('Гелий · проба',4,10,2.5,0,0)
+        with patch.object(live,'load_clip',return_value=self.pcm),patch.object(live,'render_clip',return_value=self.pcm) as render:
+            result=live.quick_audition(None,old,None,.25,'sample.wav',1,2,self.cancel.is_set,
+                                       audio=self.audio,comparison=new,comparison_kind='variant')
+            self.assertEqual(render.call_count,2)
+            self.assertEqual(render.call_args_list[0].args[1],render.call_args_list[1].args[1])
+            self.assertAlmostEqual(result['comparison_seconds'],.62)
+            self.audio.RawInputStream.assert_not_called()
+    def test_helium_wrong_comparison_rejected(self):
+        old=('Гелий',4,10,5.5,0,0);other=('Йода · проба',4,10,2.5,0,0)
+        with self.assertRaises(ValueError):
+            live.quick_audition(None,old,None,.25,'sample.wav',1,2,self.cancel.is_set,
+                                audio=self.audio,comparison=other,comparison_kind='variant')
+        self.audio.RawOutputStream.assert_not_called()
 if __name__=='__main__':unittest.main()

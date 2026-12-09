@@ -55,6 +55,7 @@ PRESETS=(
     ("Губка Боб · проба",4,8,6,0,7),
     ("Миньон · проба",4,12,5,0,4),
     ("GLaDOS · проба",4,3,1,0,11),
+    ("Гелий · проба",4,10,2.5,0,0),
 )
 
 def sibling_executable(executable, target):
@@ -468,7 +469,8 @@ class App:
         if hint and self.live is None and hint[0]!=self.dsp_profile:label+="\n"+hint[1]
         pitch_hint=pitch_quality_hint(p,self.dsp_profile)
         if pitch_hint and self.live is None and (self.tune_pitch.get(),self.tune_formant.get())==(p[2],p[3]):label+="\n"+pitch_hint
-        if p[0].endswith((" · стиль"," · проба")) and self.live is None:label+="\nИмитация эффектами, не клон голоса"
+        if p[0]=="Гелий · проба" and self.live is None:label+="\nПробный тембр · сравните со старым"
+        elif p[0].endswith((" · стиль"," · проба")) and self.live is None:label+="\nИмитация эффектами, не клон голоса"
         self.voice_name.set(label)
     def change_voice(self):
         if not self.preset.curselection():return
@@ -489,7 +491,7 @@ class App:
         if self.live is not None and self.active_voice is not None:self.update_catalog(self.active_voice)
         else:self.update_catalog(self.selected_index() if self.preset.curselection() else 0)
     def update_catalog(self,index):
-        basic={0,1,2,3,4,5,6,8,20,21,22,23,47,48,49}
+        basic={0,1,2,3,4,5,6,8,20,21,22,23,47,48,49,55}
         category=self.category.get()
         groups={"Кино":range(28,33),"Мультфильмы":range(33,37),"Аниме":range(37,40),"Игры":range(40,45),"Пародии":range(45,47)}
         self.visible_indices=[i for i in range(len(self.presets)) if (category=="Все" or
@@ -1086,11 +1088,16 @@ def main():
                 choose(label)
             if selected!=["sample","record","compare","compare_ultra","export"]:raise AssertionError("Voice test modal dispatch")
             app.category.set("Пробные");app.change_category()
-            if len(app.visible_indices)!=5:raise AssertionError("Variant category")
+            if len(app.visible_indices)!=6:raise AssertionError("Variant category")
             choose("Сравнить исходный / пробный")
             if selected[-1]!="compare_variant":raise AssertionError("Variant A/B dispatch")
             choose("Свой голос: исходный / пробный")
             if selected[-1]!="record_variant":raise AssertionError("Recorded variant A/B dispatch")
+            app.search.set("Гелий");app.change_category()
+            if app.visible_indices!=[55]:raise AssertionError("Helium trial filter")
+            choose("Сравнить исходный / пробный")
+            if selected[-1]!="compare_variant":raise AssertionError("Helium A/B dispatch")
+            app.search.set("")
             app.category.set("Все");app.change_category()
             app.begin_audition=original_audition;app.wav_test=original_wav
             # Verify the packaged neural button's dispatch with a controlled

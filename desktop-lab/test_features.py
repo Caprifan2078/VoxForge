@@ -116,7 +116,7 @@ class FeatureTests(unittest.TestCase):
         from voice_quality import BASELINE, ROUND3, ROUND4, retuned_pairs, latest_retuned_pairs, find_retune
         tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))
         catalog=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="PRESETS" for t in n.targets))
-        self.assertEqual(len(catalog),55)
+        self.assertEqual(len(catalog),56)
         pairs=retuned_pairs(catalog)
         self.assertEqual(len(pairs),16)
         self.assertEqual(len({before[0] for before,_ in pairs}),16)
@@ -142,11 +142,18 @@ class FeatureTests(unittest.TestCase):
         tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))
         catalog=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="PRESETS" for t in n.targets))
         variants=[p for p in catalog if p[0].endswith(" · проба")]
-        self.assertEqual(len(variants),5)
+        self.assertEqual(len(variants),6)
         for v in variants:
             a,b=character_variant_pair(v,catalog)
             self.assertEqual(b,v);self.assertEqual(character_variant_pair(a,catalog),(a,b))
             for profile in DSP_PROFILES:self.assertEqual(effective_preset(a,profile)[1],effective_preset(b,profile)[1])
+        helium=("Гелий",4,10,5.5,0,0);trial=("Гелий · проба",4,10,2.5,0,0)
+        self.assertEqual(character_variant_pair(helium,catalog),(helium,trial))
+        self.assertEqual(character_variant_pair(trial,catalog),(helium,trial))
+        self.assertIsNone(character_variant_pair(("Гелий · проба",4,9,2.5,0,0),catalog))
+        from features import tested_profile_hint
+        self.assertEqual(tested_profile_hint(helium)[0],"fast")
+        self.assertEqual(tested_profile_hint(trial)[0],"fast")
         self.assertIsNone(character_variant_pair(catalog[0],catalog))
         self.assertIsNone(character_variant_pair(variants[0],variants))
     def test_preset_roundtrip(self):

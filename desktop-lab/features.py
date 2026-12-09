@@ -389,23 +389,37 @@ def dsp_mode_label(mode):
     name,delay=DSP_MODE_INFO[mode]
     return f"{name} · DSP {delay} мс"
 
+def variant_names_match(original,alternate):
+    if (original,alternate)==("Гелий","Гелий · проба"):return True
+    return original.endswith(" · стиль") and alternate==original[:-len(" · стиль")]+" · проба"
+
+
 def character_variant_pair(preset,catalog):
     """Exact built-in pair, original first; never modify the caller’s presets."""
-    name=validate_preset(preset)[0]
-    for suffix in (" · стиль"," · проба"):
-        if name.endswith(suffix):
-            key=name[:-len(suffix)]
-            by_name={v[0]:validate_preset(v) for v in catalog}
-            original=by_name.get(key+" · стиль");alternate=by_name.get(key+" · проба")
-            if original and alternate and original[1]==alternate[1] and original[2:]!=alternate[2:]:return original,alternate
-            return None
+    p=validate_preset(preset)
+    by_name={v[0]:validate_preset(v) for v in catalog}
+    name=p[0]
+    if name in ("Гелий","Гелий · проба"):
+        first,second="Гелий","Гелий · проба"
+    elif name.endswith((" · стиль"," · проба")):
+        key=name.rsplit(" · ",1)[0]
+        first,second=key+" · стиль",key+" · проба"
+    else:return None
+    original,alternate=by_name.get(first),by_name.get(second)
+    if (original and alternate and p in (original,alternate) and
+        variant_names_match(original[0],alternate[0]) and
+        original[1]==alternate[1] and original[2:]!=alternate[2:]):
+        return original,alternate
     return None
+
 
 def tested_profile_hint(preset):
     """Only exact presets with comparatively strong exploratory WER evidence."""
     p=validate_preset(preset)
     if p==("Глубокий бас",4,-5,-3,0,0):return "tracked","По тесту речи: F0"
     if p==("Дарт Вейдер · стиль",4,-7,-3,0,10):return "fast","По тесту речи: быстрый"
+    if p==("Гелий",4,10,5.5,0,0):return "fast","Гелий: Ultra хуже в тесте речи"
+    if p==("Гелий · проба",4,10,2.5,0,0):return "fast","Пробный Гелий проверен в Быстром"
     return None
 
 def pitch_quality_hint(preset,profile):
