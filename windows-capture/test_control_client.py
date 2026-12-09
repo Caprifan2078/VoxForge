@@ -1,4 +1,6 @@
 import sys
+import io
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -31,6 +33,20 @@ class LocalTests(unittest.TestCase):
             with self.assertRaises(WorkerError):
                 c.measure()
         self.assertTrue(c.closed)
+
+    def test_reader_failure_invalidates_queued_replies(self):
+        for data in ("OK\n", "OK\n" + "x"*129, "OK\nOK\nOK\n"):
+            with self.subTest(data=data):
+                c = Client(".", timeout=.01)
+                c.proc = SimpleNamespace(stdout=io.StringIO(data))
+                c._read()
+                with self.assertRaises(WorkerError):
+                    c._receive()
+
+    def test_active_reader_still_delivers_reply(self):
+        c = Client(".", timeout=.01)
+        c.replies.put_nowait("OK")
+        self.assertEqual(c._receive(), "OK")
 
 @unittest.skipUnless(FOLDER is not None, "Actual Windows worker required")
 class LiveTests(unittest.TestCase):

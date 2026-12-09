@@ -18,6 +18,7 @@ class Client:
         self.proc = None
         self.reader = None
         self.replies = queue.Queue(maxsize=2)
+        self.reader_failed = threading.Event()
         self.closed = False
         self.armed = False
         self.locked = False
@@ -56,22 +57,27 @@ class Client:
         except (OSError, UnicodeError, ValueError, queue.Full):
             pass
         finally:
+            # Invalidate buffered replies even when the bounded queue is full.
+            self.reader_failed.set()
             try:
                 self.replies.put_nowait(None)
             except queue.Full:
                 pass
 
     def _receive(self):
+        if self.reader_failed.is_set():
+            raise WorkerError("Worker disconnected")
         try:
             row = self.replies.get(timeout=self.timeout)
         except queue.Empty as exc:
             raise WorkerError("Worker response timed out") from exc
-        if row is None:
+        if row is None or self.reader_failed.is_set():
             raise WorkerError("Worker disconnected")
         return row
 
     def _request(self, command):
-        if self.closed or self.proc is None or self.proc.poll() is not None:
+        if (self.closed or self.reader_failed.is_set() or self.proc is None
+                or self.proc.poll() is not None):
             self.close()
             raise WorkerError("Worker unavailable; start a new session")
         try:
