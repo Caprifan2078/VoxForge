@@ -2,7 +2,9 @@
 Different target identities: cross-target cosine is diagnostic, not a likeness ranking.
 Only synthetic audio is exported.
 """
-import argparse,hashlib,json,sys,tempfile,subprocess
+import argparse,hashlib,json,sys,tempfile,subprocess,time
+from random import Random
+from natural_reference_stats import paired_stats
 from pathlib import Path
 import numpy as np
 from natural_reference import build,sha,PINS
@@ -16,7 +18,7 @@ from vosk import Model,SetLogLevel
 
 METHODS=("stock","piper_whole","piper_robust")
 STRENGTH=.65
-START,END,PER_GENDER=640,768,3
+START,END,PER_GENDER=768,1600,12  # disjoint from the pilot range [640,768)
 def evaluate(a):
     a.output.mkdir(parents=True,exist_ok=False)
     pack=a.output/"reference-pack"
@@ -35,7 +37,9 @@ def evaluate(a):
     piper_target=verifier.embed(read_wav(pack/"Narrator-heldout.wav"))
     report={"scope":"Paired Russian recorded speech, same model and strength. Different stock and Piper target voices. Not human MOS, naturalness or impersonation test.",
         "dataset_revision":REVISION,"dataset_sha256":EXPECTED_SHA256,"dataset_license":"CC BY 4.0","row_range":[START,END],
-        "strength":STRENGTH,"reference_manifest":manifest,"rows":[],"screened":[]}
+        "strength":STRENGTH,"reference_manifest":manifest,"rows":[],"screened":[],
+        "confirmation":{"primary":"piper_whole","exploratory":"piper_robust","pilot_row_range":[640,768],
+                        "speaker_disjointness_verified":False,"production_approval":False}}
     def convert(x,method):
         converter.reference_mode="robust" if method=="piper_robust" else "whole"
         y,stats=converter.convert(x,refs[method],seed=42,strength=STRENGTH,match_volume=True)
@@ -53,9 +57,13 @@ def evaluate(a):
             "piper":cosine(verifier.embed(refs["piper_whole"]),piper_target)}
         report["different_target_cosine"]=cosine(stock_target,piper_target)
         raw_file=tmp/"source.audio";wav_file=tmp/"source.wav"
+        seen_audio=set()
         for index,row,expected,raw in select_rows(a.dataset):
-            if index<START:continue
             if index>=END or min(counts.values())==PER_GENDER:break
+            raw_hash=hashlib.sha256(raw).hexdigest()
+            duplicate=raw_hash in seen_audio
+            seen_audio.add(raw_hash)
+            if index<START or duplicate:continue
             gender=str(row.get("gender"))
             if gender not in counts or counts[gender]>=PER_GENDER:continue
             truth=norm(expected)
@@ -70,16 +78,20 @@ def evaluate(a):
             if not eligible:continue
             counts[gender]+=1;source=verifier.embed(x)
             rec={"row":index,"id":row["id"],"gender":gender,"words":len(truth),"baseline_errors":base,
-                 "source_sha256":hashlib.sha256(raw).hexdigest(),"conditions":[]}
+                 "source_sha256":raw_hash,"conditions":[]}
             offset=len(report["rows"])%len(METHODS)
             for method in METHODS[offset:]+METHODS[:offset]:
-                y,stats=convert(x,method);e=verifier.embed(y)
+                started=time.perf_counter()
+                y,stats=convert(x,method)
+                render_seconds=time.perf_counter()-started
+                e=verifier.embed(y)
                 target=stock_target if method=="stock" else piper_target
                 other=piper_target if method=="stock" else stock_target
                 similarity=cosine(e,target)
                 rec["conditions"].append({"method":method,"word_errors":edit(truth,norm(recognize(asr,y,RATE))),
                     "target_cosine":similarity,"target_gain":similarity-cosine(source,target),
                     "target_margin":similarity-cosine(e,other),"source_cosine":cosine(e,source),
+                    "render_seconds":render_seconds,"offline_rtf":render_seconds/(len(x)/RATE),
                     "reference_diagnostics":stats.get("reference_diagnostics")})
             report["rows"].append(rec)
             print("NATURAL_QA_ROW",index,gender,len(truth),flush=True)
@@ -91,16 +103,37 @@ def evaluate(a):
         errs=sum(c["word_errors"] for c in items)
         entry={"method":method,"clips":len(items),"word_errors":errs,"wer":errs/words if words else None}
         for metric in ("target_cosine","target_gain","target_margin","source_cosine"):entry["mean_"+metric]=float(np.mean([c[metric] for c in items])) if items else None
+        if items:
+            entry["offline_rtf_p50"]=float(np.percentile([c["offline_rtf"] for c in items],50))
+            entry["offline_rtf_p95"]=float(np.percentile([c["offline_rtf"] for c in items],95))
         report["aggregate"].append(entry)
     by={r["method"]:r for r in report["aggregate"]}
     report["candidate_screen"]={method:report["complete"] and by[method]["wer"]<=by["stock"]["wer"]+.03 and
         by[method]["mean_target_gain"]>0 and by[method]["mean_target_margin"]>0 for method in METHODS[1:]}
+    report["paired"]={method:paired_stats(report["rows"],method) for method in METHODS[1:]} if report["rows"] else {}
+    primary=report["paired"].get("piper_whole",{})
+    report["confirmation"]["intelligibility_gate_pass"]=bool(report["complete"] and report["candidate_screen"]["piper_whole"] and
+        primary["bootstrap_95_delta_wer"][1]<0 and primary["exact_two_sided_p"]<.05 and
+        all(v["delta_wer"]<=.03 for v in primary["by_gender"].values()))
     # Same synthetic source, same model strength; do not export public human speech.
     x=read_wav(a.gallery/"soft_f-reference.wav");write_wav(a.output/"source.wav",x)
     for method in METHODS:
         y,_=convert(x,method);write_wav(a.output/(method+".wav"),y)
+    # Blind audition files use synthetic source voices only; reveal key after rating.
+    audition=a.output/"blind-audition";audition.mkdir()
+    rng=Random(20261209);key={}
+    for number,source_id in enumerate(("soft_f","warm"),1):
+        folder=audition/f"sample-{number}";folder.mkdir()
+        x=read_wav(a.gallery/(source_id+"-reference.wav"));write_wav(folder/"source.wav",x)
+        order=list(METHODS);rng.shuffle(order)
+        key[folder.name]={}
+        for label,method in zip(("A","B","C"),order):
+            y,_=convert(x,method);write_wav(folder/(label+".wav"),y)
+            key[folder.name][label]=method
+    (audition/"reveal-after-rating.json").write_text(json.dumps(key,indent=2),encoding="utf-8")
+    (audition/"LISTEN.txt").write_text("Compare A/B/C for naturalness, intelligibility, artifacts and preferred voice. Rate before opening the reveal key. Synthetic sources only; not a MOS study.\n",encoding="utf-8")
     (a.output/"report.json").write_text(json.dumps(report,indent=2,ensure_ascii=False,allow_nan=False),encoding="utf-8")
-    print("NATURAL_REFERENCE_QA",json.dumps({k:report[k] for k in ("words","counts","aggregate","complete","candidate_screen")},allow_nan=False),flush=True)
+    print("NATURAL_REFERENCE_QA",json.dumps({k:report[k] for k in ("words","counts","aggregate","complete","candidate_screen","paired","confirmation")},allow_nan=False),flush=True)
     if not report["complete"]:raise SystemExit("Incomplete paired evaluation")
 
 if __name__=="__main__":

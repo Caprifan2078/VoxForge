@@ -4,6 +4,7 @@ on:
     branches: ['lab/**']
     paths:
       - 'quality-lab/natural_reference*.py'
+      - 'quality-lab/test_natural_reference_stats.py'
       - '.github/workflows/natural-reference-lab.yml'
   workflow_dispatch:
 permissions:
@@ -91,6 +92,7 @@ jobs:
               finally:part.unlink(missing_ok=True)
           PY
       - run: python neural-voice/test_reference_pool.py
+      - run: python quality-lab/test_natural_reference_stats.py
       - uses: actions/download-artifact@v4
         with:
           name: VoxForge-Piper-Quality-QA
