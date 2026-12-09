@@ -131,3 +131,6 @@ Windows LIVE: removed the mandatory safe-output checkbox. Route identity, API co
 
 
 Character preview: five optional alternate voicings (Yoda, Batman, SpongeBob, Minion, GLaDOS) are separate from existing presets. The «Пробные» filter and voice-test A/B compare exact built-in defaults under the same effective DSP on one fixed phrase. Linux CI exports 30 matched pairs across two synthetic Russian sources and Fast/Balanced/Ultra, with peak/RMS and coarse band-energy features. Distinct PCM/spectral shape does not establish resemblance or naturalness. Keep previous presets intact.
+
+
+Discord now exposes two explicit routes: Classic with a cable, or Windows capture processing via the existing Equalizer APO controller (Preview; no cable, requires APO). The latter opens a separate trusted sibling executable only from the full kit; no configuration is automatically applied. Avoid running both routes simultaneously. The active cable route is revalidated by the control thread, and fails closed on identity/peer/monitor changes visible to PortAudio. PortAudio may cache devices: this is not a physical hot-plug guarantee. Variant A/B can use a single three-second user recording in memory; capture closes before playback starts.

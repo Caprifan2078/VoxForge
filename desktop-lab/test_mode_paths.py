@@ -115,6 +115,18 @@ class ModePaths(unittest.TestCase):
         self.assertEqual(events,["cancel","stop","stop","destroy"])
         self.assertIsNone(app.clip_job)
 
+    def test_mic_controller_sibling_path(self):
+        tree=ast.parse((ROOT/"desktop-lab/app.py").read_text(encoding="utf-8"))
+        node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="mic_controller_executable")
+        scope={};exec(compile(ast.Module(body=[node],type_ignores=[]),"app.py","exec"),scope)
+        fn=scope["mic_controller_executable"]
+        with tempfile.TemporaryDirectory(prefix="Vox Forge ") as tmp:
+            root=Path(tmp);live=root/"VoxForge-LIVE";live.mkdir();exe=live/"VoxForge-LIVE.exe";exe.touch()
+            with self.assertRaises(FileNotFoundError):fn(exe)
+            mic=root/"VoxForge-Voice-Mic";mic.mkdir();target=mic/"VoxForge-Mic-Control.exe";target.touch()
+            self.assertEqual(fn(exe),target.resolve())
+            target.unlink()
+            with self.assertRaises(FileNotFoundError):fn(exe)
     def test_both_modes(self):
         for path in (ROOT/"desktop-lab/app.py",ROOT/"neural-voice/studio.py"):
             fn=helper(path)

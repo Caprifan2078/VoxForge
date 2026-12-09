@@ -33,3 +33,7 @@ Current code checkpoint is 68949e0; this documentation-only commit does not chan
 - Checkbox removal and Ultra/Fast audition e25c6689446a72ae39952917ac11adecdcbdaa17: Windows/Linux CI 48199461819 passed; [LIVE package](https://github.com/Caprifan2078/VoxForge/actions/runs/48199461819/artifacts/16235108341). Physical Discord and own driver still not verified.
 - Controller CI 48118223673 and causal MeanVC2 CI 48118012235 both passed; model metrics need review before any selection changes.
 - Next source adds five opt-in character alternatives and matched gallery; inspect CI before claiming a new package. No old preset replaced. No likeness claim.
+
+- Character gallery source 50806544: Linux/Windows CI 48200753887 both passed. 30 paired comparisons (60 renders), peak 4996–16056 PCM at .5 master gain, all non-silent and same duration. Mean band-fraction distance Yoda .1109, Batman .1228, SpongeBob .0506, Minion .0122, GLaDOS .0248; descriptive, not likeness scores. Gallery artifact 16236346379.
+- MeanVC2 stream-level run 48118012235 verified: baseline 50/366 errors (13.66%), INT8 112/366 (30.60%), whole-level 99/366 (27.05%), causal 119/366 (32.51%), slow 117/366 (31.97%), OpenVoice Clarity 79/366 (21.58%), Full 112/366 (30.60%). No 160 ms deadline misses. Keep causal and slow opt-in; no independent quality advantage.
+- Next commit: explicit cable/APO routes, active cable revalidation, same-user-recording A/B. Recheck exact CI; no physical Discord proof.

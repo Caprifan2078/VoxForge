@@ -378,6 +378,13 @@ class FeatureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             confirm_cable_route(rows,rows[1:],0,1)
 
+    def test_active_cable_route_revalidation(self):
+        rows=[(0,"USB Mic",0,"WASAPI",1,0),(1,"CABLE Input",0,"WASAPI",0,2),(2,"CABLE Output",0,"WASAPI",2,0),(3,"Headphones",0,"WASAPI",0,2)]
+        check_active_route(rows,rows,0,1,"CABLE Output",3)
+        check_active_route(rows,rows[:3],0,1,"CABLE Output")
+        for changed in (rows[:2],rows[:3],rows+[(4,"CABLE Output",0,"WASAPI",2,0)],rows[:3]+[(3,"Other headphones",0,"WASAPI",0,2)]):
+            with self.assertRaises(ValueError):check_active_route(rows,changed,0,1,"CABLE Output",3)
+        with self.assertRaises(ValueError):check_active_route(rows,rows,0,1,"Other Output",3)
     def test_multiple_cables_explicit_selection(self):
         rows=[(0,"XLR Interface",0,"WASAPI",2,0),(1,"CABLE Input",0,"WASAPI",0,2),(2,"CABLE Output",0,"WASAPI",2,0),(3,"CABLE-A Input",0,"WASAPI",0,2),(4,"CABLE-A Output",0,"WASAPI",2,0)]
         self.assertIsNone(discord_output(rows,0))

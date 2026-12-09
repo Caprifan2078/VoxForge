@@ -10,7 +10,7 @@ from live import Live, export_clip, start_render_task, monitor_format, quick_aud
 from ui import Choice, Sheet, install_theme, device_parts, notice, edit_preset, preset_values
 from virtual_mic_route import lab_name, virtual_audio_name
 from native_lab_gate import require_verified_lab_route
-from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, discord_diagnostic, confirm_cable_route, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label, tested_profile_hint, route_gain_limit, character_variant_pair
+from features import load_clip, load_presets, save_presets, validate_preset, preset_path, device_catalog, discord_output, discord_diagnostic, confirm_cable_route, live_voice_choice, route_key, resolve_route, route_path, load_route, save_route, monitor_choices, voice_matches, favorites_path, load_favorites, save_favorites, effective_preset, effective_blend, mixer_candidates, compatible_blend, dsp_mode_label, tested_profile_hint, route_gain_limit, character_variant_pair, check_active_route
 
 PRESETS=(
     ("Оригинал",0,0,0,0,0),("Очистка",1,0,0,1,0),
@@ -68,6 +68,17 @@ def sibling_executable(executable, target):
     return candidate
 
 
+def mic_controller_executable(executable):
+    from pathlib import Path
+    root=Path(executable).resolve().parent.parent
+    folder=root/"VoxForge-Voice-Mic"
+    candidate=folder/"VoxForge-Mic-Control.exe"
+    if not candidate.is_file() or candidate.is_symlink() or folder.is_symlink():
+        raise FileNotFoundError("Не найден Voice Mic. Распакуйте полный комплект VoxForge в одну папку.")
+    if candidate.resolve().parent!=folder.resolve():raise ValueError("Invalid microphone controller path")
+    return candidate
+
+
 class App:
     def __init__(self,root,lib,qa=False):
         self.root=root;self.lib=lib;self.live=None
@@ -94,7 +105,7 @@ class App:
         install_theme(root)
         root.geometry("940x650");root.minsize(820,610)
         self.device_rows=[];self.active_voice=None;self.qa=qa;self.dsp_profile="fast"
-        self.custom=[];self.clip=None;self.blend=None;self.preview_route=None;self.live_gain_limit=100;self.visible_indices=[];self.monitor_id=None
+        self.custom=[];self.clip=None;self.blend=None;self.preview_route=None;self.live_gain_limit=100;self.mic_controller_process=None;self.visible_indices=[];self.monitor_id=None
         try:self.custom=[] if qa else load_presets(preset_path())
         except Exception as e:notice(root,"Пресеты","Не удалось прочитать свои пресеты: "+str(e))
         self.presets=list(PRESETS)+self.custom
@@ -221,7 +232,8 @@ class App:
             self.status.set("Выберите голос.");return
         sheet=Sheet(self.root,"Тест голоса","Без Discord и виртуального кабеля. Выберите способ проверки.")
         actions=[("▶ Встроенная фраза","sample"),("● Записать 3 секунды и прослушать","record"),("Сравнить Быстрый / Баланс","compare"),("Сравнить Ultra / Быстрый","compare_ultra")]
-        if character_variant_pair(self.presets[self.selected_index()],PRESETS):actions.append(("Сравнить исходный / пробный","compare_variant"))
+        if character_variant_pair(self.presets[self.selected_index()],PRESETS):
+            actions.extend([("Сравнить исходный / пробный","compare_variant"),("Свой голос: исходный / пробный","record_variant")])
         actions.append(("Сохранить свой WAV","export"))
         for label,value in actions:
             ttk.Button(sheet.body,text=label,command=lambda v=value:sheet.accept(v)).pack(fill="x",pady=4)
@@ -236,20 +248,20 @@ class App:
         from pathlib import Path
         if self.live is not None or self.wav_job is not None:return
         try:
-            if mode not in ("sample","record","compare","compare_ultra","compare_variant"):raise ValueError("Неизвестный тест")
+            if mode not in ("sample","record","compare","compare_ultra","compare_variant","record_variant"):raise ValueError("Неизвестный тест")
             index=self.selected_index();p=self.presets[index]
             pitch,formant,mix,effect,gain=self.voice_settings(index)
             if self.reconcile_mix():raise ValueError("Несовместимый второй голос отключён. Повторите тест.")
             preset=effective_preset((p[0],p[1],pitch,formant,mix,effect),self.dsp_profile)
             blend=effective_blend(self.blend,self.dsp_profile)
-            source=None;comparison=None;comparison_kind="profile"
+            source=None;comparison=None;comparison_kind="profile";record=mode in ("record","record_variant")
             if mode in ("compare","compare_ultra"):
                 if p[1] not in (4,5) or self.blend is not None:
                     raise ValueError("A/B доступен для обычных изменённых голосов без микшера.")
                 base_preset=(p[0],p[1],pitch,formant,mix,effect)
                 preset=effective_preset(base_preset,"fast");comparison=effective_preset(base_preset,"balanced")
                 if mode=="compare_ultra":preset,comparison=effective_preset(base_preset,"ultra"),preset
-            if mode=="compare_variant":
+            if mode in ("compare_variant","record_variant"):
                 pair=character_variant_pair(p,PRESETS)
                 if pair is None or self.blend is not None:raise ValueError("A/B вариантов доступен для парных пресетов без микшера.")
                 preset,comparison=(effective_preset(v,self.dsp_profile) for v in pair)
@@ -265,8 +277,8 @@ class App:
             virtual=lambda i:virtual_audio_name(rows[i][1])
             inputs={k:i for k,i in inputs.items() if not virtual(i)}
             outputs={k:i for k,i in outputs.items() if not virtual(i)}
-            if not outputs or (mode=="record" and not inputs):raise ValueError("Не найден физический микрофон или выход. Проверьте устройства Windows.")
-            description={"compare":"Быстрый (50 мс) → Баланс (90 мс).","compare_ultra":"Ultra (20 мс) → Быстрый (50 мс).","compare_variant":"Исходный → пробный, штатные параметры выбранного DSP."}.get(mode)
+            if not outputs or (record and not inputs):raise ValueError("Не найден физический микрофон или выход. Проверьте устройства Windows.")
+            description={"compare":"Быстрый (50 мс) → Баланс (90 мс).","compare_ultra":"Ultra (20 мс) → Быстрый (50 мс).","compare_variant":"Исходный → пробный, штатные параметры выбранного DSP.","record_variant":"Запишите одну фразу (3 с). Затем исходный и пробный эффекты на этой же записи."}.get(mode)
             if description:
                 description+=" Одна фраза, одинаковая громкость, пауза 0,6 с."
             else:description="Запись будет только в памяти. Проверьте выбранные устройства."
@@ -274,7 +286,7 @@ class App:
             # A non-default physical device may be the only available choice.
             # Do not silently select arbitrary hardware; show an actionable error.
             error=tk.StringVar(master=sheet.window)
-            if mode=="record":
+            if record:
                 ttk.Label(sheet.body,text="Микрофон").pack(anchor="w")
                 mic=Choice(sheet.body,values=list(inputs),title="Микрофон")
                 mic.pack(fill="x");mic.set(self.input.get() if self.input.get() in inputs else next((k for k in inputs if k.startswith("Системный · ")), ""))
@@ -284,11 +296,11 @@ class App:
             out.set(self.output.get() if self.output.get() in outputs else next((k for k in outputs if k.startswith("Системный · ")), ""))
             ttk.Label(sheet.body,textvariable=error,foreground="#ff9f9f",wraplength=430).pack(anchor="w",pady=(6,0))
             def accept():
-                if mode=="record" and mic.get() not in inputs:
+                if record and mic.get() not in inputs:
                     error.set("Выберите физический микрофон.");return
                 if out.get() not in outputs:
                     error.set("Выберите наушники или физический аудиовыход.");return
-                sheet.accept((inputs[mic.get()] if mode=="record" else None,outputs[out.get()]))
+                sheet.accept((inputs[mic.get()] if record else None,outputs[out.get()]))
             sheet.actions("Начать",accept)
             route=sheet.show()
             if route is None:return
@@ -303,7 +315,7 @@ class App:
             self.audition_cancel=event
             for w in (self.wav_test_btn,self.start_btn,self.preview_btn,self.profile_choice):w.configure(state="disabled")
             self.stop_btn.configure(state="normal")
-            self.status.set(("Говорите 3 секунды, затем прозвучит результат." if mode=="record" else "A/B: Быстрый → пауза → Баланс." if mode=="compare" else "Подготовка и прослушивание примера.")+" · "+p[0])
+            self.status.set(("Говорите 3 секунды, затем прозвучит результат." if record else "A/B: обработка одной фразы." if comparison is not None else "Подготовка и прослушивание примера.")+" · "+p[0])
             self.root.after(80,self.poll_audition)
         except Exception as exc:self.status.set("Тест голоса: "+str(exc))
 
@@ -603,6 +615,32 @@ class App:
         except Exception as e:self.status.set(str(e))
     def setup_discord(self):
         if self.live or self.wav_job is not None:return
+        sheet=Sheet(self.root,"Discord","Выберите способ обработки микрофона. Ничего не устанавливается и не включается автоматически.")
+        ttk.Button(sheet.body,text="Classic LIVE · виртуальный кабель",command=lambda:sheet.accept("cable")).pack(fill="x",pady=4)
+        ttk.Label(sheet.body,text="VoxForge передаёт звук в CABLE Input; Discord получает CABLE Output.",wraplength=430,justify="left").pack(anchor="w")
+        ttk.Button(sheet.body,text="Микрофон Windows · без кабеля (Preview)",command=lambda:sheet.accept("mic")).pack(fill="x",pady=(12,4))
+        ttk.Label(sheet.body,text="Нужен уже установленный Equalizer APO на входе микрофона. Не запускайте Classic одновременно: возможна двойная обработка.",wraplength=430,justify="left").pack(anchor="w")
+        sheet.actions("Закрыть",sheet.close,None)
+        choice=sheet.show()
+        if choice=="cable":self.setup_discord_cable()
+        elif choice=="mic":self.open_mic_controller()
+
+    def open_mic_controller(self):
+        if self.live or self.wav_job is not None:return
+        try:
+            if not getattr(sys,"frozen",False):raise ValueError("Используйте полный Windows-комплект VoxForge.")
+            if self.mic_controller_process is not None and self.mic_controller_process.poll() is None:
+                self.status.set("Контроллер микрофона уже открыт.");return
+            target=mic_controller_executable(sys.executable)
+            self.mic_controller_process=subprocess.Popen([str(target)],cwd=str(target.parent),shell=False)
+            message="Настройте эффект в Voice Mic и проверьте его прослушиванием. В Discord выберите тот же физический микрофон. Не включайте Classic одновременно. Закрытие Voice Mic не выключает эффект; отключайте его в контроллере. Для работы требуется Equalizer APO."
+            self.status.set("Открыт контроллер Voice Mic (Preview). Обработка ещё не подтверждена.")
+            notice(self.root,"Микрофон Windows",message)
+        except (OSError,ValueError) as e:
+            self.status.set(str(e));notice(self.root,"Микрофон Windows",str(e))
+
+    def setup_discord_cable(self):
+        if self.live or self.wav_job is not None:return
         try:
             if self.input.get() not in self.inputs:raise ValueError("Сначала выберите ваш микрофон / XLR-интерфейс.")
             current,_,_=device_catalog(sd.query_devices(),sd.query_hostapis())
@@ -739,13 +777,11 @@ class App:
             except (ValueError,IndexError):
                 self.reset_monitor();raise
             guard=None
-            if lab_name(latest[o][1]):
+            if peer:
                 def guard():
                     rows,_,_=device_catalog(sd.query_devices(),sd.query_hostapis())
-                    confirm_cable_route(latest,rows,i,o)
+                    check_active_route(latest,rows,i,o,peer,monitor[0] if monitor is not None else None)
                     require_verified_lab_route(sd,rows,i,o)
-                    if monitor is not None and rows[monitor[0]]!=latest[monitor[0]]:
-                        raise ValueError("Устройство мониторинга изменилось.")
             self.live_gain_limit=route_gain_limit(peer)
             self.set_gain()
             self.live=Live(self.lib,i,o,channels,self.settings(),effective_preset(self.presets[self.selected_index()],self.dsp_profile)[1],effective_blend(self.blend,self.dsp_profile),monitor,audio=sd,route_guard=guard)
@@ -1043,6 +1079,8 @@ def main():
             if len(app.visible_indices)!=5:raise AssertionError("Variant category")
             choose("Сравнить исходный / пробный")
             if selected[-1]!="compare_variant":raise AssertionError("Variant A/B dispatch")
+            choose("Свой голос: исходный / пробный")
+            if selected[-1]!="record_variant":raise AssertionError("Recorded variant A/B dispatch")
             app.category.set("Все");app.change_category()
             app.begin_audition=original_audition;app.wav_test=original_wav
             # Verify the packaged neural button's dispatch with a controlled

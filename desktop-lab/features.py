@@ -340,6 +340,15 @@ def confirm_cable_route(snapshot,current,input_id,output_id):
         raise ValueError("Вход Discord изменился. Настройте Discord заново.")
     return new[1]
 
+def check_active_route(snapshot,current,input_id,output_id,expected_peer,monitor_id=None):
+    """Revalidate a previously selected virtual route; never switch on failure."""
+    if not expected_peer or confirm_cable_route(snapshot,current,input_id,output_id)!=expected_peer:
+        raise ValueError("Вход Discord изменился. Остановите LIVE и обновите устройства.")
+    if monitor_id is not None:
+        before=[r for r in snapshot if r[0]==monitor_id]
+        after=[r for r in current if r[0]==monitor_id]
+        if len(before)!=1 or before!=after:raise ValueError("Устройство мониторинга изменилось.")
+
 def route_gain_limit(verified_peer):
     """Only a validated virtual endpoint gets unrestricted master gain."""
     return 100 if verified_peer else 25

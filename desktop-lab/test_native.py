@@ -511,6 +511,30 @@ class DesktopDSP(unittest.TestCase):
             with self.assertRaises(ValueError):
                 quick_audition(LIB,fast,None,1,source,None,1,lambda:False,audio=audio,
                     comparison=("Bass",10,-7,-3,0,0))
+    def test_recorded_character_ab_one_capture(self):
+        from live import quick_audition,render_clip
+        from unittest.mock import Mock
+        events=[];pcm=array.array("h",[4000]*FRAME).tobytes();collected=[]
+        class Input:
+            def __enter__(self):events.append("mic open");return self
+            def __exit__(self,*exc):events.append("mic closed")
+            def read(self,n):return pcm,False
+        class Output:
+            def __enter__(self):
+                self_outer.assertEqual(events,["mic open","mic closed"]);events.append("output open");return self
+            def __exit__(self,*exc):events.append("output closed")
+            def write(self,b):collected.append(bytes(b));return False
+        self_outer=self;audio=Mock();audio.PortAudioError=RuntimeError
+        audio.RawInputStream.return_value=Input();audio.RawOutputStream.return_value=Output()
+        orig=("Йода · стиль",4,3,-5,0,7);alt=("Йода · проба",4,1,-4,0,12)
+        report=quick_audition(LIB,orig,None,1,None,0,1,lambda:False,audio=audio,comparison=alt,comparison_kind="variant")
+        source=pcm*300
+        self.assertEqual(b"".join(collected),render_clip(LIB,source,orig,None,.25)+bytes(28800*2)+render_clip(LIB,source,alt,None,.25))
+        self.assertEqual(events,["mic open","mic closed","output open","output closed"])
+        self.assertAlmostEqual(report["comparison_seconds"],6.6)
+        self.assertEqual(report["input_peak"],4000)
+        audio.RawInputStream.assert_called_once();audio.RawOutputStream.assert_called_once()
+        with self.assertRaises(ValueError):quick_audition(LIB,orig,None,1,None,None,1,lambda:False,audio=audio,comparison=alt,comparison_kind="variant")
     def test_render_cancel_between_blocks(self):
         from live import render_clip
         data=bytes(48000*2)

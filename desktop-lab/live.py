@@ -88,14 +88,14 @@ class Live:
         self.route_guard()
         # A long verification cannot grant a new lease from its end time.
         if self.stop_event.is_set() or time.monotonic()>=now+2.:
-            raise RuntimeError("VoxForge Lab: истекло подтверждение маршрута")
+            raise RuntimeError("Истекло подтверждение аудиомаршрута")
         self._route_deadline=now+2.
         self._route_due=now+.75
 
     def _route_expired(self):
         if self.route_guard is None:return False
         if time.monotonic()<self._route_deadline:return False
-        self.error="VoxForge Lab: подтверждение маршрута истекло"
+        self.error="Подтверждение аудиомаршрута истекло"
         self.stop_event.set()
         return True
 
@@ -174,7 +174,7 @@ class Live:
             try:
                 if not self._route_expired():self._refresh_route()
             except Exception as exc:
-                self.error=f"VoxForge Lab: маршрут больше не подтверждён: {exc}"
+                self.error=f"Аудиомаршрут больше не подтверждён: {exc}"
                 self.stop_event.set()
         if not self.error:
             try:
@@ -293,7 +293,7 @@ def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=
         preset=validate_preset(preset);comparison=validate_preset(comparison)
         same_profile_parameters=((preset[1],comparison[1]) in ((4,10),(5,11),(12,4),(13,5)) and comparison[:1]+comparison[2:]==preset[:1]+preset[2:])
         same_variant_engine=(preset[1]==comparison[1] and preset[1] not in (0,1) and preset[0].endswith(" · стиль") and comparison[0]==preset[0][:-len(" · стиль")]+" · проба" and preset[2:]!=comparison[2:])
-        if source is None or blend is not None or not (same_profile_parameters if comparison_kind=="profile" else same_variant_engine):
+        if (source is None and mic is None) or blend is not None or not (same_profile_parameters if comparison_kind=="profile" else same_variant_engine):
             raise ValueError("A/B: нужна одна фраза, совместимые пресеты и выключенный микшер.")
     if cancel():raise InterruptedError("Тест отменён")
     if source is None:
