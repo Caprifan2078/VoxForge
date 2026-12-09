@@ -10,10 +10,10 @@ import os
 import sys
 import subprocess
 import tempfile
-from clone_audition import audition,audition_mix,audition_conditioning,dispose_audition
+from clone_audition import audition,audition_mix,audition_conditioning,audition_methods,dispose_audition
 from preview_audio import play_preview,stop_preview,PreviewOwnershipError
 from long_render import run_extended
-from voice_converter import run, VoiceConverter, read_wav
+from voice_converter import run, VoiceConverter, read_wav, MIX_METHODS
 from install_models import install
 from voice_gallery import available, gallery_root, VOICES
 import voice_bank
@@ -338,13 +338,15 @@ def main(qa=None):
     wet_scale.pack(fill="x");widgets.append(wet_scale)
     ttk.Label(advanced,text="Способ смешивания WAV").pack(anchor="w",pady=(5,0))
     mix_method_choice=Choice(advanced,state="readonly",title="Способ смешивания WAV",width=36,
-        values=["Обычная форма волны","Спектральная · фаза исходника (эксп.)"])
+        values=["Обычная форма волны","Спектральная · фаза исходника (эксп.)","Hybrid · детали речи (эксп.)"])
     mix_method_choice.current(0);mix_method_choice.pack(fill="x",pady=2);widgets.append(mix_method_choice)
     def selected_mix_method():
-        value="source_phase_spectral" if mix_method_choice.current()==1 else "waveform"
+        index=mix_method_choice.current()
+        if not 0<=index<len(MIX_METHODS):raise ValueError("Выберите способ смешивания WAV")
+        value=MIX_METHODS[index]
         mix_method.set(value)
         return value
-    ttk.Label(advanced,text="Спектральный вариант обрабатывает WAV пакетами, сохраняет фазу исходника и экспериментально меняет огибающую. На LIVE не влияет.",wraplength=480).pack(anchor="w")
+    ttk.Label(advanced,text="Спектральный режим сохраняет фазу исходника. Hybrid сильнее сохраняет нейросетевой низ и восстанавливает часть верхних деталей исходной речи. Оба экспериментальные; только WAV.",wraplength=480).pack(anchor="w")
     wet_row=ttk.Frame(advanced);wet_row.pack(fill="x",pady=3)
     def clarity_preset():
         conditioned_preset(25)
@@ -354,6 +356,7 @@ def main(qa=None):
         b=ttk.Button(wet_row,text=label,command=action);b.pack(side="left",expand=True,fill="x",padx=2);widgets.append(b)
     conditioning_audition_btn=ttk.Button(advanced,text="A/B · обычный / подготовленный голос",command=lambda:begin_audition("conditioning"));conditioning_audition_btn.pack(fill="x",pady=3);widgets.append(conditioning_audition_btn)
     mix_audition_btn=ttk.Button(advanced,text="Сравнить смеси · 50 / 75 / 100%",command=lambda:begin_audition("mix"));mix_audition_btn.pack(fill="x",pady=3);widgets.append(mix_audition_btn)
+    methods_audition_btn=ttk.Button(advanced,text="A/B/C · три метода на одном результате ИИ",command=lambda:begin_audition("methods"));methods_audition_btn.pack(fill="x",pady=3);widgets.append(methods_audition_btn)
     ttk.Label(advanced,text="Только WAV-обработка. Подмешивание исходника может ослабить сходство или дать фазовые призвуки.",wraplength=480).pack(anchor="w")
     live_clarity_btn=ttk.Checkbutton(advanced,text="LIVE · подготовка уровня речи (эксперимент)",variable=live_clarity_mode)
     live_clarity_btn.pack(anchor="w");widgets.append(live_clarity_btn)
@@ -505,11 +508,11 @@ def main(qa=None):
         if busy:return
         if not consent.get() or not all(vals[k].get() for k in ("models","source","reference")):
             status.set("Для сравнения выберите исходную речь, образец и подтвердите разрешение.");return
-        if kind not in ("strength","mix","clarity","conditioning"):raise ValueError("Unknown comparison")
+        if kind not in ("strength","mix","clarity","conditioning","methods"):raise ValueError("Unknown comparison")
         args={k:vals[k].get() for k in ("models","source","reference")};args["comparison"]=kind
         threads=selected_threads();pooled=pooled_ref.get();trim=trim_ref.get();level=match_volume.get();speech_mode=clarity_mode.get();wet=round(wet_mix.get())/100;amount=round(strength.get())/100;method=selected_mix_method()
         if kind=="clarity":speech_mode=True;wet=1.;level=True
-        if kind=="conditioning" and amount<=0:status.set("Для A/B выберите тембр выше 0%.");return
+        if kind in ("conditioning","methods") and amount<=0:status.set("Для A/B выберите тембр выше 0%.");return
         if not stop_audio_action():return
         busy=True;cancelled.clear();comparison_step=1;comparison_total=2 if kind=="conditioning" else 3
         for w in widgets:w.configure(state="disabled")
@@ -524,6 +527,7 @@ def main(qa=None):
                 temp=tempfile.TemporaryDirectory(prefix="vox-audition-")
                 model=get_model(args["models"],threads,pooled,speech_mode)
                 if kind=="mix":rows=audition_mix(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level,mix_method=method)
+                elif kind=="methods":rows=audition_methods(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level)
                 elif kind=="conditioning":rows=audition_conditioning(model,args["source"],args["reference"],temp.name,amount,cancelled.is_set,progress,trim,level)
                 else:rows=audition(model,args["source"],args["reference"],temp.name,cancelled.is_set,progress,trim,level,wet_mix=wet,strengths=(.25,.65,1.) if kind=="clarity" else (.45,.65,1.),mix_method=method)
                 if cancelled.is_set():raise InterruptedError("Сравнение отменено")
@@ -534,15 +538,18 @@ def main(qa=None):
         threading.Thread(target=work,daemon=False).start()
     def show_audition(temp,rows,args):
         mix_comparison=args.get("comparison")=="mix"
+        methods_comparison=args.get("comparison")=="methods"
+        method_labels={"waveform":"Обычная","source_phase_spectral":"Спектральная","speech_detail_hybrid":"Hybrid"}
         conditioning_comparison=args.get("comparison")=="conditioning"
         dialog=tk.Toplevel(root)
         try:
-            dialog.title("VoxForge • A/B подготовки речи" if conditioning_comparison else "VoxForge • Сравнение смеси" if mix_comparison else "VoxForge • Сравнение тембра");dialog.transient(root);dialog.grab_set()
+            dialog.title("VoxForge • A/B подготовки речи" if conditioning_comparison else "VoxForge • Сравнение методов" if methods_comparison else "VoxForge • Сравнение смеси" if mix_comparison else "VoxForge • Сравнение тембра");dialog.transient(root);dialog.grab_set()
             dialog.geometry("520x390");dialog.minsize(420,330)
             panel=ttk.Frame(dialog,padding=16);panel.pack(fill="both",expand=True)
             ttk.Label(panel,text="Выберите голос на слух",font=("Segoe UI",16,"bold")).pack(anchor="w")
-            method_name="спектральная смесь с фазой исходника" if rows[0].get("mix_method")=="source_phase_spectral" else "обычная смесь формы волны"
+            method_name=method_labels.get(rows[0].get("mix_method"),"Обычная")
             description=(f"Один результат модели, три смеси с исходной речью. Тембр: {rows[0]['strength']}%. Метод: {method_name}. Только для WAV." if mix_comparison else f"Одна фраза, три силы преобразования. Смесь: {rows[0]['wet_mix']*100:.0f}% нейросеть.")
+            if methods_comparison:description=f"Одна фраза, один результат модели, три метода при номинальной смеси 75%. Тембр {rows[0]['strength']}%. Только WAV."
             if conditioning_comparison:description=f"Одинаковый тембр {rows[0]['strength']}%, одинаковый seed. Два WAV без подмешивания исходника; отличается только подготовка речи."
             if args.get("comparison")=="clarity":description+=" Подготовка речи включена, исходник не подмешивается."
             ttk.Label(panel,text=description+" Сходство не оценивается автоматически.",wraplength=440).pack(anchor="w",pady=6)
@@ -555,11 +562,11 @@ def main(qa=None):
                     status.set("Ошибка закрытия сравнения: "+str(e));return False
                 return True
             def apply(row):
-                if mix_comparison:
+                if mix_comparison or methods_comparison:
                     value=round(row["wet_mix"]*100);set_wet(value)
-                    mix_method_choice.current(1 if row.get("mix_method")=="source_phase_spectral" else 0)
+                    mix_method_choice.current(MIX_METHODS.index(row["mix_method"]))
                     selected_mix_method()
-                    message=f"Смесь WAV: {value}% нейросеть. Метод: {'спектральный' if mix_method.get()=='source_phase_spectral' else 'обычный'}. LIVE не изменён."
+                    message=f"Смесь WAV: {value}% (номинально). Метод: {method_labels[mix_method.get()]}. LIVE не изменён."
                 elif conditioning_comparison:
                     clarity_mode.set(row["speech_mode"]);set_wet(100);match_volume.set(row["match_volume"])
                     message="Подготовка речи WAV: "+("включена" if row["speech_mode"] else "выключена")+". LIVE не изменён."
@@ -572,7 +579,7 @@ def main(qa=None):
             for row in rows:
                 bar=ttk.Frame(panel);bar.pack(fill="x",pady=5)
                 percent=round(row["wet_mix"]*100) if mix_comparison else row["strength"]
-                label=("Подготовленный" if row["speech_mode"] else "Обычный") if conditioning_comparison else f"{percent}%"
+                label=("Подготовленный" if row["speech_mode"] else "Обычный") if conditioning_comparison else method_labels[row["mix_method"]] if methods_comparison else f"{percent}%"
                 ttk.Label(bar,text=f"{label} · {row['seconds']:.1f} с").pack(side="left")
                 ttk.Button(bar,text="Применить",command=lambda r=row:apply(r)).pack(side="right")
                 ttk.Button(bar,text="▶ Слушать",command=lambda p=row["path"]:play_file(p)).pack(side="right",padx=4)
@@ -817,6 +824,8 @@ def main(qa=None):
             if mix_method_choice.current()!=0 or mix_method.get()!="waveform":raise AssertionError("Default WAV mix method changed")
             mix_method_choice.current(1);selected_mix_method()
             if mix_method.get()!="source_phase_spectral":raise AssertionError("Spectral WAV mix selection failed")
+            mix_method_choice.current(2);selected_mix_method()
+            if mix_method.get()!="speech_detail_hybrid":raise AssertionError("Hybrid WAV mix selection failed")
             mix_method_choice.current(0);selected_mix_method()
             if low_latency_mode.get():raise AssertionError("Reduced startup buffer must be opt-in")
             low_latency_btn.invoke()
@@ -942,7 +951,7 @@ def main(qa=None):
             settings_btn.invoke();root.update_idletasks()
             cpu_choice.current(1)
             if selected_threads()!=1:raise AssertionError("CPU choice did not change")
-            mix_method_choice.current(1);selected_mix_method();set_wet(50)
+            mix_method_choice.current(2);selected_mix_method();set_wet(75)
             clarity_mode.set(True)
             consent.set(True)
             # Simulate partial playback startup followed by a failed stop.
@@ -1073,7 +1082,7 @@ def main(qa=None):
                     if read_wav(last_output).shape!=read_wav(qa.source).shape:raise AssertionError("Output duration mismatch")
                     if str(listen.cget("state"))!="normal" or str(stop.cget("state"))!="disabled":raise AssertionError("Post-render controls wrong")
                     if stats.get("speech_mode") is not True:raise AssertionError("Studio speech conditioning was not applied")
-                    if stats.get("mix_method")!="source_phase_spectral" or abs(float(stats.get("wet_mix",1.))-.5)>1e-6:raise AssertionError("Spectral WAV mix did not reach the packaged renderer")
+                    if stats.get("mix_method")!="speech_detail_hybrid" or abs(float(stats.get("wet_mix",1.))-.75)>1e-6:raise AssertionError("Hybrid WAV mix did not reach the packaged renderer")
                     qa_threads=stats["cpu_threads"]
                     if qa_threads!=1 or cpu_choice.current()!=1 or cpu_choice.instate(("disabled",)):raise AssertionError("CPU setting not applied")
                     check_footer();qa_finish()

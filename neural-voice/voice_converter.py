@@ -17,6 +17,7 @@ from math import gcd
 from level import match_level
 from speech_conditioning import condition_speech,match_active
 from reference_quality import trim_reference_edges
+from speech_detail import mix_detail
 
 RATE=22050
 HOP=256
@@ -231,8 +232,11 @@ def mix_rendered_spectral(source,converted,wet_mix=.5):
     return z.astype(np.float32)
 
 
+MIX_METHODS=("waveform","source_phase_spectral","speech_detail_hybrid")
+
+
 def validate_mix_method(value):
-    if value not in ("waveform","source_phase_spectral"):
+    if value not in MIX_METHODS:
         raise ValueError("Invalid WAV mix method")
     return value
 
@@ -241,6 +245,8 @@ def mix_rendered_by_method(source,converted,wet_mix=1.,mix_method="waveform"):
     method=validate_mix_method(mix_method)
     if method=="source_phase_spectral":
         return mix_rendered_spectral(source,converted,wet_mix)
+    if method=="speech_detail_hybrid":
+        return mix_detail(source,converted,wet_mix)
     return mix_rendered(source,converted,wet_mix)
 
 
@@ -289,6 +295,6 @@ if __name__=="__main__":
     parser.add_argument("--match-volume",action="store_true")
     parser.add_argument("--trim-reference",action="store_true")
     parser.add_argument("--wet-mix",type=float,default=1.,help="Experimental offline dry/wet proportion")
-    parser.add_argument("--mix-method",choices=("waveform","source_phase_spectral"),default="waveform")
+    parser.add_argument("--mix-method",choices=MIX_METHODS,default="waveform")
     args=parser.parse_args()
     print(json.dumps(run(args.source,args.reference,args.output,args.models,args.seed,strength=args.strength,match_volume=args.match_volume,trim_reference=args.trim_reference,wet_mix=args.wet_mix,mix_method=args.mix_method),indent=2))

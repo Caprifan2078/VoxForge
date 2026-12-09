@@ -42,6 +42,25 @@ class AuditionTests(unittest.TestCase):
                     self.assertEqual(blend.call_count,3)
                     self.assertTrue(all(c.args[3]=="source_phase_spectral" for c in blend.call_args_list))
 
+    def test_method_comparison_one_inference(self):
+        from clone_audition import audition_methods
+        from voice_converter import MIX_METHODS,read_wav,mix_rendered_by_method
+        with tempfile.TemporaryDirectory() as tmp:
+            model=FakeModel();source=np.full(22050,.1,np.float32);progress=[]
+            with patch("clone_audition.read_wav",return_value=source):
+                rows=audition_methods(model,"source","ref",tmp,.65,progress=progress.append)
+            self.assertEqual(model.calls,[(0,.65,True)])
+            self.assertEqual([r["mix_method"] for r in rows],list(MIX_METHODS))
+            self.assertTrue(all(r["wet_mix"]==.75 for r in rows))
+            self.assertEqual([r["compute"] for r in rows],[.01,0.,0.])
+            for row in rows:
+                expected=mix_rendered_by_method(source,np.full_like(source,.065),.75,row["mix_method"])
+                np.testing.assert_allclose(read_wav(row["path"]),expected,atol=4e-5)
+        with tempfile.TemporaryDirectory() as tmp:
+            model=FakeModel()
+            with patch("clone_audition.read_wav",return_value=np.full(22050,.1,np.float32)):
+                with self.assertRaises(InterruptedError):audition_methods(model,"a","b",tmp,cancel=lambda:bool(model.calls))
+            self.assertEqual(list(Path(tmp).iterdir()),[])
     def test_conditioning_ab_restores_shared_model(self):
         from clone_audition import audition_conditioning
         class Model(FakeModel):

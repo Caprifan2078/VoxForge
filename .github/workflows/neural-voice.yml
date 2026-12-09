@@ -30,6 +30,7 @@ jobs:
       - run: python -m pip install --disable-pip-version-check -r neural-voice/requirements.txt
       - run: python neural-voice/test_license.py
       - run: python neural-voice/test_audio.py
+      - run: python neural-voice/test_speech_detail.py
       - run: python neural-voice/test_clone_audition.py
       - run: python neural-voice/test_preview_audio.py
       - run: python neural-voice/test_level.py
@@ -122,7 +123,7 @@ jobs:
           if ($g.ExitCode -ne 0) { Get-Content neural-results/windows-gui-test.json -ErrorAction SilentlyContinue; throw "GUI self-test failed" }
           $gr = Get-Content neural-results/windows-gui-test.json -Raw | ConvertFrom-Json
           if ($gr.status -ne "PASS" -or -not (Test-Path neural-results/windows-gui-converted.wav)) { throw "No GUI conversion result" }
-          if ($gr.mix_method -ne "source_phase_spectral" -or [math]::Abs([double]$gr.wet_mix - 0.5) -gt 0.001) { throw "GUI spectral WAV mix did not reach renderer" }
+          if ($gr.mix_method -ne "speech_detail_hybrid" -or [math]::Abs([double]$gr.wet_mix - 0.75) -gt 0.001) { throw "GUI hybrid WAV mix did not reach renderer" }
           Get-Content neural-results/windows-gui-test.json
           Compress-Archive -Path dist/VoxForge-Neural -DestinationPath VoxForge-Neural-Windows-x64.zip
           Get-FileHash VoxForge-Neural-Windows-x64.zip -Algorithm SHA256 | Format-List | Out-File SHA256-Neural.txt
@@ -290,4 +291,87 @@ jobs:
         with:
           name: VoxForge-Human-Russian-QA
           path: neural-results/human-quality.json
+          if-no-files-found: error
+
+  hybrid-quality-qa:
+    needs: real-model
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Neural-Voice-Gallery
+          path: voice-gallery
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-OpenVoice-Models
+          path: model-cache
+      - run: python -m pip install --disable-pip-version-check -r neural-voice/requirements.txt praat-parselmouth==0.4.6 vosk==0.3.45 pyarrow==19.0.1
+      - uses: actions/cache@v4
+        with:
+          path: vosk-model-small-ru-0.22
+          key: vox-qa-vosk-small-ru-0.22-v1
+      - name: Fetch official Russian speech recognition model
+        run: |
+          set -euo pipefail
+          if [ ! -f vosk-model-small-ru-0.22/am/final.mdl ]; then
+            curl --fail --location --retry 3 --max-time 180 -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
+            sha256sum vosk.zip
+            python - <<'PY'
+          from pathlib import Path
+          import zipfile
+          with zipfile.ZipFile("vosk.zip") as z:
+              for f in z.infolist():
+                  p=Path(f.filename)
+                  if p.is_absolute() or ".." in p.parts or not p.parts or p.parts[0]!="vosk-model-small-ru-0.22":
+                      raise SystemExit("Unexpected model archive path")
+              if sum(f.file_size for f in z.infolist())>200_000_000:raise SystemExit("Oversized model archive")
+              z.extractall(".")
+          PY
+          fi
+          test -s vosk-model-small-ru-0.22/am/final.mdl
+      - run: sudo apt-get update -q && sudo apt-get install -y ffmpeg
+      - uses: actions/cache@v4
+        with:
+          path: .quality-data/fleurs-ru-test.parquet
+          key: vox-quality-fleurs-ru-1e5bbee150c05a21
+      - uses: actions/cache@v4
+        with:
+          path: quality-speaker/speaker.int8.onnx
+          key: vox-hybrid-meanvc2-speaker-ccd31b45-v1
+      - name: Fetch and verify independent speaker encoder
+        run: |
+          python - <<'PY'
+          import hashlib,subprocess,sys
+          from pathlib import Path
+          sys.path.insert(0,"neural-voice")
+          from meanvc2_onnx_smoke import REVISION,FILES
+          name="speaker/speaker.int8.onnx"
+          size,sha=FILES[name]
+          p=Path("quality-speaker/speaker.int8.onnx")
+          p.parent.mkdir(parents=True,exist_ok=True)
+          def valid(q):
+              if not q.is_file() or q.stat().st_size!=size:return False
+              with q.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()==sha
+          if not valid(p):
+              part=p.with_suffix(".part")
+              try:
+                  subprocess.run(["curl","--fail","--location","--retry","2","--max-time","240","--max-filesize",str(size),"-o",str(part),"https://huggingface.co/kiarina/MeanVC2-ONNX/resolve/"+REVISION+"/"+name],check=True)
+                  if not valid(part):raise ValueError("Speaker verifier hash mismatch")
+                  part.replace(p)
+              finally:part.unlink(missing_ok=True)
+          PY
+      - name: Paired hybrid intelligibility and independent speaker evaluation
+        run: python neural-voice/hybrid_quality_qa.py --models model-cache --gallery voice-gallery --asr vosk-model-small-ru-0.22 --speaker quality-speaker/speaker.int8.onnx --dataset .quality-data/fleurs-ru-test.parquet --report neural-results/hybrid-quality.json --preview hybrid-preview
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VoxForge-Neural-Hybrid-QA
+          path: |
+            neural-results/hybrid-quality.json
+            hybrid-preview/
           if-no-files-found: error
