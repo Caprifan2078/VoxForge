@@ -350,6 +350,8 @@ class FeatureTests(unittest.TestCase):
               (2,"CABLE Output",0,"WASAPI",2,0),(3,"Headphones",0,"WASAPI",0,2)]
         self.assertEqual(confirm_cable_route(rows,rows,0,1),"CABLE Output")
         self.assertIsNone(confirm_cable_route(rows,rows,0,3))
+        self.assertEqual(route_gain_limit(confirm_cable_route(rows,rows,0,1)),100)
+        self.assertEqual(route_gain_limit(confirm_cable_route(rows,rows,0,3)),25)
         # Unrelated changes do not prevent an otherwise identical route.
         self.assertEqual(confirm_cable_route(rows,rows[:3],0,1),"CABLE Output")
         cases=(rows[:2], rows[:2]+[(2,"CABLE Output (changed)",0,"WASAPI",2,0)],

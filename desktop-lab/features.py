@@ -340,6 +340,10 @@ def confirm_cable_route(snapshot,current,input_id,output_id):
         raise ValueError("Вход Discord изменился. Настройте Discord заново.")
     return new[1]
 
+def route_gain_limit(verified_peer):
+    """Only a validated virtual endpoint gets unrestricted master gain."""
+    return 100 if verified_peer else 25
+
 def discord_diagnostic(rows,input_id):
     """Bounded, actionable explanation. Names are hints, not hardware identity."""
     source=next((x for x in rows if x[0]==input_id),None)

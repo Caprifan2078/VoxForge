@@ -288,8 +288,8 @@ def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=
     """Bounded in-memory sample or 3 s capture, then processed playback.
     Never open input and output concurrently. No recording saved to disk.
     """
-    if comparison is not None and (source is None or blend is not None or preset[1] not in (4,5) or comparison[1]!=preset[1]+6 or comparison[:1]+comparison[2:]!=preset[:1]+preset[2:]):
-        raise ValueError("A/B: нужна одна фраза и одинаковые параметры Быстрого и Баланса без микшера.")
+    if comparison is not None and (source is None or blend is not None or (preset[1],comparison[1]) not in ((4,10),(5,11),(12,4),(13,5)) or comparison[:1]+comparison[2:]!=preset[:1]+preset[2:]):
+        raise ValueError("A/B: нужна одна фраза и одинаковые параметры двух DSP-профилей без микшера.")
     if cancel():raise InterruptedError("Тест отменён")
     if source is None:
         check()

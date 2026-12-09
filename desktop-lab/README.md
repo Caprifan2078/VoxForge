@@ -125,3 +125,6 @@ Fixed stale preset round-trip test: effect 12 is now valid, effect 13 and negati
 
 ### Experimental Ultra profile (Windows Classic)
 Select Ultra in the DSP profile dropdown while stopped. Existing Fast/F0/Balanced/Studio settings and defaults are retained. Ultra maps all pitch presets to modes 12/13 (768-sample window, 192-sample hop), keeps RNNoise when the source preset requests it, and supports the same-mode non-clean mixer and offline export. Target declared DSP delay: 20 ms / 30 ms with cleanup; device and monitoring buffers are additional. Reduced spectral resolution can degrade low voices. Use the other profiles if quality is insufficient. This is not the Equalizer APO plugin or a zero-latency claim.
+
+
+Windows LIVE: removed the mandatory safe-output checkbox. Route identity, API compatibility, native virtual driver gate, mute and stop checks remain. A verified cable permits normal master gain; unverified/local output is capped at 25% for listening, without blocking start. Discord setup shows the exact detected input in a separate dialog. Added Ultra/Fast matched audition using the existing fixed recording; character-style presets are DSP approximations, not validated voice clones.

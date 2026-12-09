@@ -496,6 +496,11 @@ class DesktopDSP(unittest.TestCase):
             self.assertAlmostEqual(report["comparison_seconds"],2.6)
             audio.RawInputStream.assert_not_called()
             self.assertEqual(audio.RawOutputStream.call_count,1)
+            collected.clear()
+            ultra=("Bass",12,-5,-3,0,0)
+            report=quick_audition(LIB,ultra,None,1,source,None,1,lambda:False,audio=audio,comparison=fast)
+            self.assertEqual(b"".join(collected),render_clip(LIB,pcm,ultra,None,.25)+bytes(28800*2)+a)
+            self.assertAlmostEqual(report["comparison_seconds"],2.6)
             with self.assertRaises(ValueError):
                 quick_audition(LIB,fast,None,1,source,None,1,lambda:False,audio=audio,
                     comparison=("Bass",10,-7,-3,0,0))
