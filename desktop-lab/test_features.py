@@ -156,6 +156,23 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(tested_profile_hint(trial)[0],"fast")
         self.assertIsNone(character_variant_pair(catalog[0],catalog))
         self.assertIsNone(character_variant_pair(variants[0],variants))
+    def test_gallery_coverage_tracks_catalog(self):
+        import ast
+        from character_gallery import gallery_pairs,check_coverage
+        tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))
+        catalog=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="PRESETS" for t in n.targets))
+        pairs=gallery_pairs(catalog)
+        self.assertEqual(len(pairs),6)
+        names=[a[0] for a,_ in pairs]
+        self.assertIn("Гелий",names)
+        profiles=("fast","balanced","ultra")
+        rows=[{"source":i,"name":name,"profile":profile} for i in range(2) for name in names for profile in profiles]
+        self.assertEqual(len(rows),36)
+        check_coverage(rows,2,names,profiles)
+        for invalid in (rows[:-1],rows[:-1]+[rows[0]],rows+[rows[0]]):
+            with self.assertRaises(ValueError):check_coverage(invalid,2,names,profiles)
+        with self.assertRaises(ValueError):gallery_pairs([p for p in catalog if p[0]!="Гелий"])
+        with self.assertRaises(ValueError):gallery_pairs(list(catalog)+[pairs[-1][1]])
     def test_preset_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"presets.json"
