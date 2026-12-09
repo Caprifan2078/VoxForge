@@ -5,6 +5,7 @@ Only synthetic audio is exported.
 import argparse,hashlib,json,sys,tempfile,subprocess,time
 from random import Random
 from natural_reference_stats import paired_stats
+from natural_reference_selection import START,END,PER_GENDER,PRIOR_ROWS,raw_rows,confirmation_rows
 from pathlib import Path
 import numpy as np
 from natural_reference import build,sha,PINS
@@ -18,7 +19,6 @@ from vosk import Model,SetLogLevel
 
 METHODS=("stock","piper_whole","piper_robust")
 STRENGTH=.65
-START,END,PER_GENDER=768,1600,12  # disjoint from the pilot range [640,768)
 def evaluate(a):
     a.output.mkdir(parents=True,exist_ok=False)
     pack=a.output/"reference-pack"
@@ -39,6 +39,7 @@ def evaluate(a):
         "dataset_revision":REVISION,"dataset_sha256":EXPECTED_SHA256,"dataset_license":"CC BY 4.0","row_range":[START,END],
         "strength":STRENGTH,"reference_manifest":manifest,"rows":[],"screened":[],
         "confirmation":{"primary":"piper_whole","exploratory":"piper_robust","pilot_row_range":[640,768],
+                        "excluded_prior_rows":sorted(PRIOR_ROWS),"other_experiments_may_share_corpus":True,
                         "speaker_disjointness_verified":False,"production_approval":False}}
     def convert(x,method):
         converter.reference_mode="robust" if method=="piper_robust" else "whole"
@@ -57,13 +58,10 @@ def evaluate(a):
             "piper":cosine(verifier.embed(refs["piper_whole"]),piper_target)}
         report["different_target_cosine"]=cosine(stock_target,piper_target)
         raw_file=tmp/"source.audio";wav_file=tmp/"source.wav"
-        seen_audio=set()
-        for index,row,expected,raw in select_rows(a.dataset):
-            if index>=END or min(counts.values())==PER_GENDER:break
+        selected=[]
+        for index,row,expected,raw in confirmation_rows(lambda:raw_rows(a.dataset)):
+            if min(counts.values())==PER_GENDER:break
             raw_hash=hashlib.sha256(raw).hexdigest()
-            duplicate=raw_hash in seen_audio
-            seen_audio.add(raw_hash)
-            if index<START or duplicate:continue
             gender=str(row.get("gender"))
             if gender not in counts or counts[gender]>=PER_GENDER:continue
             truth=norm(expected)
@@ -76,8 +74,16 @@ def evaluate(a):
             base=edit(truth,norm(recognize(asr,x,RATE)));eligible=base<=.25*len(truth)
             report["screened"].append({"row":index,"id":row["id"],"gender":gender,"words":len(truth),"baseline_errors":base,"eligible":eligible})
             if not eligible:continue
-            counts[gender]+=1;source=verifier.embed(x)
-            rec={"row":index,"id":row["id"],"gender":gender,"words":len(truth),"baseline_errors":base,
+            counts[gender]+=1
+            selected.append((index,row["id"],gender,truth,base,raw_hash,x))
+        # Confirm coverage before expensive model renders; retain the screen audit on failure.
+        if min(counts.values())!=PER_GENDER:
+            report["complete"]=False;report["counts"]=counts
+            (a.output/"report.json").write_text(json.dumps(report,indent=2,ensure_ascii=False),encoding="utf-8")
+            raise SystemExit("Insufficient independent source coverage: "+str(counts))
+        for index,ident,gender,truth,base,raw_hash,x in selected:
+            source=verifier.embed(x)
+            rec={"row":index,"id":ident,"gender":gender,"words":len(truth),"baseline_errors":base,
                  "source_sha256":raw_hash,"conditions":[]}
             offset=len(report["rows"])%len(METHODS)
             for method in METHODS[offset:]+METHODS[:offset]:
