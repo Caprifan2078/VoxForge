@@ -7,7 +7,7 @@ from native import Engine, FRAME
 LIB=sys.argv.pop(1)
 class DesktopDSP(unittest.TestCase):
     def test_bad_mode(self):
-        with self.assertRaises(ValueError):Engine(LIB,12)
+        with self.assertRaises(ValueError):Engine(LIB,14)
     def test_mono_stereo_and_gain(self):
         source=array.array("h",[16000]*FRAME).tobytes()
         with Engine(LIB,0) as engine:
@@ -35,6 +35,30 @@ class DesktopDSP(unittest.TestCase):
                     self.assertLessEqual(max(abs(v) for v in a),16384)
                     energy+=sum(v*v for v in a)
                 self.assertGreater(energy,0)
+    def test_ultra_pitch_and_latency(self):
+        # Actual PCM, positive and negative shifts, not just a UI delay label.
+        # 440 Hz is deliberately within the short-window spectral resolution.
+        for shift in (-5,7):
+            with Engine(LIB,12) as engine:
+                self.assertEqual(engine.delay_ms,20)
+                out=bytearray(FRAME*2);samples=[]
+                for k in range(120):
+                    source=array.array('h',(round(9000*math.sin(2*math.pi*440*(k*FRAME+i)/48000)) for i in range(FRAME))).tobytes()
+                    engine.process(source,out,1,shift,0,0,0,.5)
+                    if k>=40:samples.extend(array.array('h',out))
+                def power(hz):
+                    w=2*math.pi*hz/48000
+                    return sum(x*math.cos(w*i) for i,x in enumerate(samples))**2+sum(x*math.sin(w*i) for i,x in enumerate(samples))**2
+                target=440*2**(shift/12)
+                self.assertGreater(power(target),power(440)*2)
+                print('ULTRA_PITCH_PASS shift=%d target=%.2f delay_ms=%d'%(shift,target,engine.delay_ms))
+        with Engine(LIB,13) as engine:self.assertEqual(engine.delay_ms,30)
+        from features import effective_preset,effective_blend
+        from live import render_clip
+        p=('Bass',4,-5,-3,0,0);b=('Robot',4,4,2,0,1)
+        pcm=array.array('h',(round(8000*math.sin(2*math.pi*220*i/48000)) for i in range(48000))).tobytes()
+        ultra=render_clip(LIB,pcm,effective_preset(p,'ultra'),effective_blend((b,35),'ultra'),.5)
+        self.assertEqual(len(ultra),len(pcm));self.assertTrue(any(ultra))
     def test_same_engine_voice_changes(self):
         # Actual native engine, continuous samples and no device open/close.
         with Engine(LIB,5) as engine:
@@ -285,7 +309,7 @@ class DesktopDSP(unittest.TestCase):
         source=[array.array("h",[int(22000*math.sin(2*math.pi*155*(k*FRAME+i)/48000))
                       for i in range(FRAME)]).tobytes() for k in range(32)]
         clip=array.array("h",[22000,-22000]*(FRAME*25)).tobytes()
-        for mode in (2,4,8,10):
+        for mode in (2,4,8,10,12):
             for channels in (1,2):
                 live=Live(LIB,1,2,channels,(-5,-3,.5,0,.8),mode,
                           blend=(("Robot",mode,4,2,.5,1),50),monitor=(3,2),audio=Audio())

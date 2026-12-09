@@ -18,7 +18,7 @@ def validate_preset(p):
     if not isinstance(p,(list,tuple)) or len(p)!=6:raise ValueError("Invalid preset")
     name,mode,pitch,formant,mix,effect=p
     if not isinstance(name,str) or not name.strip() or len(name)>48 or any(ord(c)<32 for c in name):raise ValueError("Invalid name")
-    if type(mode)!=int or not 0<=mode<=11 or type(effect)!=int or not 0<=effect<=12:raise ValueError("Invalid engine/effect")
+    if type(mode)!=int or not 0<=mode<=13 or type(effect)!=int or not 0<=effect<=12:raise ValueError("Invalid engine/effect")
     for x,lo,hi in ((pitch,-12,12),(formant,-6,6),(mix,0,1)):
         if type(x) not in (int,float) or not math.isfinite(x) or not lo<=x<=hi:raise ValueError("Invalid DSP parameter")
     return (name.strip(),mode,float(pitch),float(formant),float(mix),effect)
@@ -366,10 +366,11 @@ def discord_diagnostic(rows,input_id):
             "Проверьте, что CABLE Input и CABLE Output включены в Windows, затем обновите список.\n"+names)
 
 
-DSP_PROFILES={"fast":{}, "tracked":{4:8,5:9}, "studio":{4:2,5:3}, "balanced":{4:10,5:11}}
+DSP_PROFILES={"fast":{}, "tracked":{4:8,5:9}, "studio":{4:2,5:3}, "balanced":{4:10,5:11}, "ultra":{2:12,3:13,4:12,5:13,6:12,7:13,8:12,9:13,10:12,11:13}}
 DSP_MODE_INFO=(("Оригинал",0),("Очистка",10),("Студия",140),("Студия + очистка",150),
                ("Быстрый",50),("Быстрый + очистка",60),("Адаптивный",50),("Адаптивный + очистка",60),
-               ("F0",50),("F0 + очистка",60),("Баланс",90),("Баланс + очистка",100))
+               ("F0",50),("F0 + очистка",60),("Баланс",90),("Баланс + очистка",100),
+               ("Минимальная задержка",20),("Минимальная задержка + очистка",30))
 def dsp_mode_label(mode):
     if type(mode)!=int or not 0<=mode<len(DSP_MODE_INFO):raise ValueError("Invalid DSP mode")
     name,delay=DSP_MODE_INFO[mode]
@@ -383,7 +384,7 @@ def tested_profile_hint(preset):
     return None
 
 def effective_preset(preset,profile="fast"):
-    """Map only ordinary fast presets; explicit custom engines stay intact."""
+    """Existing profiles map ordinary fast presets. Ultra explicitly maps all pitch engines, retaining cleanup."""
     p=validate_preset(preset)
     if profile not in DSP_PROFILES:raise ValueError("Invalid DSP profile")
     return (p[0],DSP_PROFILES[profile].get(p[1],p[1]),*p[2:])
@@ -395,13 +396,13 @@ def compatible_blend(primary,blend,profile="fast"):
     if blend is None:return None
     secondary,ratio=blend
     mode=effective_preset(primary,profile)[1]
-    if mode not in (2,4,8,10) or effective_preset(secondary,profile)[1]!=mode:return None
+    if mode not in (2,4,8,10,12) or effective_preset(secondary,profile)[1]!=mode:return None
     if type(ratio)!=int or not 0<=ratio<=100:raise ValueError("Invalid blend ratio")
     return blend
 
 def mixer_candidates(presets,primary,profile="fast"):
     mode=effective_preset(primary,profile)[1]
-    if mode not in (2,4,8,10):return []
+    if mode not in (2,4,8,10,12):return []
     return [p for p in presets if effective_preset(p,profile)[1]==mode]
 
 def live_voice_choice(current,target,profile="fast"):

@@ -55,7 +55,7 @@ class Live:
         try:
             self._refresh_route(force=True)
             if blend is not None:
-                if mode not in (2,4,8,10) or blend[0][1]!=mode:raise ValueError("Микшер требует одинаковый DSP без шумоподавления")
+                if mode not in (2,4,8,10,12) or blend[0][1]!=mode:raise ValueError("Микшер требует одинаковый DSP без шумоподавления")
                 self.second=Engine(lib,mode)
                 if self.second.delay_ms!=self.engine.delay_ms:raise ValueError("Разная задержка голосов")
                 self.secondary_buffer=bytearray(FRAME*channels*2)
@@ -243,7 +243,7 @@ def render_clip(lib,source,preset,blend=None,gain=.25,*,cancel=lambda:False):
         secondary=None
         if blend is not None:
             extra,ratio=blend;extra=validate_preset(extra)
-            if p[1] not in (2,4,8,10) or extra[1]!=p[1] or type(ratio)!=int or not 0<=ratio<=100:
+            if p[1] not in (2,4,8,10,12) or extra[1]!=p[1] or type(ratio)!=int or not 0<=ratio<=100:
                 raise ValueError("Invalid Classic mixer")
             secondary=stack.enter_context(Engine(lib,p[1]))
             if secondary.delay_ms!=primary.delay_ms:raise ValueError("Incompatible delay")

@@ -60,16 +60,18 @@ class FeatureTests(unittest.TestCase):
         self.assertIsNone(tested_profile_hint(("Дарт Вейдер · стиль",4,-7,-3,0,0)))
         self.assertIsNone(tested_profile_hint(("Робот",4,-2,-1,0,1)))
     def test_dsp_labels(self):
-        self.assertEqual(len(DSP_MODE_INFO),12)
+        self.assertEqual(len(DSP_MODE_INFO),14)
         self.assertEqual(dsp_mode_label(8),"F0 · DSP 50 мс")
         self.assertEqual(dsp_mode_label(11),"Баланс + очистка · DSP 100 мс")
-        for invalid in (-1,12,True,"4"):
+        self.assertEqual(dsp_mode_label(12),"Минимальная задержка · DSP 20 мс")
+        self.assertEqual(dsp_mode_label(13),"Минимальная задержка + очистка · DSP 30 мс")
+        for invalid in (-1,14,True,"4"):
             with self.assertRaises(ValueError):dsp_mode_label(invalid)
     def test_effective_f0_mode(self):
         a=("Bass",4,-5,-3,0,0);b=("Robot",4,4,2,0,1)
         self.assertEqual(effective_preset(a,"fast"),a)
         self.assertEqual(effective_preset(a,"tracked"),("Bass",8,-5,-3,0,0))
-        for mode in range(12):
+        for mode in range(14):
             p=("QA",mode,0,0,0,0)
             self.assertEqual(effective_preset(p,"tracked")[1],{4:8,5:9}.get(mode,mode))
         self.assertEqual(effective_blend((b,35),"tracked"),(("Robot",8,4,2,0,1),35))
@@ -77,13 +79,18 @@ class FeatureTests(unittest.TestCase):
         self.assertTrue(live_voice_choice(a,("Tracked",8,0,0,0,0),"tracked"))
         self.assertFalse(live_voice_choice(a,("Tracked",8,0,0,0,0)))
         self.assertFalse(live_voice_choice(a,("Hybrid",5,0,0,0,0),"tracked"))
-        for mode in range(12):
+        for mode in range(14):
             p=("QA",mode,0,0,0,0)
             self.assertEqual(effective_preset(p,"studio")[1],{4:2,5:3}.get(mode,mode))
         self.assertEqual(effective_blend((b,35),"studio")[0][1],2)
-        for mode in range(12):
+        for mode in range(14):
             self.assertEqual(effective_preset(("QA",mode,0,0,0,0),"balanced")[1],{4:10,5:11}.get(mode,mode))
         self.assertEqual(mixer_candidates([a,b],a,"balanced"),[a,b])
+        for mode in range(14):
+            p=("QA",mode,0,0,0,0)
+            self.assertEqual(effective_preset(p,"ultra")[1],mode if mode<2 or mode>=12 else 12+mode%2)
+        self.assertEqual(mixer_candidates([a,b],a,"ultra"),[a,b])
+        self.assertIsNone(compatible_blend(a,(("Clean",5,0,0,1,0),35),"ultra"))
         blend=(b,35)
         for profile in DSP_PROFILES:self.assertEqual(compatible_blend(a,blend,profile),blend)
         self.assertIsNone(compatible_blend(("Dry",0,0,0,0,0),blend))
@@ -104,7 +111,7 @@ class FeatureTests(unittest.TestCase):
             save_presets(p,values)
             self.assertEqual(load_presets(p),values)
             old=p.read_bytes()
-            for bad in [("bad",12,0,0,0,0),("bad",5,float("nan"),0,0,0),("bad",5,0,7,0,0),("bad",5,0,0,2,0),("bad",4,0,0,0,13),("bad",4,0,0,0,-1)]:
+            for bad in [("bad",14,0,0,0,0),("bad",5,float("nan"),0,0,0),("bad",5,0,7,0,0),("bad",5,0,0,2,0),("bad",4,0,0,0,13),("bad",4,0,0,0,-1)]:
                 with self.assertRaises(ValueError):save_presets(p,[bad])
             with self.assertRaises(ValueError):save_presets(p,[values[0],values[0]])
             self.assertEqual(p.read_bytes(),old)
