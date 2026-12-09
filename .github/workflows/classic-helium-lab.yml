@@ -1,0 +1,73 @@
+name: Classic Helium quality lab
+on:
+  push:
+    branches: ['lab/**']
+    paths:
+      - 'quality-lab/classic_helium_qa.py'
+      - 'quality-lab/test_classic_helium_qa.py'
+      - '.github/workflows/classic-helium-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: classic-helium-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  helium:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Quality-Native-Linux
+          run-id: 48286196647
+          github-token: ${{ github.token }}
+          path: quality-native
+      - run: python -m pip install --disable-pip-version-check numpy==2.2.6 scipy==1.15.3 vosk==0.3.45 pyarrow==19.0.1 praat-parselmouth==0.4.6
+      - uses: actions/cache@v4
+        with:
+          path: vosk-model-small-ru-0.22
+          key: vox-qa-vosk-small-ru-0.22-v1
+      - uses: actions/cache@v4
+        with:
+          path: .quality-data/fleurs-ru-test.parquet
+          key: vox-quality-fleurs-ru-1e5bbee150c05a21
+      - name: Prepare offline speech recognizer
+        run: |
+          set -euo pipefail
+          if [ ! -f vosk-model-small-ru-0.22/am/final.mdl ]; then
+            curl --fail --location --retry 3 --max-time 180 -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
+            python - <<'PY'
+          import zipfile
+          from pathlib import Path
+          with zipfile.ZipFile("vosk.zip") as z:
+              for f in z.infolist():
+                  p=Path(f.filename)
+                  if p.is_absolute() or ".." in p.parts or not p.parts or p.parts[0]!="vosk-model-small-ru-0.22":raise ValueError("Unexpected model archive member")
+              if sum(f.file_size for f in z.infolist())>200_000_000:raise ValueError("Oversized model archive")
+              z.extractall(".")
+          PY
+          fi
+          test -s vosk-model-small-ru-0.22/am/final.mdl
+      - run: sudo apt-get update -q && sudo apt-get install -y ffmpeg
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Classic-Test-Speech
+          run-id: 48286196647
+          github-token: ${{ github.token }}
+          path: quality-speech
+      - run: python quality-lab/test_classic_helium_qa.py
+      - run: python quality-lab/classic_helium_qa.py --lib quality-native/voxdesktop.so --asr vosk-model-small-ru-0.22 --dataset .quality-data/fleurs-ru-test.parquet --speech quality-speech --output helium-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VoxForge-Helium-Quality-Lab
+          path: helium-results/
+          if-no-files-found: error
