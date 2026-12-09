@@ -19,11 +19,13 @@ FP32_FILES={
     "dit.onnx":(53572968,"6e56208ad1de532ffac9c0fc622049049908096dabb1b9816e9ded45a505dce3"),
     "vocos.onnx":(36489112,"f5f08602215204d1da27df5f74939084f0a9f7709fa1a1c976e330fa0391c95d"),
 }
+SPEAKER_FP32_FILES={"speaker/speaker.onnx":(1296503955,"875256c7738f9d573fa215dc4c327dcf509cfc132918cc39beac5425fecb610b")}
 RATE=16000
 CHUNK=2560
 
-def verify(root,fp32=False):
-    for name,(size,digest) in ({**FILES,**FP32_FILES} if fp32 else FILES).items():
+def verify(root,fp32=False,*,speaker_fp32=False):
+    expected={**FILES,**(FP32_FILES if fp32 else {}),**(SPEAKER_FP32_FILES if speaker_fp32 else {})}
+    for name,(size,digest) in expected.items():
         path=root/name
         if not path.is_file() or path.stat().st_size!=size:raise ValueError("Missing or wrong size: "+name)
         with path.open("rb") as f:actual=hashlib.file_digest(f,"sha256").hexdigest()
@@ -54,6 +56,25 @@ def environment():
             "cpu_flags":cpu_flags,"logical_cpus":os.cpu_count(),"ort":ort.__version__,
             "numpy":np.__version__,"providers":ort.get_available_providers()}
 
+def host_quality(environment_info):
+    """Classify observed feature evidence, not compatibility or quality approval."""
+    machine=str(environment_info.get("machine","")).lower()
+    flags=set(environment_info.get("cpu_flags") or ())
+    if machine not in ("x86_64","amd64","x64") or not flags:
+        category="unknown"
+        warning="CPU feature evidence unavailable; MeanVC2 quality is unverified on this host."
+    elif flags.intersection(("avx512_vnni","avx_vnni","avxvnni")):
+        category="vnni_reported"
+        warning="VNNI reported; this is not a quality guarantee. Listen to the result."
+    elif "avx2" in flags:
+        category="avx2_without_reported_vnni"
+        warning="MeanVC2 INT8 quality differed on a tested AVX2-only host. Compare with OpenVoice before use."
+    else:
+        category="other_x86"
+        warning="Unverified x86 feature set; MeanVC2 quality requires listening."
+    return {"category":category,"warning":warning,"quality_approved":False}
+
+
 def read_wav(path,maximum):
     with wave.open(str(path),"rb") as w:
         n=w.getnframes()
@@ -77,10 +98,12 @@ def write_wav(path,x):
         w.setparams((1,2,RATE,0,"NONE","not compressed"))
         w.writeframes(np.rint(x*32767).astype("<i2").tobytes())
 
-def encode(root,references):
+def encode(root,references,*,speaker_fp32=False):
+    if type(speaker_fp32)!=bool:raise ValueError("Invalid speaker precision flag")
     options=ort.SessionOptions();options.intra_op_num_threads=2;options.inter_op_num_threads=1
     started=time.perf_counter()
-    session=ort.InferenceSession(str(root/"speaker/speaker.int8.onnx"),options,providers=["CPUExecutionProvider"])
+    filename="speaker/speaker.onnx" if speaker_fp32 else "speaker/speaker.int8.onnx"
+    session=ort.InferenceSession(str(root/filename),options,providers=["CPUExecutionProvider"])
     load=time.perf_counter()-started;rows=[]
     for x in references:
         started=time.perf_counter();z=session.run(["embedding"],{"wav":x[None,:]})[0]
@@ -88,7 +111,11 @@ def encode(root,references):
         rows.append((z,time.perf_counter()-started))
     return load,rows
 
-def render(vc,x,embedding=None):
+def render(vc,x,embedding=None,*,causal_gain=False,slow_gain=False):
+    if type(causal_gain)!=bool or type(slow_gain)!=bool or (causal_gain and slow_gain):raise ValueError("Invalid gain flags")
+    from meanvc2_gain import CausalSpeechGain, SlowSpeechGain
+    conditioner=SlowSpeechGain() if slow_gain else CausalSpeechGain() if causal_gain else None
+    gains=[];gain_times=[]
     if embedding is not None:vc.set_target(embedding)
     else:
         if vc.spk is None:raise ValueError("Prepare a target voice first")
@@ -98,7 +125,13 @@ def render(vc,x,embedding=None):
     n=len(x);padded=np.pad(x,(0,(-n)%CHUNK))
     for k in range(len(padded)//CHUNK+4):
         chunk=padded[k*CHUNK:(k+1)*CHUNK] if k*CHUNK<len(padded) else np.zeros(CHUNK,np.float32)
-        start=time.perf_counter();y=vc.process(chunk);ms=(time.perf_counter()-start)*1000;fed+=CHUNK
+        start=time.perf_counter()
+        if conditioner is not None:
+            chunk,gain=conditioner.process(chunk)
+            if k*CHUNK<len(padded):
+                gains.append(20*math.log10(gain))
+                gain_times.append((time.perf_counter()-start)*1000)
+        y=vc.process(chunk);ms=(time.perf_counter()-start)*1000;fed+=CHUNK
         if not np.isfinite(y).all():raise ValueError("Nonfinite output")
         if k*CHUNK<len(padded):times.append(ms)
         if len(y):
@@ -113,7 +146,9 @@ def render(vc,x,embedding=None):
     return y,{"input_seconds":n/RATE,"raw_output_seconds":len(raw)/RATE,"output_seconds":len(y)/RATE,
         "first_output_buffer_plus_compute_ms":first,"p50_ms":float(np.percentile(times,50)),
         "p95_ms":float(np.percentile(times,95)),"max_ms":max(times),"deadline_misses":sum(v>160 for v in times),
-        "chunks":len(times),"peak":float(np.max(np.abs(y))),"rms":float(np.sqrt(np.mean(y*y)))}
+        "chunks":len(times),"peak":float(np.max(np.abs(y))),"rms":float(np.sqrt(np.mean(y*y))),
+        "causal_gain":causal_gain,"slow_gain":slow_gain,"gain_db_range":[min(gains),max(gains)] if gains else None,
+        "gain_p95_ms":float(np.percentile(gain_times,95)) if gain_times else None}
 
 def main():
     p=argparse.ArgumentParser()

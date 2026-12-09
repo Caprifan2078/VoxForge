@@ -7,14 +7,33 @@ on:
       - 'neural-voice/meanvc2_human_qa.py'
       - 'neural-voice/meanvc2_batch.py'
       - 'neural-voice/meanvc2_soak.py'
+      - 'neural-voice/meanvc2_gain.py'
+      - 'neural-voice/test_meanvc2_gain.py'
+      - 'neural-voice/test_meanvc2_host_quality.py'
       - '.github/workflows/meanvc2-onnx-lab.yml'
   workflow_dispatch:
+    inputs:
+      ablation:
+        description: MeanVC2 experiment (FP32 speaker requires an extra 1.3 GB model)
+        type: choice
+        options: [input-level, stream-level, speaker-precision, avx2, precision]
+        default: input-level
+      cpu_target:
+        description: Required reported CPU feature class; fail early on a different host
+        type: choice
+        options: [any, avx2_without_reported_vnni, vnni_reported]
+        default: any
 permissions:
   contents: read
 jobs:
   synthetic-inference:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 55
+    env:
+      # The causal experiment must actually exercise both streaming gains on
+      # push. Other lab branches keep their existing lighter default.
+      VOX_ABLATION: ${{ inputs.ablation || (github.ref_name == 'lab/meanvc2-causal-level-20261206' && 'stream-level' || 'input-level') }}
+      VOX_CPU_TARGET: ${{ inputs.cpu_target || 'any' }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/checkout@v6
@@ -27,10 +46,29 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install --disable-pip-version-check numpy==2.2.6 onnxruntime==1.27.0
+      - run: python neural-voice/test_meanvc2_gain.py
+      - run: python neural-voice/test_meanvc2_host_quality.py
+      - name: Check CPU feature requirement before model downloads
+        run: |
+          python - <<'PY'
+          import json,os,sys
+          sys.path.insert(0,"neural-voice")
+          from meanvc2_onnx_smoke import environment,host_quality
+          env=environment()
+          observed=host_quality(env)["category"]
+          required=os.environ["VOX_CPU_TARGET"]
+          print("MEANVC2 HOST "+json.dumps({"required":required,"observed":observed,"cpu":env["cpu_model"],"ort":env["ort"]}),flush=True)
+          if required not in ("any",observed):
+              raise SystemExit("Required CPU feature class not available on this runner; experiment not performed.")
+          if os.environ["VOX_ABLATION"] not in ("input-level","stream-level","speaker-precision","avx2","precision"):
+              raise SystemExit("Unknown experiment")
+          PY
       - uses: actions/cache@v4
         with:
-          path: meanvc2-models
-          key: vox-meanvc2-2db97430-int8-fp32-v2
+          path: |
+            meanvc2-models/*.onnx
+            meanvc2-models/speaker/speaker.int8.onnx
+          key: vox-meanvc2-2db97430-stream-graphs-v3
       - name: Fetch pinned graphs and verify sizes and hashes
         run: |
           set -euo pipefail
@@ -98,6 +136,8 @@ jobs:
           classic=json.loads((root/"batch-report.json").read_text())
           level=json.loads((root/"batch-level-report.json").read_text())
           assert classic["prepare_speech"] is False and level["prepare_speech"] is True
+          assert classic["host_quality"]==level["host_quality"]
+          assert classic["host_quality"]["quality_approved"] is False
           assert level["reference_encodes"]==level["target_preparations"]==1 and len(level["files"])==2
           for a,b in zip(classic["files"],level["files"]):
               assert a["input"]==b["input"] and a["input_gain_db"]==0
@@ -139,8 +179,72 @@ jobs:
           PY
           fi
           test -s vosk-model-small-ru-0.22/am/final.mdl
+      - uses: actions/cache@v4
+        if: env.VOX_ABLATION == 'speaker-precision'
+        with:
+          path: meanvc2-models/speaker/speaker.onnx
+          key: vox-meanvc2-speaker-fp32-875256c7-v1
+      - name: Fetch and verify optional FP32 speaker graph
+        if: env.VOX_ABLATION == 'speaker-precision'
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import sys,hashlib,subprocess,json
+          from pathlib import Path
+          sys.path.insert(0,"neural-voice")
+          from meanvc2_onnx_smoke import SPEAKER_FP32_FILES,REVISION,verify
+          root=Path("meanvc2-models")
+          manifest=json.loads(Path("meanvc2-upstream/huggingface/manifest.json").read_text())["files"]
+          name,(size,digest)=next(iter(SPEAKER_FP32_FILES.items()))
+          entry=manifest[name]
+          if (entry["bytes"],entry["sha256"])!=(size,digest):raise ValueError("Pinned speaker manifest mismatch")
+          path=root/name
+          def valid(p):
+              if not p.is_file() or p.stat().st_size!=size:return False
+              with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()==digest
+          if not valid(path):
+              part=path.with_name(path.name+".part")
+              try:
+                  subprocess.run(["curl","--fail","--location","--retry","2","--max-time","600","--max-filesize",str(size),"-o",str(part),"https://huggingface.co/kiarina/MeanVC2-ONNX/resolve/"+REVISION+"/"+name],check=True)
+                  if not valid(part):raise ValueError("FP32 speaker checksum mismatch")
+                  part.replace(path)
+              finally:part.unlink(missing_ok=True)
+          verify(root,fp32=True,speaker_fp32=True)
+          PY
       - name: Paired actual model inference on human Russian speech
-        run: python neural-voice/meanvc2_human_qa.py --models meanvc2-models --host meanvc2-upstream/tool --openvoice model-cache --asr vosk-model-small-ru-0.22 --references /tmp/ref1-16.wav /tmp/ref2-16.wav --output meanvc2-results/human-qa.json --ablation input-level
+        run: python neural-voice/meanvc2_human_qa.py --models meanvc2-models --host meanvc2-upstream/tool --openvoice model-cache --asr vosk-model-small-ru-0.22 --references /tmp/ref1-16.wav /tmp/ref2-16.wav --output meanvc2-results/human-qa.json --ablation "$VOX_ABLATION"
+      - name: Verify the selected speech experiment actually ran
+        run: |
+          python - <<'PY'
+          import json, math, os
+          from pathlib import Path
+          r=json.loads(Path('meanvc2-results/human-qa.json').read_text())
+          mode=os.environ['VOX_ABLATION']
+          assert r['ablation']==mode, 'Wrong experiment in output report'
+          if mode=='stream-level':
+              engines={'meanvc2','meanvc2_level','meanvc2_causal','meanvc2_slow','openvoice_full','openvoice_clarity'}
+              expected={(e,t) for e in engines for t in (1,2)}
+              rows=r['rows']
+              assert len(rows)==12 and len({x['row'] for x in rows})==12
+              assert all(x['eligible'] for x in rows)
+              assert all(sum(x['gender']==g for x in rows)==6 for g in ('0','1'))
+              assert len(r['aggregate'])==12 and {(x['engine'],x['target']) for x in r['aggregate']}==expected
+              for row in rows:
+                  items=row['conditions']
+                  assert len(items)==12 and {(x['engine'],x['target']) for x in items}==expected
+                  for item in items:
+                      engine=item['engine']
+                      if not engine.startswith('meanvc2'):continue
+                      t=item['timing']
+                      assert t['causal_gain'] is (engine=='meanvc2_causal')
+                      assert t['slow_gain'] is (engine=='meanvc2_slow')
+                      assert t['chunks']>0 and 0<=t['deadline_misses']<=t['chunks']
+                      if engine in ('meanvc2_causal','meanvc2_slow'):
+                          assert math.isfinite(t['gain_p95_ms']) and t['gain_p95_ms']>=0
+                          assert len(t['gain_db_range'])==2 and all(math.isfinite(x) for x in t['gain_db_range'])
+              print('MEANVC2 STREAM EXPERIMENT VERIFIED: 12 clips, 2 targets, 6 conditions, 144 conversions')
+          print('MEANVC2 EXPERIMENT VERIFIED: '+mode)
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
