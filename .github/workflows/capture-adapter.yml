@@ -1,0 +1,99 @@
+name: Windows capture DSP adapter lab
+on:
+  push:
+    branches: ['lab/windows-capture-dsp-adapter-20261207']
+    paths: ['android-lab/native/**', 'windows-capture/**', '.github/workflows/capture-adapter.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 windows-capture/test_chain_plan.py
+      - run: c++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer windows-capture/test_lease_publisher.cpp -o /tmp/vox-publisher && /tmp/vox-publisher
+      - run: c++ -std=c++17 -O2 -pthread windows-capture/test_voice_lease.cpp -o /tmp/vox-lease-test && /tmp/vox-lease-test
+      - run: c++ -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer windows-capture/test_host_slot.cpp -o /tmp/vox-host-slot && /tmp/vox-host-slot
+      - run: python3 windows-capture/test_control_client.py
+      - run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb
+      - run: xvfb-run -a /usr/bin/python3 windows-capture/test_control_panel.py
+      - run: VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
+      - run: cmake -S windows-capture -B build-adapter -DCMAKE_BUILD_TYPE=Release && cmake --build build-adapter --target vox_capture_adapter_test vox_capture_host_test --parallel 2
+      - run: ctest --test-dir build-adapter -R '^capture_(adapter|host)$' --verbose
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja git
+      - shell: msys2 {0}
+        run: |
+          VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
+          cmake -S windows-capture -B build-adapter -G Ninja -DCMAKE_BUILD_TYPE=Release
+          c++ -std=c++17 -O2 windows-capture/test_lease_publisher.cpp -o /tmp/vox-publisher.exe && /tmp/vox-publisher.exe
+          c++ -std=c++17 -O2 -pthread windows-capture/test_voice_lease.cpp -o /tmp/vox-lease-test.exe && /tmp/vox-lease-test.exe
+          c++ -std=c++17 -O2 -pthread windows-capture/test_host_slot.cpp -o /tmp/vox-host-slot.exe && /tmp/vox-host-slot.exe
+          cmake --build build-adapter --target vox_capture_adapter_test vox_capture_host_test --parallel 2
+          ctest --test-dir build-adapter -R '^capture_(adapter|host)$' --verbose
+          # The separate MSVC host deliberately does not search the MSYS2 PATH.
+          objdump -p build-adapter/vox_capture_host.dll | grep 'DLL Name:'
+          cp /ucrt64/bin/libwinpthread-1.dll build-adapter/
+          objdump -p build-adapter/libwinpthread-1.dll | grep 'DLL Name:'
+      - name: Compile and exercise real Windows SDK APO interfaces
+        shell: pwsh
+        run: |
+          cmake -S windows-capture/apo-prototype -B build-apo -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-apo --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item build-adapter/vox_capture_host.dll,build-adapter/libwinpthread-1.dll build-apo/Release/
+          $dll = (Resolve-Path build-apo/Release/vox_capture_host.dll).Path
+          $server = (Resolve-Path build-apo/Release/vox_apo_lab.dll).Path
+          & build-apo/Release/vox_apo_prototype.exe $dll $server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test CAPX writer against actual Windows COM memory store (no endpoint writes)
+        shell: pwsh
+        run: |
+          & build-apo/Release/vox_endpoint_writer.exe --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test private controller process and COM worker
+        shell: pwsh
+        run: |
+          python windows-capture/test_control_worker.py build-apo/Release/vox_control_worker.exe build-apo/Release/vox_apo_lab.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test incremental controller client
+        shell: pwsh
+        run: |
+          python windows-capture/test_control_client.py build-apo/Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python windows-capture/test_control_panel.py build-apo/Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test capture format classifier and probe available endpoints
+        shell: pwsh
+        run: |
+          & build-apo/Release/vox_capture_probe.exe --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build-apo/Release/vox_capture_probe.exe --probe
+          $probe = $LASTEXITCODE
+          if ($probe -eq 3) { Write-Warning "Endpoint enumeration unavailable on CI host; hardware not verified" }
+          elseif ($probe -ne 0) { exit $probe }
+          exit 0
+      - name: Assemble read-only microphone diagnostics
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path diagnostics-out | Out-Null
+          Copy-Item build-apo/Release/vox_capture_probe.exe diagnostics-out/
+          Copy-Item windows-capture/diagnostics/* diagnostics-out/
+          "source=$env:GITHUB_SHA" | Set-Content diagnostics-out/BUILD.txt
+          Get-FileHash diagnostics-out/vox_capture_probe.exe -Algorithm SHA256 | Format-List | Out-File diagnostics-out/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Capture-Probe-Lab
+          path: diagnostics-out/
+          if-no-files-found: error

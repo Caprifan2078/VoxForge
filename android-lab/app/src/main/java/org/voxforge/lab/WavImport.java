@@ -9,13 +9,16 @@ final class WavImport {
     private static void checkCancelled(StudioWav.Cancel cancel)throws InterruptedIOException{
         if(cancel.cancelled())throw new InterruptedIOException("Импорт отменён");
     }
-    private static void skip(DataInputStream in,long n,StudioWav.Cancel cancel)throws IOException{
+    private static void skip(DataInputStream in,long n,byte[] scratch,StudioWav.Cancel cancel)throws IOException{
+        // FileInputStream.skip can succeed past EOF. Read the declared bytes
+        // in bounded chunks to validate metadata and padding on real files.
         while(n>0){
             checkCancelled(cancel);
-            int k=in.skipBytes((int)Math.min(n,8192));
-            if(k==0){in.readByte();k=1;}
+            int k=in.read(scratch,0,(int)Math.min(n,scratch.length));
+            if(k<=0)throw new EOFException("Повреждённый WAV");
             n-=k;
         }
+        checkCancelled(cancel);
     }
     static int convert(InputStream source,File raw,StudioWav.Cancel cancel)throws IOException{
         DataInputStream in=new DataInputStream(new BufferedInputStream(source));
@@ -23,6 +26,7 @@ final class WavImport {
         long riff=u32(in);
         if(riff<4||riff>MAX_RIFF||in.readInt()!=0x57415645)throw new IOException("Неверный или слишком большой WAV");
         long left=riff-4;int channels=0,rate=0,align=0;boolean fmt=false;
+        byte[] scratch=new byte[8192];
         while(left>=8){
             if(cancel.cancelled())throw new InterruptedIOException("Импорт отменён");
             int tag=in.readInt();long len=u32(in);left-=8;
@@ -33,22 +37,27 @@ final class WavImport {
                 int format=u16(in);channels=u16(in);long sr=u32(in),byteRate=u32(in);align=u16(in);int bits=u16(in);
                 if(format!=1||bits!=16||(channels!=1&&channels!=2)||(sr!=44100&&sr!=48000)||align!=channels*2||byteRate!=sr*align)
                     throw new IOException("Поддерживается PCM16 WAV, моно/стерео, 44,1 или 48 кГц");
-                rate=(int)sr;fmt=true;skip(in,padded-16,cancel);
+                rate=(int)sr;fmt=true;skip(in,padded-16,scratch,cancel);
             }else if(tag==0x64617461){
                 if(!fmt||len==0||len%align!=0||len/align>rate*30L)throw new IOException("WAV: максимум 30 секунд, корректные PCM-кадры");
                 int n=(int)(len/align);
                 short[] mono=new short[n];
-                for(int i=0;i<n;i++){
-                    if((i&4095)==0&&cancel.cancelled())throw new InterruptedIOException("Импорт отменён");
-                    int a=(short)u16(in);
-                    mono[i]=(short)(channels==1?a:Math.round((a+(short)u16(in))/2f));
+                byte[] block=new byte[4096*align];
+                for(int start=0;start<n;start+=4096){
+                    checkCancelled(cancel);
+                    int frames=Math.min(4096,n-start);
+                    in.readFully(block,0,frames*align);
+                    for(int i=0,j=0;i<frames;i++,j+=align){
+                        int a=(short)((block[j]&255)|(block[j+1]<<8));
+                        mono[start+i]=(short)(channels==1?a:Math.round((a+(short)((block[j+2]&255)|(block[j+3]<<8)))/2f));
+                    }
                 }
                 // Validate trailing RIFF chunks too, rather than accepting a truncated container.
-                skip(in,padded-len,cancel);left-=padded;
-                while(left>=8){checkCancelled(cancel);in.readInt();long k=u32(in);left-=8;long pad=k+(k&1);if(pad>left)throw new EOFException("Повреждённый WAV");skip(in,pad,cancel);left-=pad;}
+                skip(in,padded-len,scratch,cancel);left-=padded;
+                while(left>=8){checkCancelled(cancel);in.readInt();long k=u32(in);left-=8;long pad=k+(k&1);if(pad>left)throw new EOFException("Повреждённый WAV");skip(in,pad,scratch,cancel);left-=pad;}
                 if(left!=0)throw new EOFException("Неверная граница RIFF");
                 return writeMono(mono,n,rate,raw,cancel);
-            }else skip(in,padded,cancel);
+            }else skip(in,padded,scratch,cancel);
             left-=padded;
         }
         throw new IOException("Нет PCM-данных");
@@ -69,8 +78,12 @@ final class WavImport {
         return outCount;
     }
     // Rational 160/147 upsampling, 48-tap Blackman-windowed sinc, precomputed phase kernels.
-    private static void resample(short[] a,int length,DataOutput out,int count,StudioWav.Cancel cancel)throws IOException{
-        final int radius=24;
+    private static final int RADIUS=24;
+    private static final class Kernels {
+        static final double[][] TABLE=buildKernel();
+    }
+    private static double[][] buildKernel(){
+        final int radius=RADIUS;
         double[][] kernel=new double[160][radius*2];
         for(int p=0;p<160;p++){
             double sum=0;
@@ -82,11 +95,20 @@ final class WavImport {
             }
             for(int j=0;j<radius*2;j++)kernel[p][j]/=sum;
         }
+        return kernel;
+    }
+    private static void resample(short[] a,int length,DataOutput out,int count,StudioWav.Cancel cancel)throws IOException{
+        final double[][] kernel=Kernels.TABLE;
         for(int i=0;i<count;i++){
             if((i&1023)==0&&cancel.cancelled())throw new InterruptedIOException("Импорт отменён");
-            int pos=i*147/160,phase=i*147%160;
+            int pos=i*147/160,phase=i*147%160,first=pos-RADIUS+1;
+            double[] weights=kernel[phase];
             double v=0;
-            for(int j=0;j<radius*2;j++)v+=a[Math.max(0,Math.min(length-1,pos+j-radius+1))]*kernel[phase][j];
+            if(first>=0&&first<=length-weights.length){
+                for(int j=0;j<weights.length;j++)v+=a[first+j]*weights[j];
+            }else{
+                for(int j=0;j<weights.length;j++)v+=a[Math.max(0,Math.min(length-1,first+j))]*weights[j];
+            }
             StudioWav.le16(out,(int)Math.max(-32768,Math.min(32767,Math.round(v))));
         }
     }

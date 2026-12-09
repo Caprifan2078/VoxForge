@@ -39,6 +39,8 @@ jobs:
           java -cp /tmp/voxlab-java org.voxforge.lab.VoiceSearchTest
           javac -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/StudioWav.java android-lab/qa/StudioWavTest.java
           java -cp /tmp/voxlab-java org.voxforge.lab.StudioWavTest
+          javac -encoding UTF-8 -cp /tmp/voxlab-java -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/{StudioTransfer,StudioCache}.java android-lab/qa/StudioTransferTest.java
+          java -cp /tmp/voxlab-java org.voxforge.lab.StudioTransferTest
           javac -encoding UTF-8 -cp /tmp/voxlab-java -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/SpeechMask.java android-lab/qa/SpeechMaskTest.java
           java -cp /tmp/voxlab-java org.voxforge.lab.SpeechMaskTest
           javac -cp /tmp/voxlab-java -d /tmp/voxlab-java android-lab/app/src/main/java/org/voxforge/lab/WavImport.java android-lab/qa/WavImportTest.java
@@ -241,6 +243,7 @@ jobs:
             python3 -c "import xml.etree.ElementTree as ET,re; x=ET.parse('emulator-qa/studio.xml'); n=next(n for n in x.iter('node') if 'Попробовать на примере' in n.get('text','')); a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds'))); print((a+c)//2,(b+d)//2)" > /tmp/voxlab-sample
             adb shell input tap $(cat /tmp/voxlab-sample)
             python3 android-lab/qa/neural_studio_ui.py
+            python3 android-lab/qa/share_ui.py
             python3 android-lab/qa/compact_ui.py
             adb shell am force-stop org.voxforge.lab
             adb shell am start -W -n org.voxforge.lab/.MainActivity

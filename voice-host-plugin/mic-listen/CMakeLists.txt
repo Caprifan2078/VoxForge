@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.18)
+project(VoxForgeMicListen LANGUAGES CXX)
+add_executable(VoxForge-Mic-Listen WIN32 mic_listen.cpp)
+target_compile_features(VoxForge-Mic-Listen PRIVATE cxx_std_17)
+target_compile_options(VoxForge-Mic-Listen PRIVATE /utf-8 /W4)
+target_link_libraries(VoxForge-Mic-Listen PRIVATE ole32 propsys winmm shell32 uuid)
+set_property(TARGET VoxForge-Mic-Listen PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

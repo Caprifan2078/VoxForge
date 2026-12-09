@@ -1,0 +1,101 @@
+name: Neural reference quality lab
+on:
+  push:
+    branches: ['lab/**']
+    paths:
+      - 'quality-lab/reference_quality_qa.py'
+      - '.github/workflows/reference-quality-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: neural-reference-quality-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  reference-quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Neural-Voice-Gallery
+          run-id: 48288195390
+          github-token: ${{ github.token }}
+          path: voice-gallery
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-OpenVoice-Models
+          run-id: 48288195390
+          github-token: ${{ github.token }}
+          path: model-cache
+      - run: python -m pip install --disable-pip-version-check -r neural-voice/requirements.txt praat-parselmouth==0.4.6 vosk==0.3.45 pyarrow==19.0.1
+      - uses: actions/cache@v4
+        with:
+          path: vosk-model-small-ru-0.22
+          key: vox-qa-vosk-small-ru-0.22-v1
+      - name: Fetch official Russian speech recognition model
+        run: |
+          set -euo pipefail
+          if [ ! -f vosk-model-small-ru-0.22/am/final.mdl ]; then
+            curl --fail --location --retry 3 --max-time 180 -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
+            sha256sum vosk.zip
+            python - <<'PY'
+          from pathlib import Path
+          import zipfile
+          with zipfile.ZipFile("vosk.zip") as z:
+              for f in z.infolist():
+                  p=Path(f.filename)
+                  if p.is_absolute() or ".." in p.parts or not p.parts or p.parts[0]!="vosk-model-small-ru-0.22":
+                      raise SystemExit("Unexpected model archive path")
+              if sum(f.file_size for f in z.infolist())>200_000_000:raise SystemExit("Oversized model archive")
+              z.extractall(".")
+          PY
+          fi
+          test -s vosk-model-small-ru-0.22/am/final.mdl
+      - run: sudo apt-get update -q && sudo apt-get install -y ffmpeg espeak-ng
+      - uses: actions/cache@v4
+        with:
+          path: .quality-data/fleurs-ru-test.parquet
+          key: vox-quality-fleurs-ru-1e5bbee150c05a21
+      - uses: actions/cache@v4
+        with:
+          path: quality-speaker/speaker.int8.onnx
+          key: vox-hybrid-meanvc2-speaker-ccd31b45-v1
+      - name: Fetch and verify independent speaker encoder
+        run: |
+          python - <<'PY'
+          import hashlib,subprocess,sys
+          from pathlib import Path
+          sys.path.insert(0,"neural-voice")
+          from meanvc2_onnx_smoke import REVISION,FILES
+          name="speaker/speaker.int8.onnx"
+          size,sha=FILES[name]
+          p=Path("quality-speaker/speaker.int8.onnx")
+          p.parent.mkdir(parents=True,exist_ok=True)
+          def valid(q):
+              if not q.is_file() or q.stat().st_size!=size:return False
+              with q.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()==sha
+          if not valid(p):
+              part=p.with_suffix(".part")
+              try:
+                  subprocess.run(["curl","--fail","--location","--retry","2","--max-time","240","--max-filesize",str(size),"-o",str(part),"https://huggingface.co/kiarina/MeanVC2-ONNX/resolve/"+REVISION+"/"+name],check=True)
+                  if not valid(part):raise ValueError("Speaker verifier hash mismatch")
+                  part.replace(p)
+              finally:part.unlink(missing_ok=True)
+          PY
+      - run: python neural-voice/test_reference_pool.py
+      - name: Compare original and extended reference preparation
+        run: python quality-lab/reference_quality_qa.py --models model-cache --gallery voice-gallery --asr vosk-model-small-ru-0.22 --speaker quality-speaker/speaker.int8.onnx --dataset .quality-data/fleurs-ru-test.parquet --output reference-quality-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VoxForge-Reference-Quality-QA
+          path: reference-quality-results/
+          if-no-files-found: error

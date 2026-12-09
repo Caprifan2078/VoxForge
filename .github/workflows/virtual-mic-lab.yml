@@ -1,0 +1,142 @@
+name: VoxForge own virtual microphone WDK lab
+on:
+  push:
+    branches: ['lab/windows-capture-dsp-adapter-20261207']
+    paths: ['virtual-mic-lab/**', '.github/workflows/virtual-mic-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable-route:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_route_buffer.cpp -o /tmp/voxmic-test && /tmp/voxmic-test
+      - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_dma_limits.cpp -o /tmp/voxmic-dma && /tmp/voxmic-dma
+      - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_packet_clock.cpp -o /tmp/voxmic-clock && /tmp/voxmic-clock
+      - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_render_packets.cpp -o /tmp/voxmic-render && /tmp/voxmic-render
+      - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer virtual-mic-lab/test_dma_clock.cpp -o /tmp/voxmic-dma-clock && /tmp/voxmic-dma-clock
+      - run: python3 -m py_compile virtual-mic-lab/stage_wdk.py
+      - run: python3 -m unittest discover -s virtual-mic-lab -p 'test_*.py' -v
+  wdk-compile-only:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: microsoft/Windows-driver-samples
+          ref: bc620750290b6bd463a8168ade5e54255ab9cac7
+          path: upstream-wdk
+          sparse-checkout: audio/simpleaudiosample
+          persist-credentials: false
+      - name: Stage pinned source overlay
+        run: python virtual-mic-lab/stage_wdk.py upstream-wdk
+      - uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
+      - name: Restore upstream pinned x64 WDK and SDK
+        shell: pwsh
+        working-directory: upstream-wdk
+        run: |
+          [xml]$p = Get-Content packages.config
+          foreach ($n in @($p.packages.package | Where-Object {$_.id -like '*.arm64'})) { [void]$n.ParentNode.RemoveChild($n) }
+          $p.Save((Join-Path (Get-Location).Path 'packages.config'))
+          nuget restore .\packages.config -PackagesDirectory .\packages\
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile only, do not sign or install
+        shell: pwsh
+        working-directory: upstream-wdk
+        run: |
+          # WDK NuGet restores headers/libs/tasks, but the standalone project
+          # invocation may not discover the architecture-specific tool directory.
+          $stamp = @(Get-ChildItem .\packages\Microsoft.Windows.WDK.x64.10.0.28000.3231 -Recurse -File -Filter stampinf.exe | Where-Object { $_.DirectoryName -match '\\x64(?:\\|$)' })
+          if ($stamp.Count -ne 1) {
+            Write-Host "Pinned x64 StampInf matches: $($stamp.Count)"
+            Get-ChildItem .\packages -Recurse -File -Filter stampinf.exe | Select-Object -ExpandProperty FullName
+            throw 'Expected one StampInf from the pinned x64 WDK package'
+          }
+          $stampPath = $stamp[0].Directory.FullName
+          Write-Host "StampInf: $($stamp[0].FullName)"
+          $env:Path = $stampPath + ';' + $env:Path
+          # Build concrete projects in dependency order; Main is also a solution folder.
+          foreach ($project in @('Utilities\Utilities.vcxproj','Filters\Filters.vcxproj','Main\Main.vcxproj')) {
+            msbuild (Join-Path 'audio\simpleaudiosample\Source' $project) /m:2 /t:Build /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off /p:EnableInf2Cat=false "/p:StampInfToolPath=$stampPath" /verbosity:minimal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $driver = Get-Item -LiteralPath 'audio\simpleaudiosample\Source\Main\x64\Release\VoxForgeVirtualMicLab.sys'
+          $inf = Get-Item -LiteralPath 'audio\simpleaudiosample\Source\Main\x64\Release\SimpleAudioSample.inf'
+          python ..\virtual-mic-lab\validate_inf_policy.py $inf.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path ..\wdk-report -Force | Out-Null
+          @("source=$env:GITHUB_SHA", "upstream=bc620750290b6bd463a8168ade5e54255ab9cac7", "status=COMPILE_ONLY_NOT_SIGNED_NOT_INSTALLED") | Set-Content ..\wdk-report\BUILD.txt
+          Get-FileHash $driver.FullName -Algorithm SHA256 | Format-List | Out-File ..\wdk-report\SHA256.txt
+          python ..\virtual-mic-lab\inspect_driver.py $driver.FullName | Tee-Object -FilePath ..\wdk-report\PE.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item LICENSE ..\wdk-report\LICENSE-Microsoft.txt
+      - name: Validate unsigned package and create catalog (no installation)
+        shell: pwsh
+        working-directory: upstream-wdk
+        run: |
+          $src = 'audio\simpleaudiosample\Source\Main\x64\Release'
+          $stage = New-Item -ItemType Directory -Path ..\wdk-unsigned-stage
+          Copy-Item "$src\VoxForgeVirtualMicLab.sys" $stage.FullName
+          Copy-Item "$src\SimpleAudioSample.inf" (Join-Path $stage.FullName 'VoxForgeVirtualMicLab.inf')
+          $inf = Get-Content -Raw (Join-Path $stage.FullName 'VoxForgeVirtualMicLab.inf')
+          if ($inf -notmatch '(?im)ROOT\\VoxForgeVirtualMicLab\s*$' -or
+              $inf -notmatch '(?im)^\s*CatalogFile\s*=\s*VoxForgeVirtualMicLab\.cat\s*$' -or
+              $inf -match '(?im)^\s*\[SignatureAttributes') { throw 'Unexpected staged INF identity' }
+          $tool = @(Get-ChildItem .\packages\Microsoft.Windows.WDK.x64.10.0.28000.3231 -Recurse -File -Filter inf2cat.exe)
+          $x64 = @($tool | Where-Object { $_.DirectoryName -match '\\x64(?:\\|$)' })
+          if ($x64.Count -eq 1) { $tool = $x64 }
+          if ($tool.Count -ne 1) { $tool | Select-Object -ExpandProperty FullName; throw 'Missing or ambiguous pinned Inf2Cat' }
+          & $tool[0].FullName "/driver:$($stage.FullName)" /os:10_GE_X64 /verbose 2>&1 | Tee-Object -FilePath ..\wdk-report\Inf2Cat.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cat = Get-Item -LiteralPath (Join-Path $stage.FullName 'VoxForgeVirtualMicLab.cat')
+          if ($cat.Length -le 0) { throw 'Empty catalog' }
+          Get-ChildItem $stage.FullName -File | Sort-Object Name | ForEach-Object {
+            [PSCustomObject]@{ name=$_.Name; bytes=$_.Length; sha256=(Get-FileHash $_.FullName -Algorithm SHA256).Hash }
+          } | ConvertTo-Json | Set-Content ..\wdk-report\unsigned-package.json
+          'catalog=GENERATED_UNSIGNED; target=Windows11_24H2_x64; installation=NOT_TESTED' | Add-Content ..\wdk-report\BUILD.txt
+      - name: Prepare unsigned signing input (not installable)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path wdk-signing-input | Out-Null
+          python virtual-mic-lab/prepare_signing_input.py wdk-unsigned-stage wdk-report/unsigned-package.json wdk-report/LICENSE-Microsoft.txt $env:GITHUB_SHA wdk-signing-input/VoxForge-UNSIGNED-NOT-FOR-INSTALLATION.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-UNSIGNED-signing-input-NOT-FOR-INSTALLATION
+          path: wdk-signing-input/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Build unsigned attestation CAB and verify exact members
+        shell: pwsh
+        run: |
+          & virtual-mic-lab/prepare_attestation.ps1 -Package wdk-unsigned-stage -Pdb upstream-wdk/audio/simpleaudiosample/Source/Main/x64/Release/VoxForgeVirtualMicLab.pdb -Output wdk-attestation
+          Copy-Item wdk-report/LICENSE-Microsoft.txt wdk-attestation/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-UNSIGNED-attestation-CAB-NOT-FOR-INSTALLATION
+          path: wdk-attestation/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Create ephemeral test-signed package without installing or trusting it
+        shell: pwsh
+        run: |
+          & virtual-mic-lab/test_sign_package.ps1 -Package wdk-unsigned-stage -Packages upstream-wdk/packages -Output wdk-test-signed -ConfirmDisposableCi
+          Copy-Item wdk-report/LICENSE-Microsoft.txt wdk-test-signed/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-TEST-SIGNED-VM-ONLY-NOT-MICROSOFT-SIGNED
+          path: wdk-test-signed/
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('wdk-report/BUILD.txt') != ''
+        with:
+          name: VoxForge-VirtualMic-WDK-Compile-Report
+          path: wdk-report/
+          if-no-files-found: error

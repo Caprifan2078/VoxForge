@@ -1,4 +1,5 @@
 #include "processor.h"
+#include "speech_color.h"
 #include "pitch_tracker.h"
 #include "parameter_ramp.h"
 #include "capture_ring.h"
@@ -145,8 +146,26 @@ int main(){
         require(std::abs(tracker.hz()-160)<2.f,"pitch tracker did not recover from invalid samples");
     }
     std::cout<<"Pitch tracker: 324 sweep cases, 20 dominant-harmonic cases and invalid-input recovery passed\n";
+    // Independent direct-path protection test against legacy ring and bitcrush.
+    for(int effect:{13,14}){
+        SpeechColor color;double dot=0,energy=0,delta=0,legacyDelta=0;
+        float held=0;unsigned phase=0;
+        for(int i=0;i<rate*3;i++){
+            const float x=.55f*std::sin(2*pi*173*i/rate)+.2f*std::sin(2*pi*1700*i/rate);
+            const float y=color.process(x,effect);
+            require(std::isfinite(y)&&std::abs(y)<=1.f,"speech color bounds");
+            float legacy;
+            if(effect==13){legacy=x*(.32f+.68f*std::sin(2*pi*phase/480));phase=(phase+1)%480;}
+            else{if(i%6==0)held=std::round(x*63.f)/63.f;legacy=held;}
+            dot+=x*y;energy+=x*x;delta+=(x-y)*(x-y);legacyDelta+=(x-legacy)*(x-legacy);
+        }
+        require(dot/energy>.65&&delta>1&&delta<legacyDelta*.5,"direct speech path lost");
+        for(int i=0;i<rate;i++)color.process(0,effect);
+        require(std::abs(color.process(0,effect))<1e-6f,"stale speech color");
+        for(int i=0;i<100000;i++)require(std::abs(color.process(i%2?-1.f:1.f,effect))<=1.f,"speech color full scale");
+    }
     // Each special effect must actually alter PCM, remain bounded and retain energy.
-    for(int effect=1;effect<=12;effect++){
+    for(int effect=1;effect<=14;effect++){
         Processor plain(Mode::PitchFast),fx(Mode::PitchFast);
         std::array<int16_t,frame> normal{},styled{};
         double delta=0, energy=0;
@@ -162,7 +181,7 @@ int main(){
         }
         require(energy>1&&delta>100000,"effect does not affect signal");
     }
-    std::cout<<"12 special effects: 2400 frames, bounded distinct audio passed\n";
+    std::cout<<"14 special effects: 2800 frames, bounded distinct audio passed\n";
     // Switching filters must not reuse stale memory or introduce a hard cut.
     {
         Processor mixed(Mode::PitchFast,1337),old(Mode::PitchFast,1337),next(Mode::PitchFast,1337);
@@ -250,7 +269,7 @@ int main(){
         Processor p(Mode::PitchFast,1337);uint32_t rng=73;
         for(int k=0;k<1600;k++){
             for(int i=0;i<frame;i++){rng=rng*1664525u+1013904223u;in[i]=k<1200?static_cast<int16_t>(rng>>16):0;}
-            int effect=k<1200?int((rng>>16)%13):12;
+            int effect=k<1200?int((rng>>16)%15):14;
             p.process(in.data(),out.data(),0,0,0,effect);
             for(auto v:out){require(std::abs(int(v))<=32114,"rapid switch clipped");if(k>=1550)require(std::abs(int(v))<=1,"stale character tail");}
         }
@@ -263,7 +282,7 @@ int main(){
             rng=rng*1664525u+1013904223u;
             const float pitch=float(int((rng>>16)%25)-12),formant=float(int((rng>>8)%13)-6);
             for(int i=0;i<frame;i++)in[i]=static_cast<int16_t>(9000*sin(2*pi*193*(k*frame+i)/rate));
-            p.process(in.data(),out.data(),pitch,formant,0,int(rng%13));
+            p.process(in.data(),out.data(),pitch,formant,0,int(rng%15));
             for(auto x:out)require(std::abs(int(x))<=32114,"automation output bound");
             require(p.delaySamples()==latency,"automation added buffer");
         }

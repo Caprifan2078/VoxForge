@@ -1,6 +1,7 @@
 """Local custom presets and bounded soundboard. No audio devices or third-party imports."""
 import array
 from collections import deque
+from virtual_mic_route import lab_name, lab_pair, confirm_lab_route, virtual_audio_name
 import json
 import math
 import os
@@ -17,7 +18,7 @@ def validate_preset(p):
     if not isinstance(p,(list,tuple)) or len(p)!=6:raise ValueError("Invalid preset")
     name,mode,pitch,formant,mix,effect=p
     if not isinstance(name,str) or not name.strip() or len(name)>48 or any(ord(c)<32 for c in name):raise ValueError("Invalid name")
-    if type(mode)!=int or not 0<=mode<=11 or type(effect)!=int or not 0<=effect<=12:raise ValueError("Invalid engine/effect")
+    if type(mode)!=int or not 0<=mode<=13 or type(effect)!=int or not 0<=effect<=14:raise ValueError("Invalid engine/effect")
     for x,lo,hi in ((pitch,-12,12),(formant,-6,6),(mix,0,1)):
         if type(x) not in (int,float) or not math.isfinite(x) or not lo<=x<=hi:raise ValueError("Invalid DSP parameter")
     return (name.strip(),mode,float(pitch),float(formant),float(mix),effect)
@@ -78,12 +79,13 @@ def save_presets(path,presets):
 
 CLIP_RATES=(8000,11025,12000,16000,22050,24000,32000,44100,48000,88200,96000)
 
-def resample_clip(samples,rate):
+def resample_clip(samples,rate,*,cancel=lambda:False):
     """Bounded rational polyphase windowed-sinc resampling, offline only.
     PCM16 in native byte order; phase weights normalized for constant signals.
     48 kHz is a bit-exact bypass. Edge extension avoids a zero-padding click."""
     if type(rate) is not int or rate not in CLIP_RATES or not 0<len(samples)<=rate*10:
         raise ValueError("Invalid clip rate or duration")
+    if cancel():raise InterruptedError("Загрузка WAV отменена")
     if rate==RATE:return samples
     divisor=math.gcd(rate,RATE);up=RATE//divisor;down=rate//divisor
     cutoff=.94*min(1.,RATE/rate)
@@ -102,15 +104,21 @@ def resample_clip(samples,rate):
     padded=array.array("h",[samples[0]])*(radius-1)+samples+array.array("h",[samples[-1]])*radius
     out=array.array("h")
     pos=0
-    for _ in range(count):
+    # Python 3.12 moves the dot product into C; older Python retains the same filter.
+    dot=getattr(math,"sumprod",None)
+    if dot is None:dot=lambda x,w:sum(v*k for v,k in zip(x,w))
+    for i in range(count):
+        if i%256==0 and cancel():raise InterruptedError("Загрузка WAV отменена")
         base,phase=divmod(pos,up)
         if base>=len(samples):base=len(samples)-1;phase=0
-        value=round(sum(x*w for x,w in zip(padded[base:base+2*radius],phases[phase])))
+        value=round(dot(padded[base:base+2*radius],phases[phase]))
         out.append(max(-32768,min(32767,value)))
         pos+=down
+    if cancel():raise InterruptedError("Загрузка WAV отменена")
     return out
 
-def load_clip(path):
+def load_clip(path,*,cancel=lambda:False):
+    if cancel():raise InterruptedError("Загрузка WAV отменена")
     with wave.open(str(path),"rb") as w:
         ch,n,rate=w.getnchannels(),w.getnframes(),w.getframerate()
         if w.getsampwidth()!=2 or ch not in (1,2) or rate not in CLIP_RATES or not 0<n<=rate*10:
@@ -120,7 +128,7 @@ def load_clip(path):
     samples=array.array("h");samples.frombytes(data)
     if __import__("sys").byteorder!="little":samples.byteswap()
     if ch==2:samples=array.array("h",((samples[i]+samples[i+1])//2 for i in range(0,len(samples),2)))
-    return resample_clip(samples,rate).tobytes()
+    return resample_clip(samples,rate,cancel=cancel).tobytes()
 
 class Soundboard:
     """UI publishes immutable bytes; only callback thread advances playback."""
@@ -254,7 +262,7 @@ def monitor_choices(rows,input_id,output_id,*,manual=False):
     source=next((x for x in rows if x[0]==input_id and x[4]>0),None)
     if source is None:return []
     return [r[0] for r in rows if r[0] not in (input_id,output_id) and r[2]==source[2] and r[5]>0
-        and not re.search(r"cable|loopback|virtual|виртуаль|stereo mix|стерео.?микшер|voicemeeter",r[1],re.I)
+        and not virtual_audio_name(r[1])
         and (manual or any(k in r[1].casefold() for k in ("headphone","headset","наушник","гарнитур")))]
 
 def device_catalog(devices,hosts,defaults=(-1,-1)):
@@ -271,44 +279,163 @@ def device_catalog(devices,hosts,defaults=(-1,-1)):
         if out>0:outputs[("Системный · " if i==defaults[1] else "")+label]=i
     return rows,inputs,outputs
 
-def discord_output(rows,input_id,preferred_output=None):
-    """Offer exactly one matched VB-CABLE pair on the selected input API."""
+def cable_endpoint(name):
     import re
-    def endpoint(name):
-        m=re.match(r"^\s*(CABLE(?:-[A-D])?)\s+(Input|Output)(?:\s|\(|$)",name,re.I)
-        return (m.group(1).upper(),m.group(2).lower()) if m else None
-    source=next((x for x in rows if x[0]==input_id and x[4]>0),None)
-    if source is None or endpoint(source[1]):return None
+    m=re.match(r"^\s*(CABLE(?:-[A-D])?)\s+(Input|Output)(?:\s|\(|$)",name,re.I)
+    return (m.group(1).upper(),m.group(2).lower()) if m else None
+
+def physical_discord_source(row):
+    import re
+    return row[4]>0 and not virtual_audio_name(row[1])
+
+def discord_pairs(rows,input_id):
+    """Return pairs on one API; never automatically substitute another mic."""
+    source=next((x for x in rows if x[0]==input_id and physical_discord_source(x)),None)
+    if source is None:return []
     pairs=[]
     for row in rows:
-        match=endpoint(row[1])
+        match=cable_endpoint(row[1])
         if row[0]==input_id or row[2]!=source[2] or row[5]<=0 or not match or match[1]!="input":continue
-        peers=[x for x in rows if x[2]==row[2] and x[4]>0 and x[0]!=row[0] and endpoint(x[1])==(match[0],"output")]
-        if len(peers)==1:pairs.append((row[0],peers[0][1]))
+        peers=[x for x in rows if x[2]==row[2] and x[4]>0 and x[0]!=row[0] and cable_endpoint(x[1])==(match[0],"output")]
+        senders=[x for x in rows if x[2]==row[2] and x[5]>0 and cable_endpoint(x[1])==match]
+        if len(peers)==1 and len(senders)==1:pairs.append((row[0],peers[0][1]))
+    own=lab_pair(rows,input_id)
+    if own is not None:pairs.append((own[0][0],own[1][1]))
+    return pairs
+
+def discord_output(rows,input_id,preferred_output=None):
+    """Offer exactly one matched cable or experimental VoxForge pair on the selected API."""
+    pairs=discord_pairs(rows,input_id)
     if preferred_output is not None:
         preferred=[p for p in pairs if p[0]==preferred_output]
         if len(preferred)==1:return preferred[0]
     return pairs[0] if len(pairs)==1 else None
 
+def confirm_cable_route(snapshot,current,input_id,output_id):
+    """Validate both cable endpoints and source just before opening a stream.
+    Return the Discord microphone name, or None for a non-VB-CABLE route.
+    Never silently replace a peer or choose another audio device.
+    """
+    def find(rows,index):
+        matches=[r for r in rows if r[0]==index]
+        if len(matches)!=1:raise ValueError("Устройство исчезло или неоднозначно. Обновите список.")
+        return matches[0]
+    source=find(snapshot,input_id)
+    destination=find(snapshot,output_id)
+    if find(current,input_id)!=source or find(current,output_id)!=destination:
+        raise ValueError("Устройство изменилось. Обновите список и выберите заново.")
+    if lab_name(source[1]):raise ValueError("Выберите физический микрофон, а не вход VoxForge.")
+    if lab_name(destination[1]):return confirm_lab_route(snapshot,current,input_id,output_id)
+    match=cable_endpoint(destination[1])
+    if not match:return None
+    if match[1]!="input":raise ValueError("Для вывода нужен CABLE Input, не CABLE Output.")
+    def peer(rows):
+        if not any(o==output_id for o,_ in discord_pairs(rows,input_id)):
+            raise ValueError("Пара VB-CABLE неполная или неоднозначная. Обновите устройства и настройте Discord заново.")
+        return next(r for r in rows if r[2]==destination[2] and r[4]>0
+                    and r[0]!=output_id and cable_endpoint(r[1])==(match[0],"output"))
+    old=peer(snapshot)
+    new=peer(current)
+    if old!=new:
+        raise ValueError("Вход Discord изменился. Настройте Discord заново.")
+    return new[1]
 
-DSP_PROFILES={"fast":{}, "tracked":{4:8,5:9}, "studio":{4:2,5:3}, "balanced":{4:10,5:11}}
+def check_active_route(snapshot,current,input_id,output_id,expected_peer,monitor_id=None):
+    """Revalidate a previously selected virtual route; never switch on failure."""
+    if not expected_peer or confirm_cable_route(snapshot,current,input_id,output_id)!=expected_peer:
+        raise ValueError("Вход Discord изменился. Остановите LIVE и обновите устройства.")
+    if monitor_id is not None:
+        before=[r for r in snapshot if r[0]==monitor_id]
+        after=[r for r in current if r[0]==monitor_id]
+        if len(before)!=1 or before!=after:raise ValueError("Устройство мониторинга изменилось.")
+
+def route_gain_limit(verified_peer):
+    """Only a validated virtual endpoint gets unrestricted master gain."""
+    return 100 if verified_peer else 25
+
+def discord_diagnostic(rows,input_id):
+    """Bounded, actionable explanation. Names are hints, not hardware identity."""
+    source=next((x for x in rows if x[0]==input_id),None)
+    if source is None or not physical_discord_source(source):
+        return "Выберите физический микрофон, а не виртуальный вход."
+    endpoints=[r for r in rows if cable_endpoint(r[1]) or lab_name(r[1])]
+    if not endpoints:
+        return ("VB-CABLE не обнаружен. Для Discord нужен установленный виртуальный кабель "
+                "(vb-audio.com/Cable/). Для проверки голоса без кабеля нажмите «Тест голоса».")
+    pairs=discord_pairs(rows,input_id)
+    if len(pairs)>1:
+        return "Найдено несколько пар. Выберите нужный CABLE Input или VoxForge Lab Input в поле «Выход» и повторите настройку."
+    alternatives=[r for r in rows if r[0]!=input_id and discord_pairs(rows,r[0])]
+    if alternatives:
+        names="\n".join(f"• {r[1][:100]} · {r[3][:50]} · #{r[0]}" for r in alternatives[:5])
+        return ("На выбранном API нет полной однозначной пары кабеля. "
+                "Совместимые входы (выберите вручную):\n"+names+
+                ("\n…" if len(alternatives)>5 else ""))
+    if any(lab_name(r[1]) for r in endpoints):
+        return ("VoxForge Lab: полной однозначной пары WASAPI не найдено. "
+                "Проверьте обе стороны экспериментального драйвера; не переключайте физические устройства автоматически.")
+    names="\n".join(f"• {r[1][:100]} · {r[3][:50]}" for r in endpoints[:6])
+    return ("Обнаружены устройства кабеля, но полной однозначной пары с микрофоном нет. "
+            "Проверьте, что CABLE Input и CABLE Output включены в Windows, затем обновите список.\n"+names)
+
+
+DSP_PROFILES={"fast":{}, "tracked":{4:8,5:9}, "studio":{4:2,5:3}, "balanced":{4:10,5:11}, "ultra":{2:12,3:13,4:12,5:13,6:12,7:13,8:12,9:13,10:12,11:13}}
 DSP_MODE_INFO=(("Оригинал",0),("Очистка",10),("Студия",140),("Студия + очистка",150),
                ("Быстрый",50),("Быстрый + очистка",60),("Адаптивный",50),("Адаптивный + очистка",60),
-               ("F0",50),("F0 + очистка",60),("Баланс",90),("Баланс + очистка",100))
+               ("F0",50),("F0 + очистка",60),("Баланс",90),("Баланс + очистка",100),
+               ("Минимальная задержка",20),("Минимальная задержка + очистка",30))
 def dsp_mode_label(mode):
     if type(mode)!=int or not 0<=mode<len(DSP_MODE_INFO):raise ValueError("Invalid DSP mode")
     name,delay=DSP_MODE_INFO[mode]
     return f"{name} · DSP {delay} мс"
+
+def variant_names_match(original,alternate):
+    if (original,alternate)==("Гелий","Гелий · проба"):return True
+    return original.endswith(" · стиль") and alternate==original[:-len(" · стиль")]+" · проба"
+
+
+def character_variant_pair(preset,catalog):
+    """Exact built-in pair, original first; never modify the caller’s presets."""
+    p=validate_preset(preset)
+    by_name={v[0]:validate_preset(v) for v in catalog}
+    name=p[0]
+    if name in ("Гелий","Гелий · проба"):
+        first,second="Гелий","Гелий · проба"
+    elif name.endswith((" · стиль"," · проба")):
+        key=name.rsplit(" · ",1)[0]
+        first,second=key+" · стиль",key+" · проба"
+    else:return None
+    original,alternate=by_name.get(first),by_name.get(second)
+    if (original and alternate and p in (original,alternate) and
+        variant_names_match(original[0],alternate[0]) and
+        original[1]==alternate[1] and original[2:]!=alternate[2:]):
+        return original,alternate
+    return None
+
 
 def tested_profile_hint(preset):
     """Only exact presets with comparatively strong exploratory WER evidence."""
     p=validate_preset(preset)
     if p==("Глубокий бас",4,-5,-3,0,0):return "tracked","По тесту речи: F0"
     if p==("Дарт Вейдер · стиль",4,-7,-3,0,10):return "fast","По тесту речи: быстрый"
+    if p==("Гелий",4,10,5.5,0,0):return "fast","Гелий: Ultra хуже в тесте речи"
+    if p==("Гелий · проба",4,10,2.5,0,0):return "fast","Пробный Гелий проверен в Быстром"
+    return None
+
+def pitch_quality_hint(preset,profile):
+    """Two synthetic Russian samples, 2026-12-09; pitch tracking, not speech WER."""
+    p=validate_preset(preset)
+    difficult={("Глубокий бас",4,-5,-3,0,0),("Великан",4,-9,-5,0,0),
+               ("Кратос · стиль",4,-8,-5,0,7),("Демон",4,-8,-4,0,6),
+               ("Дарт Вейдер · стиль",4,-7,-3,0,10),("Бэтмен · стиль",4,-5,-4,0,12)}
+    if p not in difficult:return None
+    if profile=="ultra":return "Точность низкого тона: попробуйте Баланс (90 мс)"
+    if profile in ("fast","tracked") and p[0] not in ("Глубокий бас","Дарт Вейдер · стиль"):
+        return "Баланс точнее по высоте (синт. тест)"
     return None
 
 def effective_preset(preset,profile="fast"):
-    """Map only ordinary fast presets; explicit custom engines stay intact."""
+    """Existing profiles map ordinary fast presets. Ultra explicitly maps all pitch engines, retaining cleanup."""
     p=validate_preset(preset)
     if profile not in DSP_PROFILES:raise ValueError("Invalid DSP profile")
     return (p[0],DSP_PROFILES[profile].get(p[1],p[1]),*p[2:])
@@ -320,13 +447,13 @@ def compatible_blend(primary,blend,profile="fast"):
     if blend is None:return None
     secondary,ratio=blend
     mode=effective_preset(primary,profile)[1]
-    if mode not in (2,4,8,10) or effective_preset(secondary,profile)[1]!=mode:return None
+    if mode not in (2,4,8,10,12) or effective_preset(secondary,profile)[1]!=mode:return None
     if type(ratio)!=int or not 0<=ratio<=100:raise ValueError("Invalid blend ratio")
     return blend
 
 def mixer_candidates(presets,primary,profile="fast"):
     mode=effective_preset(primary,profile)[1]
-    if mode not in (2,4,8,10):return []
+    if mode not in (2,4,8,10,12):return []
     return [p for p in presets if effective_preset(p,profile)[1]==mode]
 
 def live_voice_choice(current,target,profile="fast"):

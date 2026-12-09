@@ -17,6 +17,7 @@ class FeatureTests(unittest.TestCase):
         def session(main,monitor=None,enabled=False):
             l=Live.__new__(Live)
             l.error=l.monitor_error=None
+            l._close_failure=None;l.route_guard=None
             l.stop_event=Event()
             l.stream=main;l.monitor_stream=monitor
             l._output_state=(False,object() if enabled else None)
@@ -59,16 +60,18 @@ class FeatureTests(unittest.TestCase):
         self.assertIsNone(tested_profile_hint(("Дарт Вейдер · стиль",4,-7,-3,0,0)))
         self.assertIsNone(tested_profile_hint(("Робот",4,-2,-1,0,1)))
     def test_dsp_labels(self):
-        self.assertEqual(len(DSP_MODE_INFO),12)
+        self.assertEqual(len(DSP_MODE_INFO),14)
         self.assertEqual(dsp_mode_label(8),"F0 · DSP 50 мс")
         self.assertEqual(dsp_mode_label(11),"Баланс + очистка · DSP 100 мс")
-        for invalid in (-1,12,True,"4"):
+        self.assertEqual(dsp_mode_label(12),"Минимальная задержка · DSP 20 мс")
+        self.assertEqual(dsp_mode_label(13),"Минимальная задержка + очистка · DSP 30 мс")
+        for invalid in (-1,14,True,"4"):
             with self.assertRaises(ValueError):dsp_mode_label(invalid)
     def test_effective_f0_mode(self):
         a=("Bass",4,-5,-3,0,0);b=("Robot",4,4,2,0,1)
         self.assertEqual(effective_preset(a,"fast"),a)
         self.assertEqual(effective_preset(a,"tracked"),("Bass",8,-5,-3,0,0))
-        for mode in range(12):
+        for mode in range(14):
             p=("QA",mode,0,0,0,0)
             self.assertEqual(effective_preset(p,"tracked")[1],{4:8,5:9}.get(mode,mode))
         self.assertEqual(effective_blend((b,35),"tracked"),(("Robot",8,4,2,0,1),35))
@@ -76,13 +79,18 @@ class FeatureTests(unittest.TestCase):
         self.assertTrue(live_voice_choice(a,("Tracked",8,0,0,0,0),"tracked"))
         self.assertFalse(live_voice_choice(a,("Tracked",8,0,0,0,0)))
         self.assertFalse(live_voice_choice(a,("Hybrid",5,0,0,0,0),"tracked"))
-        for mode in range(12):
+        for mode in range(14):
             p=("QA",mode,0,0,0,0)
             self.assertEqual(effective_preset(p,"studio")[1],{4:2,5:3}.get(mode,mode))
         self.assertEqual(effective_blend((b,35),"studio")[0][1],2)
-        for mode in range(12):
+        for mode in range(14):
             self.assertEqual(effective_preset(("QA",mode,0,0,0,0),"balanced")[1],{4:10,5:11}.get(mode,mode))
         self.assertEqual(mixer_candidates([a,b],a,"balanced"),[a,b])
+        for mode in range(14):
+            p=("QA",mode,0,0,0,0)
+            self.assertEqual(effective_preset(p,"ultra")[1],mode if mode<2 or mode>=12 else 12+mode%2)
+        self.assertEqual(mixer_candidates([a,b],a,"ultra"),[a,b])
+        self.assertIsNone(compatible_blend(a,(("Clean",5,0,0,1,0),35),"ultra"))
         blend=(b,35)
         for profile in DSP_PROFILES:self.assertEqual(compatible_blend(a,blend,profile),blend)
         self.assertIsNone(compatible_blend(("Dry",0,0,0,0,0),blend))
@@ -96,14 +104,83 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(mixer_candidates([a,b,gentle],gentle,"tracked"),[a,b,gentle])
         self.assertEqual(mixer_candidates([a,b,gentle],a,"studio"),[a,b])
         self.assertEqual(mixer_candidates([a,b,gentle],("Dry",0,0,0,0,0)),[])
+    def test_low_pitch_hint(self):
+        from features import pitch_quality_hint
+        p=("Демон",4,-8,-4,0,6)
+        self.assertIn("Баланс",pitch_quality_hint(p,"fast"))
+        self.assertIn("90 мс",pitch_quality_hint(p,"ultra"))
+        self.assertIsNone(pitch_quality_hint(p,"balanced"))
+        self.assertIsNone(pitch_quality_hint(("Демон",4,-7,-4,0,6),"fast"))
+    def test_existing_voice_retunes(self):
+        import ast
+        from voice_quality import BASELINE, ROUND3, ROUND4, retuned_pairs, latest_retuned_pairs, find_retune
+        tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))
+        catalog=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="PRESETS" for t in n.targets))
+        self.assertEqual(len(catalog),56)
+        pairs=retuned_pairs(catalog)
+        self.assertEqual(len(pairs),16)
+        self.assertEqual(len({before[0] for before,_ in pairs}),16)
+        for before,after in pairs:
+            self.assertEqual(before[:2],after[:2])
+            self.assertEqual(before[4],after[4])
+            self.assertNotEqual(before[2:],after[2:])
+            self.assertEqual(find_retune(after,catalog),(before,after))
+        self.assertEqual(len(BASELINE),9)
+        self.assertEqual(latest_retuned_pairs(catalog),list(ROUND4))
+        self.assertEqual(len(ROUND4),4)
+        for before,after in ROUND4:
+            self.assertNotEqual(before[2:4]!=after[2:4],before[5]!=after[5])
+        self.assertEqual(len(ROUND3),5)
+        for before,after in ROUND3:
+            self.assertEqual(before[4:],after[4:])
+            self.assertNotEqual(before[2:4],after[2:4])
+        corrupt=list(catalog)
+        i=corrupt.index(ROUND3[0][1]);corrupt[i]=ROUND3[0][0]
+        with self.assertRaises(ValueError):retuned_pairs(corrupt)
+    def test_character_variants(self):
+        import ast
+        tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))
+        catalog=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="PRESETS" for t in n.targets))
+        variants=[p for p in catalog if p[0].endswith(" · проба")]
+        self.assertEqual(len(variants),6)
+        for v in variants:
+            a,b=character_variant_pair(v,catalog)
+            self.assertEqual(b,v);self.assertEqual(character_variant_pair(a,catalog),(a,b))
+            for profile in DSP_PROFILES:self.assertEqual(effective_preset(a,profile)[1],effective_preset(b,profile)[1])
+        helium=("Гелий",4,10,5.5,0,0);trial=("Гелий · проба",4,10,2.5,0,0)
+        self.assertEqual(character_variant_pair(helium,catalog),(helium,trial))
+        self.assertEqual(character_variant_pair(trial,catalog),(helium,trial))
+        self.assertIsNone(character_variant_pair(("Гелий · проба",4,9,2.5,0,0),catalog))
+        from features import tested_profile_hint
+        self.assertEqual(tested_profile_hint(helium)[0],"fast")
+        self.assertEqual(tested_profile_hint(trial)[0],"fast")
+        self.assertIsNone(character_variant_pair(catalog[0],catalog))
+        self.assertIsNone(character_variant_pair(variants[0],variants))
+    def test_gallery_coverage_tracks_catalog(self):
+        import ast
+        from character_gallery import gallery_pairs,check_coverage
+        tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))
+        catalog=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="PRESETS" for t in n.targets))
+        pairs=gallery_pairs(catalog)
+        self.assertEqual(len(pairs),6)
+        names=[a[0] for a,_ in pairs]
+        self.assertIn("Гелий",names)
+        profiles=("fast","balanced","ultra")
+        rows=[{"source":i,"name":name,"profile":profile} for i in range(2) for name in names for profile in profiles]
+        self.assertEqual(len(rows),36)
+        check_coverage(rows,2,names,profiles)
+        for invalid in (rows[:-1],rows[:-1]+[rows[0]],rows+[rows[0]]):
+            with self.assertRaises(ValueError):check_coverage(invalid,2,names,profiles)
+        with self.assertRaises(ValueError):gallery_pairs([p for p in catalog if p[0]!="Гелий"])
+        with self.assertRaises(ValueError):gallery_pairs(list(catalog)+[pairs[-1][1]])
     def test_preset_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"presets.json"
-            values=[("Голос "+str(i),5,-2,3,.6,i%13) for i in range(64)]
+            values=[("Голос "+str(i),5,-2,3,.6,i%15) for i in range(64)]
             save_presets(p,values)
             self.assertEqual(load_presets(p),values)
             old=p.read_bytes()
-            for bad in [("bad",12,0,0,0,0),("bad",5,float("nan"),0,0,0),("bad",5,0,7,0,0),("bad",5,0,0,2,0),("bad",4,0,0,0,13),("bad",4,0,0,0,-1)]:
+            for bad in [("bad",14,0,0,0,0),("bad",5,float("nan"),0,0,0),("bad",5,0,7,0,0),("bad",5,0,0,2,0),("bad",4,0,0,0,15),("bad",4,0,0,0,-1)]:
                 with self.assertRaises(ValueError):save_presets(p,[bad])
             with self.assertRaises(ValueError):save_presets(p,[values[0],values[0]])
             self.assertEqual(p.read_bytes(),old)
@@ -132,6 +209,28 @@ class FeatureTests(unittest.TestCase):
             with wave.open(str(p),"wb") as w:
                 w.setparams((1,2,12345,0,"NONE",""));w.writeframes(bytes(960))
             with self.assertRaises(ValueError):load_clip(p)
+    def test_clip_cancel_and_accelerated_dot(self):
+        from unittest.mock import patch
+        import time
+        samples=array.array("h",(round(15000*math.sin(2*math.pi*1234*i/44100)) for i in range(44100)))
+        start=time.perf_counter()
+        with patch.object(math,"sumprod",None,create=True):
+            reference=resample_clip(samples,44100)
+        old=time.perf_counter()-start
+        start=time.perf_counter()
+        accelerated=resample_clip(samples,44100)
+        new=time.perf_counter()-start
+        self.assertEqual(len(reference),len(accelerated))
+        self.assertLessEqual(max(abs(x-y) for x,y in zip(reference,accelerated)),1)
+        print(f"RESAMPLE_COMPARE old_ms={old*1000:.2f} new_ms={new*1000:.2f} native_dot={hasattr(math,'sumprod')}")
+        calls=0
+        def cancelled():
+            nonlocal calls
+            calls+=1
+            return calls>=5
+        with self.assertRaises(InterruptedError):resample_clip(samples,44100,cancel=cancelled)
+        self.assertEqual(calls,5)
+        with self.assertRaises(InterruptedError):resample_clip(samples,48000,cancel=lambda:True)
     def test_resample_clip(self):
         for rate in CLIP_RATES:
             for n in (1,37,rate//20):
@@ -297,6 +396,52 @@ class FeatureTests(unittest.TestCase):
             self.assertEqual(p[4],0,p[0])
             self.assertEqual(p[1],8 if p[0]=="Мягкий бас · F0" else 4,p[0])
         self.assertIn(("Мягкий бас · F0",8,-3.75,-2.25,0,0),catalog)
+    def test_discord_actionable_diagnostics(self):
+        mic=(0,"USB Mic",0,"WASAPI",1,0)
+        self.assertIn("не обнаружен",discord_diagnostic([mic],0))
+        pair=[(1,"CABLE Input",1,"MME",0,2),(2,"CABLE Output",1,"MME",2,0)]
+        alt=(3,"USB Mic",1,"MME",1,0)
+        rows=[mic,*pair,alt]
+        self.assertIn("USB Mic · MME · #3",discord_diagnostic(rows,0))
+        self.assertIsNone(discord_output(rows,0))
+        self.assertEqual(discord_output(rows,3),(1,"CABLE Output"))
+        self.assertIn("полной однозначной",discord_diagnostic([mic,*pair],0))
+        self.assertIn("физический",discord_diagnostic(rows,2))
+        virtual=(4,"Virtual Microphone",1,"MME",1,0)
+        self.assertIsNone(discord_output(rows+[virtual],4))
+        self.assertIn("физический",discord_diagnostic(rows+[virtual],4))
+        rows += [(5,"CABLE-A Input",1,"MME",0,2),(6,"CABLE-A Output",1,"MME",2,0)]
+        self.assertIn("несколько пар",discord_diagnostic(rows,3))
+        self.assertEqual(discord_output(rows,3,5),(5,"CABLE-A Output"))
+
+    def test_confirm_cable_route_peer_identity(self):
+        rows=[(0,"USB Mic",0,"WASAPI",1,0),(1,"CABLE Input",0,"WASAPI",0,2),
+              (2,"CABLE Output",0,"WASAPI",2,0),(3,"Headphones",0,"WASAPI",0,2)]
+        self.assertEqual(confirm_cable_route(rows,rows,0,1),"CABLE Output")
+        self.assertIsNone(confirm_cable_route(rows,rows,0,3))
+        self.assertEqual(route_gain_limit(confirm_cable_route(rows,rows,0,1)),100)
+        self.assertEqual(route_gain_limit(confirm_cable_route(rows,rows,0,3)),25)
+        # Unrelated changes do not prevent an otherwise identical route.
+        self.assertEqual(confirm_cable_route(rows,rows[:3],0,1),"CABLE Output")
+        cases=(rows[:2], rows[:2]+[(2,"CABLE Output (changed)",0,"WASAPI",2,0)],
+               rows+[(4,"CABLE Output",0,"WASAPI",2,0)],
+               rows+[(4,"CABLE Input",0,"WASAPI",0,2)],
+               rows[:2]+[(2,"CABLE Output",1,"MME",2,0)],
+               rows[:2]+[(2,"CABLE Output",0,"WASAPI",1,0)])
+        for current in cases:
+            with self.subTest(current=current),self.assertRaises(ValueError):
+                confirm_cable_route(rows,current,0,1)
+        self.assertIsNone(discord_output(cases[3],0,1))
+        with self.assertRaises(ValueError):
+            confirm_cable_route(rows,rows[1:],0,1)
+
+    def test_active_cable_route_revalidation(self):
+        rows=[(0,"USB Mic",0,"WASAPI",1,0),(1,"CABLE Input",0,"WASAPI",0,2),(2,"CABLE Output",0,"WASAPI",2,0),(3,"Headphones",0,"WASAPI",0,2)]
+        check_active_route(rows,rows,0,1,"CABLE Output",3)
+        check_active_route(rows,rows[:3],0,1,"CABLE Output")
+        for changed in (rows[:2],rows[:3],rows+[(4,"CABLE Output",0,"WASAPI",2,0)],rows[:3]+[(3,"Other headphones",0,"WASAPI",0,2)]):
+            with self.assertRaises(ValueError):check_active_route(rows,changed,0,1,"CABLE Output",3)
+        with self.assertRaises(ValueError):check_active_route(rows,rows,0,1,"Other Output",3)
     def test_multiple_cables_explicit_selection(self):
         rows=[(0,"XLR Interface",0,"WASAPI",2,0),(1,"CABLE Input",0,"WASAPI",0,2),(2,"CABLE Output",0,"WASAPI",2,0),(3,"CABLE-A Input",0,"WASAPI",0,2),(4,"CABLE-A Output",0,"WASAPI",2,0)]
         self.assertIsNone(discord_output(rows,0))
@@ -309,6 +454,22 @@ class FeatureTests(unittest.TestCase):
         self.assertFalse(live_voice_choice(a,("Dry",0,0,0,0,0)))
         self.assertFalse(live_voice_choice(a,("Clean",1,0,0,1,0)))
         for _ in range(1000):self.assertTrue(live_voice_choice(b,a))
+    def test_own_lab_pair_and_cable_coexistence(self):
+        rows=[(0,"USB Mic",0,"WASAPI",1,0),(1,"VoxForge Lab Input",0,"WASAPI",0,2),
+              (2,"VoxForge Lab Microphone",0,"WASAPI",2,0),(3,"Headphones",0,"WASAPI",0,2)]
+        self.assertEqual(discord_output(rows,0),(1,"VoxForge Lab Microphone"))
+        self.assertEqual(confirm_cable_route(rows,rows,0,1),"VoxForge Lab Microphone")
+        self.assertEqual(monitor_choices(rows,0,-1,manual=True),[3])
+        self.assertFalse(physical_discord_source(rows[2]))
+        self.assertIsNone(discord_output(rows,2))
+        with self.assertRaises(ValueError):confirm_cable_route(rows,rows,2,3)
+        with self.assertRaises(ValueError):confirm_cable_route(rows,rows[:2],0,1)
+        both=rows+[(4,"CABLE Input",0,"WASAPI",0,2),(5,"CABLE Output",0,"WASAPI",2,0)]
+        self.assertIsNone(discord_output(both,0))
+        self.assertEqual(discord_output(both,0,1),(1,"VoxForge Lab Microphone"))
+        self.assertEqual(discord_output(both,0,4),(4,"CABLE Output"))
+        self.assertEqual(confirm_cable_route(both,both,0,4),"CABLE Output")
+        self.assertIn("VoxForge Lab",discord_diagnostic(rows[:2],0))
     def test_route_memory(self):
         rows=[(0,"USB Mic",0,"WASAPI",1,0),(1,"Headphones",0,"WASAPI",0,2)]
         value={"input":route_key(rows[0]),"output":route_key(rows[1])}

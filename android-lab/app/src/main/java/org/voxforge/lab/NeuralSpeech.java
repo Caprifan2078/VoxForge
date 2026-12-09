@@ -3,6 +3,9 @@ package org.voxforge.lab;
 import ai.onnxruntime.*;
 import java.io.*;
 import java.nio.LongBuffer;
+import java.nio.FloatBuffer;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -15,8 +18,9 @@ final class NeuralSpeech implements AutoCloseable {
     private final OrtEnvironment env=OrtEnvironment.getEnvironment();
     private final OrtSession session;
     private static final double[] FIR=kernel();
-    private float[][][] state=new float[2][1][128];
-    private final float[][] input=new float[1][576];
+    private final float[] input=new float[576];
+    private final FloatBuffer inputBuffer=direct(576),stateBuffer=direct(256);
+    private static FloatBuffer direct(int size){return ByteBuffer.allocateDirect(size*4).order(ByteOrder.nativeOrder()).asFloatBuffer();}
     NeuralSpeech(byte[] model)throws OrtException{
         try(OrtSession.SessionOptions options=new OrtSession.SessionOptions()){
             options.setIntraOpNumThreads(1);options.setInterOpNumThreads(1);
@@ -33,26 +37,22 @@ final class NeuralSpeech implements AutoCloseable {
         for(int i=0;i<h.length;i++)h[i]/=sum;
         return h;
     }
-    private float probability(short[] pcm,int offset)throws OrtException,IOException{
+    private float probability(short[] pcm,int offset,Map<String,OnnxTensor> feeds)throws OrtException,IOException{
         for(int i=0;i<512;i++){
             int center=offset+3*i;double value=0;
-            for(int j=0;j<FIR.length;j++){
-                int at=center+j-31;if(at>=0&&at<pcm.length)value+=pcm[at]*FIR[j];
-            }
-            input[0][64+i]=(float)Math.max(-1,Math.min(1,value/32768.));
+            // Most samples are interior: avoid 63 per-tap bounds branches.
+            int first=Math.max(0,31-center),last=Math.min(FIR.length,pcm.length-center+31);
+            for(int j=first;j<last;j++)value+=pcm[center+j-31]*FIR[j];
+            input[64+i]=(float)Math.max(-1,Math.min(1,value/32768.));
         }
-        try(OnnxTensor x=OnnxTensor.createTensor(env,input);
-            OnnxTensor st=OnnxTensor.createTensor(env,state);
-            OnnxTensor sr=OnnxTensor.createTensor(env,LongBuffer.wrap(new long[]{16000}),new long[0])){
-            Map<String,OnnxTensor> feeds=new HashMap<>();
-            feeds.put("input",x);feeds.put("state",st);feeds.put("sr",sr);
-            try(OrtSession.Result result=session.run(feeds)){
-                float p=((float[][])result.get("output").get().getValue())[0][0];
-                state=(float[][][])result.get("stateN").get().getValue();
-                if(!Float.isFinite(p)||p<0||p>1)throw new IOException("Invalid neural probability");
-                System.arraycopy(input[0],512,input[0],0,64);
-                return p;
-            }
+        inputBuffer.clear();inputBuffer.put(input);inputBuffer.rewind();
+        try(OrtSession.Result result=session.run(feeds)){
+            float p=((float[][])result.get("output").get().getValue())[0][0];
+            float[][][] state=(float[][][])result.get("stateN").get().getValue();
+            stateBuffer.clear();stateBuffer.put(state[0][0]);stateBuffer.put(state[1][0]);stateBuffer.rewind();
+            if(!Float.isFinite(p)||p<0||p>1)throw new IOException("Invalid neural probability");
+            System.arraycopy(input,512,input,0,64);
+            return p;
         }
     }
     private static void check(StudioWav.Cancel cancel)throws InterruptedIOException{
@@ -60,20 +60,39 @@ final class NeuralSpeech implements AutoCloseable {
     }
     float[] analyze(short[] pcm,StudioWav.Cancel cancel)throws IOException,OrtException{
         if(pcm.length<=0||pcm.length>StudioWav.LIMIT)throw new IOException("Invalid audio duration");
-        state=new float[2][1][128];Arrays.fill(input[0],0);
+        check(cancel);Arrays.fill(input,0);
+        inputBuffer.clear();inputBuffer.put(input);inputBuffer.rewind();
+        stateBuffer.clear();for(int i=0;i<256;i++)stateBuffer.put(0f);stateBuffer.rewind();
         float[] p=new float[(pcm.length+WINDOW-1)/WINDOW];
-        for(int i=0;i<p.length;i++){check(cancel);p[i]=probability(pcm,i*WINDOW);}
+        // Direct buffers are shared with the tensors. One set per analysis,
+        // not three native tensor allocations for every 32 ms window.
+        try(OnnxTensor x=OnnxTensor.createTensor(env,inputBuffer,new long[]{1,576});
+            OnnxTensor st=OnnxTensor.createTensor(env,stateBuffer,new long[]{2,1,128});
+            OnnxTensor sr=OnnxTensor.createTensor(env,LongBuffer.wrap(new long[]{16000}),new long[0])){
+            Map<String,OnnxTensor> feeds=new HashMap<>();
+            feeds.put("input",x);feeds.put("state",st);feeds.put("sr",sr);
+            for(int i=0;i<p.length;i++){check(cancel);p[i]=probability(pcm,i*WINDOW,feeds);}
+        }
         check(cancel);return p;
     }
     static void suppressPauses(short[] pcm,float[] p,StudioWav.Cancel cancel)throws IOException{
         SpeechMask.apply(pcm,p,18,cancel);
     }
     static byte[] readModel(InputStream in)throws IOException{
-        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
-        byte[] block=new byte[8192];int n;
-        while((n=in.read(block))!=-1){if(n==0)continue;if(bytes.size()+n>4*1024*1024)throw new IOException("Model too large");bytes.write(block,0,n);}
-        if(bytes.size()!=2327524)throw new IOException("Unexpected model size");
-        return bytes.toByteArray();
+        return readModel(in,()->false);
+    }
+    static byte[] readModel(InputStream in,StudioWav.Cancel cancel)throws IOException{
+        byte[] model=new byte[2327524];
+        int offset=0;
+        while(offset<model.length){
+            check(cancel);
+            int n=in.read(model,offset,Math.min(65536,model.length-offset));
+            if(n<=0)throw new IOException("Unexpected model size");
+            offset+=n;
+        }
+        check(cancel);
+        if(in.read()!=-1)throw new IOException("Unexpected model size");
+        return model;
     }
     static void render(byte[] model,File raw,File wav,int samples,StudioWav.Cancel cancel)throws IOException,OrtException{
         render(model,raw,wav,samples,18,cancel);

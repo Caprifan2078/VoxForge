@@ -4,6 +4,7 @@ on:
     branches: ['lab/**']
     paths:
       - 'desktop-lab/**'
+      - 'virtual-mic-tools/**'
       - 'android-lab/native/**'
       - '.github/workflows/desktop-lab.yml'
   workflow_dispatch:
@@ -20,14 +21,34 @@ jobs:
       - run: cmake -S android-lab/native -B build-desktop -DCMAKE_BUILD_TYPE=Release && cmake --build build-desktop --target voxdesktop --parallel 2
       - run: python3 desktop-lab/test_native.py build-desktop/voxdesktop.so
       - run: python3 desktop-lab/test_features.py
+      - run: python3 desktop-lab/test_virtual_mic_route.py
+      - run: python3 desktop-lab/test_native_lab_gate.py
+      - run: python3 desktop-lab/test_live_shutdown.py
       - run: python3 desktop-lab/test_mode_paths.py
-      - run: python3 -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py
+      - run: python3 desktop-lab/test_audition.py
+      - run: python3 -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py desktop-lab/virtual_mic_route.py
       - run: sudo apt-get update -q && sudo apt-get install -y espeak-ng
       - run: espeak-ng -v ru -s 150 -w test-voice.wav 'Это тестовая запись. Сравните обычный голос и выбранный эффект.'
+      - name: Render matched character audition gallery
+        run: |
+          espeak-ng -v ru+f3 -s 150 -w test-voice-female.wav 'Это тестовая запись. Сравните обычный голос и выбранный эффект.'
+          python3 desktop-lab/character_gallery.py build-desktop/voxdesktop.so character-gallery test-voice.wav test-voice-female.wav
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Character-Audition-QA
+          path: character-gallery
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Quality-Native-Linux
+          path: build-desktop/voxdesktop.so
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: VoxForge-Classic-Test-Speech
-          path: test-voice.wav
+          path: |
+            test-voice.wav
+            test-voice-female.wav
           if-no-files-found: error
   windows:
     needs: linux
@@ -52,20 +73,42 @@ jobs:
           python-version: '3.12'
       - run: python desktop-lab/test_native.py build-desktop/voxdesktop.dll
       - run: python desktop-lab/test_features.py
+      - run: python desktop-lab/test_virtual_mic_route.py
+      - run: python desktop-lab/test_native_lab_gate.py
+      - run: python desktop-lab/test_live_shutdown.py
       - run: python desktop-lab/test_mode_paths.py
-      - run: python -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py
+      - run: python desktop-lab/test_audition.py
+      - run: python -m py_compile desktop-lab/app.py desktop-lab/native.py desktop-lab/features.py desktop-lab/live.py desktop-lab/ui.py desktop-lab/virtual_mic_route.py
       - uses: actions/download-artifact@v4
         with:
           name: VoxForge-Classic-Test-Speech
           path: desktop-lab
+      - name: Build native PnP identity gate
+        shell: pwsh
+        run: |
+          cmake -S virtual-mic-tools -B build-identity -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-identity --config Release --target voxmic_identity_bridge
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --disable-pip-version-check -r desktop-lab/requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import sys; sys.path.insert(0,'desktop-lab'); import sounddevice as sd; from native_lab_gate import native_api; from pathlib import Path; lib,addr=native_api(sd,Path('build-identity/Release/voxmic_identity_bridge.dll')); assert lib.voxmic_check_portaudio_pair(addr,-1,-1,-1)!=0; print('PORTAUDIO_NATIVE_GATE_PASS')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package source-based desktop test kit
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force desktop-kit | Out-Null
-          Copy-Item desktop-lab/app.py,desktop-lab/native.py,desktop-lab/features.py,desktop-lab/live.py,desktop-lab/ui.py,desktop-lab/README.md,desktop-lab/requirements.txt,desktop-lab/start.cmd desktop-kit/
-          Copy-Item build-desktop/voxdesktop.dll,build-desktop/libwinpthread-1.dll,desktop-lab/test-voice.wav desktop-kit/
+          Copy-Item desktop-lab/app.py,desktop-lab/native.py,desktop-lab/features.py,desktop-lab/live.py,desktop-lab/ui.py,desktop-lab/virtual_mic_route.py,desktop-lab/native_lab_gate.py,desktop-lab/voice_quality.py,desktop-lab/README.md,desktop-lab/requirements.txt,desktop-lab/start.cmd desktop-kit/
+          Copy-Item build-desktop/voxdesktop.dll,build-desktop/libwinpthread-1.dll,desktop-lab/test-voice.wav,build-identity/Release/voxmic_identity_bridge.dll desktop-kit/
           Copy-Item android-lab/app/src/main/assets/licenses desktop-kit/licenses -Recurse
           Compress-Archive -Path desktop-kit/* -DestinationPath VoxForge-Desktop-Test.zip
+          # Exercise the actual archive, outside the source checkout's module path.
+          Expand-Archive -LiteralPath VoxForge-Desktop-Test.zip -DestinationPath desktop-kit-verify
+          Push-Location desktop-kit-verify
+          try {
+            python -I -c "import sys; sys.path.insert(0,'.'); import features, virtual_mic_route, native_lab_gate; assert virtual_mic_route.lab_name('VoxForge Lab Input'); print('SOURCE_KIT_IMPORT_PASS')"
+            if ($LASTEXITCODE -ne 0) { throw 'Source archive import failed' }
+          } finally { Pop-Location }
       - uses: actions/upload-artifact@v4
         with:
           name: VoxForge-Desktop-Test
@@ -75,13 +118,13 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --disable-pip-version-check -r desktop-lab/requirements.txt pyinstaller==6.22.3
-          python -m PyInstaller --noconfirm --clean --onedir --windowed --name VoxForge-LIVE --collect-all sounddevice --collect-all _sounddevice_data --add-binary "build-desktop/voxdesktop.dll;." --add-binary "build-desktop/libwinpthread-1.dll;." desktop-lab/app.py
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name VoxForge-LIVE --collect-all sounddevice --collect-all _sounddevice_data --add-binary "build-desktop/voxdesktop.dll;." --add-binary "build-desktop/libwinpthread-1.dll;." --add-binary "build-identity/Release/voxmic_identity_bridge.dll;." desktop-lab/app.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $report = Join-Path (Get-Location) "desktop-selftest.txt"
           $p = Start-Process -FilePath "dist/VoxForge-LIVE/VoxForge-LIVE.exe" -ArgumentList @("--self-test","--report",('"' + $report + '"')) -PassThru
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "Packaged self-test timed out" }
+          if (Test-Path $report) { Get-Content $report }
           if ($p.ExitCode -ne 0 -or -not (Test-Path $report)) { throw "Packaged self-test failed" }
-          Get-Content $report
           if ((Get-Content $report -Raw).Trim() -ne "VOXFORGE_DESKTOP_SELFTEST_PASS") { throw "Bad self-test result" }
           Copy-Item desktop-lab/README.md,desktop-lab/test-voice.wav dist/VoxForge-LIVE/
           Copy-Item android-lab/app/src/main/assets/licenses dist/VoxForge-LIVE/licenses -Recurse
@@ -93,4 +136,64 @@ jobs:
           path: |
             VoxForge-LIVE-Windows-x64.zip
             SHA256-Windows.txt
+          if-no-files-found: error
+
+  existing-voice-quality:
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Quality-Native-Linux
+          path: quality-native
+      - run: python -m pip install --disable-pip-version-check numpy==2.2.6 scipy==1.15.3 vosk==0.3.45 pyarrow==19.0.1 praat-parselmouth==0.4.6
+      - uses: actions/cache@v4
+        with:
+          path: vosk-model-small-ru-0.22
+          key: vox-qa-vosk-small-ru-0.22-v1
+      - uses: actions/cache@v4
+        with:
+          path: .quality-data/fleurs-ru-test.parquet
+          key: vox-quality-fleurs-ru-1e5bbee150c05a21
+      - name: Prepare offline speech recognizer
+        run: |
+          set -euo pipefail
+          if [ ! -f vosk-model-small-ru-0.22/am/final.mdl ]; then
+            curl --fail --location --retry 3 --max-time 180 -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
+            python - <<'PY'
+          import zipfile
+          from pathlib import Path
+          with zipfile.ZipFile("vosk.zip") as z:
+              for f in z.infolist():
+                  p=Path(f.filename)
+                  if p.is_absolute() or ".." in p.parts or not p.parts or p.parts[0]!="vosk-model-small-ru-0.22":raise ValueError("Unexpected model archive member")
+              if sum(f.file_size for f in z.infolist())>200_000_000:raise ValueError("Oversized model archive")
+              z.extractall(".")
+          PY
+          fi
+          test -s vosk-model-small-ru-0.22/am/final.mdl
+      - run: sudo apt-get update -q && sudo apt-get install -y ffmpeg
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Classic-Test-Speech
+          path: quality-speech
+      - name: Paired pitch tracking evaluation
+        run: python desktop-lab/voice_quality_pitch.py quality-native/voxdesktop.so quality-speech/test-voice.wav quality-speech/test-voice-female.wav voice-quality-pitch.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Pitch-Quality-QA
+          path: voice-quality-pitch.json
+          if-no-files-found: error
+      - name: Compare existing voices on held-out recorded Russian speech
+        run: python desktop-lab/voice_quality_human.py quality-native/voxdesktop.so vosk-model-small-ru-0.22 .quality-data/fleurs-ru-test.parquet voice-quality-human.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VoxForge-Existing-Voice-Quality-RU
+          path: voice-quality-human.json
           if-no-files-found: error

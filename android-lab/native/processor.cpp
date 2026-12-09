@@ -1,4 +1,5 @@
 #include "processor.h"
+#include "speech_color.h"
 #include "pitch_tracker.h"
 #include "parameter_ramp.h"
 #include <random>
@@ -21,6 +22,7 @@ struct Processor::Impl {
     ParameterRamp pitchRamp,formantRamp;
     struct FxState {float hp=0,prev=0,lp=0,held=0,envelope=0;unsigned phase=0,ticks=0;};
     std::array<FxState,13> fx{};
+    std::array<SpeechColor,2> speechColor{};
     std::array<float,317> helmet{};
     std::array<float,229> metallic{};
     size_t helmetPos=0,metallicPos=0;
@@ -33,6 +35,7 @@ struct Processor::Impl {
     size_t echoPos=0,roomPosA=0,roomPosB=0;
     int lastEffect=-1;
     float applyFx(float x,int effect){
+        if(effect>=13)return speechColor[effect-13].process(x,effect);
         auto& s=fx[effect];
         switch(effect){
         case 1:x*=.32f+.68f*std::sin(6.28318530718f*float(s.phase)/480.f);s.phase=(s.phase+1)%480;break;
@@ -93,6 +96,7 @@ struct Processor::Impl {
         return x;
     }
     void resetFx(int effect){
+        if(effect>=13){speechColor[effect-13]=SpeechColor{};return;}
         fx[effect]=FxState{};
         if(effect==6){spectreDelay.fill(0);spectrePos=0;}
         if(effect==8){echo.fill(0);echoPos=0;}
@@ -101,14 +105,17 @@ struct Processor::Impl {
         if(effect==11){metallic.fill(0);metallicPos=0;}
     }
     explicit Impl(Mode m,long seed) : mode(m),stretch(seed) {
-        if (m < Mode::Dry || m > Mode::BothBalanced) throw std::invalid_argument("mode");
+        if (m < Mode::Dry || m > Mode::BothUltra) throw std::invalid_argument("mode");
         if (usesNoise()) {
             if (rnnoise_get_frame_size() != frame) throw std::runtime_error("RNNoise frame size");
             noise.reset(rnnoise_create(nullptr));
             if (!noise) throw std::runtime_error("RNNoise init");
         }
         if (usesPitch()) {
-            if (mode==Mode::PitchBalanced||mode==Mode::BothBalanced) {
+            if (mode==Mode::PitchUltra||mode==Mode::BothUltra) {
+                // Opt-in 16 ms window + 4 ms hop; reduced low-F0 resolution.
+                stretch.configure(1,768,192,true);
+            } else if (mode==Mode::PitchBalanced||mode==Mode::BothBalanced) {
                 stretch.configure(1,3840,480,true);
             } else if (mode == Mode::PitchFast || mode == Mode::BothFast || mode == Mode::PitchAdaptive || mode == Mode::BothAdaptive || mode == Mode::PitchTracked || mode == Mode::BothTracked) {
                 #ifdef VOXLAB_QA_WINDOW
@@ -123,8 +130,8 @@ struct Processor::Impl {
             stretch.setFormantFactor(1.f, true);
         }
     }
-    bool usesNoise() const { return mode == Mode::Clean || mode == Mode::Both || mode == Mode::BothFast || mode==Mode::BothAdaptive || mode==Mode::BothTracked || mode==Mode::BothBalanced; }
-    bool usesPitch() const { return mode == Mode::Pitch || mode == Mode::Both || mode == Mode::PitchFast || mode == Mode::BothFast || mode==Mode::PitchAdaptive || mode==Mode::BothAdaptive || mode==Mode::PitchTracked || mode==Mode::BothTracked || mode==Mode::PitchBalanced || mode==Mode::BothBalanced; }
+    bool usesNoise() const { return mode == Mode::Clean || mode == Mode::Both || mode == Mode::BothFast || mode==Mode::BothAdaptive || mode==Mode::BothTracked || mode==Mode::BothBalanced || mode==Mode::BothUltra; }
+    bool usesPitch() const { return mode == Mode::Pitch || mode == Mode::Both || mode == Mode::PitchFast || mode == Mode::BothFast || mode==Mode::PitchAdaptive || mode==Mode::BothAdaptive || mode==Mode::PitchTracked || mode==Mode::BothTracked || mode==Mode::PitchBalanced || mode==Mode::BothBalanced || mode==Mode::PitchUltra || mode==Mode::BothUltra; }
 };
 Processor::Processor(Mode mode) : Processor(mode,static_cast<long>(std::random_device{}())) {}
 Processor::Processor(Mode mode,long seed) : p(std::make_unique<Impl>(mode,seed)) {}
@@ -202,7 +209,7 @@ void Processor::process(const int16_t* input, int16_t* output, float semitones, 
         p->stretch.process(ins,frame,outs,frame);
         src=p->shifted.data();
     }
-    effect=std::clamp(effect,0,12);
+    effect=std::clamp(effect,0,14);
     const int old=p->lastEffect;
     const bool switching=old>=0&&old!=effect;
     if(switching)p->resetFx(effect);

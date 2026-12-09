@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.18)
+project(voxmic_identity LANGUAGES CXX)
+add_executable(voxmic_identity identity_probe.cpp)
+target_compile_features(voxmic_identity PRIVATE cxx_std_17)
+target_link_libraries(voxmic_identity PRIVATE ole32 propsys cfgmgr32 bcrypt)
+set_property(TARGET voxmic_identity PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+add_executable(test_identity_policy test_identity_policy.cpp)
+target_compile_features(test_identity_policy PRIVATE cxx_std_17)
+enable_testing()
+add_test(NAME identity_policy COMMAND test_identity_policy)
+
+add_executable(test_route_signal test_route_signal.cpp)
+target_compile_features(test_route_signal PRIVATE cxx_std_17)
+add_test(NAME route_signal COMMAND test_route_signal)
+
+add_library(voxmic_identity_bridge SHARED identity_bridge.cpp)
+target_compile_features(voxmic_identity_bridge PRIVATE cxx_std_17)
+target_link_libraries(voxmic_identity_bridge PRIVATE ole32 propsys cfgmgr32)

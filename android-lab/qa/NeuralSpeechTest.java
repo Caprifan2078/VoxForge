@@ -16,6 +16,8 @@ public final class NeuralSpeechTest {
             try(DataInputStream d=new DataInputStream(new BufferedInputStream(new FileInputStream(raw)))){
                 for(int i=0;i<n;i++)pcm[48000+i]=StudioWav.readSample(d);
             }
+            try{NeuralSpeech.readModel(new ByteArrayInputStream(model),()->true);throw new AssertionError("cancelled model read");}catch(InterruptedIOException expected){}
+            try{NeuralSpeech.readModel(new ByteArrayInputStream(new byte[8]));throw new AssertionError("short model accepted");}catch(IOException expected){}
             try(NeuralSpeech net=new NeuralSpeech(model)){
                 long start=System.nanoTime();float[] p=net.analyze(pcm,()->false);
                 double ms=(System.nanoTime()-start)/1e6;

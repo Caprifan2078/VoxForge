@@ -18,7 +18,7 @@ public final class StudioActivity extends Activity {
     private MediaPlayer player;
     private boolean visible;
     private TextView status;
-    private Button record,stop,render,neural,playDry,playWet,export,erase,importWav,tryDemo;
+    private Button record,stop,render,neural,playDry,playWet,export,share,clearShares,erase,importWav,tryDemo;
     private TextView resultInfo;
     private String renderedVoice="";
     private UiStyle.Choice mode, voice;
@@ -47,12 +47,14 @@ public final class StudioActivity extends Activity {
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         try{
-            directory=java.nio.file.Files.createTempDirectory(getCacheDir().toPath(),"vox-studio-").toFile();
+            directory=StudioCache.open(getCacheDir());
             raw=new File(directory,"capture.pcm");original=new File(directory,"original.wav");processed=new File(directory,"processed.wav");
         }catch(IOException e){Toast.makeText(this,"Нет доступа к кэшу",Toast.LENGTH_LONG).show();finish();return;}
         ScrollView scroll=new ScrollView(this);LinearLayout root=new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(12),dp(12),dp(12),dp(12));root.setBackgroundColor(0xff101923);
-        root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(12)+i.getSystemWindowInsetLeft(),dp(12)+i.getSystemWindowInsetTop(),dp(12)+i.getSystemWindowInsetRight(),dp(12)+i.getSystemWindowInsetBottom());return i;});
+        // Insets belong to the viewport, not to content that scrolls away.
+        scroll.setBackgroundColor(0xff101923);scroll.setClipToPadding(true);
+        scroll.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
         scroll.addView(root);setContentView(scroll);
         TextView title=label("VOXFORGE / STUDIO",25);title.setTextColor(0xff69e4d7);title.setTypeface(null,android.graphics.Typeface.BOLD);root.addView(title);
         TextView subtitle=label("Запись и обработка · локально",13);subtitle.setTextColor(0xffb7c8d8);root.addView(subtitle);
@@ -81,11 +83,13 @@ public final class StudioActivity extends Activity {
         playWet=button(playback,"▶ Результат",()->play(processed));playWet.setId(R.id.studio_play_wet);
         LinearLayout.LayoutParams wetLp=new LinearLayout.LayoutParams(0,-2,1);wetLp.setMargins(dp(6),0,0,0);playWet.setLayoutParams(wetLp);
         export=button(result,"Сохранить WAV",this::requestExport);
+        share=button(result,"Поделиться обработанным голосом",this::shareResult);share.setId(R.id.studio_share);
+        clearShares=button(result,"Очистить временные отправки",this::confirmClearShares);
         erase=button(result,"Удалить запись",()->{if(worker==null){stopPlayback();clear();status.setText("Запись удалена");refresh();}});
         LinearLayout ai=section(root,"04  Очистка пауз","Silero VAD · локальная модель, не клонирует голос.");
         neural=button(ai,"ИИ: приглушить шум в паузах",this::neuralRender);neural.setId(R.id.studio_neural);
         neuralDepth=slider(ai,"Приглушение пауз, дБ",0,30,18);neuralDepth.setId(R.id.studio_neural_depth);
-        root.addView(label("Локальная обработка. Временная запись удаляется при закрытии студии; экспорт — только по твоей команде.",14));
+        root.addView(label("Записи хранятся локально. При закрытии Студии временная запись удаляется. Копии для отправки доступны до 24 ч; их можно удалить вручную. Экспортированные файлы не затрагиваются.",14));
         refresh();
     }
     @Override protected void onStart(){super.onStart();visible=true;}
@@ -95,12 +99,12 @@ public final class StudioActivity extends Activity {
         if(dead||record==null)return;
         boolean idle=worker==null&&player==null, has=samples>0&&original.isFile(),wet=processed.isFile();
         record.setEnabled(idle);importWav.setEnabled(idle);tryDemo.setEnabled(idle);stop.setEnabled(!idle);render.setEnabled(idle&&has);neural.setEnabled(idle&&has);neuralDepth.setEnabled(idle);
-        playDry.setEnabled(idle&&has);playWet.setEnabled(idle&&wet);export.setEnabled(idle&&wet);erase.setEnabled(idle&&has);
+        playDry.setEnabled(idle&&has);playWet.setEnabled(idle&&wet);export.setEnabled(idle&&wet);share.setEnabled(idle&&wet);clearShares.setEnabled(idle);erase.setEnabled(idle&&has);
         voice.setEnabled(idle);mode.setEnabled(idle);pitch.setEnabled(idle);formant.setEnabled(idle);mix.setEnabled(idle);
         if(resultInfo!=null)resultInfo.setText(wet?"Сохранённый результат: "+renderedVoice:"Результат ещё не создан");
     }
     private void clear(){samples=0;renderedVoice="";raw.delete();original.delete();processed.delete();}
-    private void cleanup(){if(directory==null)return;clear();File[] files=directory.listFiles();if(files!=null)for(File file:files)file.delete();directory.delete();}
+    private void cleanup(){if(directory==null)return;clear();StudioCache.release(directory);directory=null;}
     private void askRecord(){
         if(worker!=null||player!=null||!visible)return;
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},MIC);return;}
@@ -117,7 +121,7 @@ public final class StudioActivity extends Activity {
         worker=new Thread(this::capture,"VoxStudioCapture");refresh();worker.start();
     }
     private void capture(){
-        AudioRecord rec=null;StudioWav.Take take=null;int nTotal=0;String result;
+        AudioRecord rec=null;CaptureHealth health=null;StudioWav.Take take=null;int nTotal=0;String result;
         try{
             int min=AudioRecord.getMinBufferSize(StudioWav.RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             if(min<=0)throw new IOException("48 кГц недоступно");
@@ -129,14 +133,16 @@ public final class StudioActivity extends Activity {
             if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)throw new SecurityException();
             if(!recording)throw new InterruptedIOException("Отменено");
             take=new StudioWav.Take(directory);
+            health=new CaptureHealth(rec);
             rec.startRecording();
             short[] block=new short[StudioWav.FRAME];long last=System.nanoTime();int reported=0;
             try(DataOutputStream out=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(take.raw)))){
                 while(recording&&nTotal<StudioWav.LIMIT){
+                    health.check();
                     int n=rec.read(block,0,Math.min(block.length,StudioWav.LIMIT-nTotal),AudioRecord.READ_NON_BLOCKING);
                     if(n<0)throw new IOException("Ошибка микрофона: "+n);
                     if(n==0){if(System.nanoTime()-last>3_000_000_000L)throw new IOException("Нет данных микрофона");Thread.sleep(4);continue;}
-                    last=System.nanoTime();StudioWav.writeSamples(out,block,0,n);nTotal+=n;
+                    health.check();last=System.nanoTime();StudioWav.writeSamples(out,block,0,n);nTotal+=n;
                     if(nTotal-reported>=StudioWav.RATE/4){reported=nTotal;final int done=nTotal;runOnUiThread(()->{if(recording&&!dead)status.setText(String.format(java.util.Locale.ROOT,"Запись %.1f / 30 с",done/(float)StudioWav.RATE));});}
                 }
             }
@@ -145,7 +151,7 @@ public final class StudioActivity extends Activity {
             take.retain();
             result=String.format(java.util.Locale.ROOT,"Записано %.2f с",nTotal/(float)StudioWav.RATE);
         }catch(Exception e){nTotal=0;result="Запись не сохранена: "+e.getMessage();}
-        finally{if(take!=null)take.close();recording=false;if(rec!=null){try{rec.stop();}catch(RuntimeException ignored){}try{rec.release();}catch(RuntimeException ignored){}}}
+        finally{if(take!=null)take.close();recording=false;if(health!=null)health.close();if(rec!=null){try{rec.stop();}catch(RuntimeException ignored){}try{rec.release();}catch(RuntimeException ignored){}}}
         final int count=nTotal;final StudioWav.Take ready=take;
         finishWorker(result,()->{if(count>0)adoptTake(ready,count);});
     }
@@ -179,12 +185,13 @@ public final class StudioActivity extends Activity {
     }
     private void neuralRender(){
         if(worker!=null||samples<=0||player!=null||!visible)return;
-        final int count=samples,depth=neuralDepth.getProgress();cancel=false;status.setText("ИИ анализирует речь…");
+        final int count=samples,depth=neuralDepth.getProgress();cancel=false;status.setText("Подготовка локальной модели…");
         worker=new Thread(()->{
             File tmp=new File(directory,"neural.tmp");String message;String details="";
             try{
                 byte[] model;
-                try(InputStream in=getAssets().open("models/silero_vad.onnx")){model=NeuralSpeech.readModel(in);}
+                try(InputStream in=getAssets().open("models/silero_vad.onnx")){model=NeuralSpeech.readModel(in,()->cancel||dead);}
+                runOnUiThread(()->{if(!dead&&!cancel)status.setText("ИИ анализирует речь…");});
                 SpeechMask.Result stats=NeuralSpeech.render(model,raw,tmp,count,depth,()->cancel||dead);
                 details=String.format(java.util.Locale.ROOT,"Silero • речь %.1f с • паузы %.1f с • −%d дБ",stats.speechSeconds(),stats.pauseSeconds(),depth);
                 if(cancel||dead)throw new InterruptedIOException("Отменено");
@@ -224,7 +231,10 @@ public final class StudioActivity extends Activity {
                 int n;
                 try(InputStream in=source.open()){
                     if(in==null)throw new IOException("Файл недоступен");
-                    n=AudioImport.convert(in,take.raw,()->cancel||dead);
+                    n=AudioImport.convert(in,take.raw,()->cancel||dead,(phase,bytes)->runOnUiThread(()->{
+                        if(dead||cancel)return;
+                        status.setText(phase.equals("wav")?"Чтение PCM WAV…":phase.equals("decode")?"Декодирование аудио…":String.format(java.util.Locale.ROOT,"Чтение аудио: %.1f МБ",bytes/1048576.0));
+                    }));
                 }
                 take.finish(n);
                 if(cancel||dead)throw new InterruptedIOException("Импорт отменён");
@@ -236,6 +246,51 @@ public final class StudioActivity extends Activity {
                 });
             }catch(Exception e){finishWorker("Импорт не завершён: "+e.getMessage(),()->{});}
         },"VoxStudioImport");refresh();worker.start();
+    }
+    private void confirmClearShares(){
+        if(worker!=null||player!=null||!visible)return;
+        UiStyle.sheet(this,"Очистить временные отправки",
+            "Удалить локальные копии и отозвать доступ к ним? Уже сохранённые другими приложениями файлы не удаляются.",
+            null,"Отмена","Очистить",()->{
+                if(worker!=null||player!=null||!visible)return;
+                status.setText("Очистка временных отправок…");
+                worker=new Thread(()->{
+                    String message;
+                    try{message="Удалено временных копий: "+VoiceShareProvider.purge(this);}
+                    catch(IOException ex){message="Не все временные копии удалось удалить";}
+                    finishWorker(message,()->{});
+                },"VoxShareCleanup");refresh();worker.start();
+            });
+    }
+    private void shareResult(){
+        if(worker!=null||player!=null||!visible||!processed.isFile())return;
+        cancel=false;status.setText("Подготовка WAV для отправки…");
+        worker=new Thread(()->{
+            android.net.Uri uri=null;
+            try{
+                uri=VoiceShareProvider.snapshot(this,processed,()->cancel||dead);
+                if(cancel||dead)throw new InterruptedIOException("Отменено");
+                final android.net.Uri ready=uri;
+                runOnUiThread(()->{
+                    worker=null;
+                    if(dead||!visible||cancel){
+                        VoiceShareProvider.discard(this,ready);
+                        if(dead)cleanup();else{status.setText("Отправка отменена");refresh();}
+                        return;
+                    }
+                    status.setText("Готово к отправке");refresh();
+                    Intent send=new Intent(Intent.ACTION_SEND).setType("audio/wav")
+                        .putExtra(Intent.EXTRA_STREAM,ready)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    send.setClipData(android.content.ClipData.newRawUri("VoxForge.wav",ready));
+                    try{startActivity(Intent.createChooser(send,"Поделиться голосом"));}
+                    catch(android.content.ActivityNotFoundException|SecurityException ex){VoiceShareProvider.discard(this,ready);status.setText("Нет доступного приложения для отправки WAV.");}
+                });
+            }catch(Exception ex){
+                if(uri!=null)VoiceShareProvider.discard(this,uri);
+                finishWorker("Не удалось подготовить WAV: "+ex.getMessage(),()->{});
+            }
+        },"VoxShare");refresh();worker.start();
     }
     private void requestExport(){
         if(worker!=null||player!=null||!processed.isFile())return;
@@ -251,10 +306,16 @@ public final class StudioActivity extends Activity {
         final android.net.Uri uri=data.getData();cancel=false;status.setText("Сохранение…");
         worker=new Thread(()->{
             String msg="WAV сохранён";
-            try(InputStream in=new FileInputStream(processed);OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
-                if(out==null)throw new IOException("Недоступный файл");
-                byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(dead)throw new InterruptedIOException();out.write(b,0,n);}
-            }catch(Exception e){msg="Не удалось сохранить: "+e.getMessage();}
+            try{
+                StudioTransfer.check(()->cancel||dead);
+                long expected=processed.length();
+                if(expected<44||expected>StudioTransfer.MAX_BYTES)throw new IOException("Некорректный размер WAV");
+                try(InputStream in=new FileInputStream(processed);OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                    if(out==null)throw new IOException("Недоступный файл");
+                    StudioTransfer.copyExact(in,out,expected,()->cancel||dead);
+                }
+            }catch(InterruptedIOException e){msg="Экспорт отменён. Созданный файл может быть неполным.";
+            }catch(Exception e){msg="Не удалось сохранить; созданный файл может быть неполным: "+e.getMessage();}
             finishWorker(msg,()->{});
         },"VoxStudioExport");refresh();worker.start();
     }

@@ -170,6 +170,11 @@ class AudioTests(unittest.TestCase):
             stats=run_extended(a,b,out,root,model=model,wet_mix=.5,mix_method="source_phase_spectral")
             self.assertEqual(stats["mix_method"],"source_phase_spectral")
             np.testing.assert_allclose(read_wav(out,max_seconds=120),read_wav(a,max_seconds=120),atol=5e-5)
+            stats=run_extended(a,b,out,root,model=model,wet_mix=.75,mix_method="speech_detail_hybrid")
+            self.assertEqual(stats["mix_method"],"speech_detail_hybrid")
+            from speech_detail import mix_detail
+            original=read_wav(a,max_seconds=120)
+            np.testing.assert_allclose(read_wav(out,max_seconds=120),mix_detail(original,-original,.75),atol=5e-5)
     def test_long_render_preserves_brief_activity(self):
         from long_render import render_long,HOP,OVERLAP
         class Model:

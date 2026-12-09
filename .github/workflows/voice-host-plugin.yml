@@ -1,0 +1,59 @@
+name: VoxForge optional voice host plugin
+on:
+  push:
+    branches: ['lab/windows-capture-dsp-adapter-20261207']
+    paths: ['voice-host-plugin/voice_plugin.cpp', 'voice-host-plugin/rate_adapter.h', 'voice-host-plugin/test_rate.cpp', 'voice-host-plugin/DistrhoPluginInfo.h', 'voice-host-plugin/CMakeLists.txt', 'voice-host-plugin/test_host.cpp', 'voice-host-plugin/patch_dpf.py', 'voice-host-plugin/README-RU.txt', 'android-lab/native/**', 'android-lab/prepare_deps.sh', '.github/workflows/voice-host-plugin.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: DISTRHO/DPF
+          ref: 4238e1c7f0351bbe488d79f0899c540543ac7583
+          path: host-dpf
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Apply pinned latency publication overlay
+        run: python voice-host-plugin/patch_dpf.py host-dpf
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja git
+      - name: Compile real Windows host plugins and exercise their binary ABI
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          test "$(git -C host-dpf rev-parse HEAD)" = "4238e1c7f0351bbe488d79f0899c540543ac7583"
+          VOX_SKIP_NEURAL=1 bash android-lab/prepare_deps.sh
+          cmake -S voice-host-plugin -B build-voice-host -G Ninja -DCMAKE_BUILD_TYPE=Release -DDPF_PATH="$(pwd)/host-dpf"
+          cmake --build build-voice-host --target VoxForgeMono-vst2 VoxForgeStereo-vst2 test_host test_rate --parallel 2
+          ctest --test-dir build-voice-host -R '^voice_' --output-on-failure --verbose
+          for dll in build-voice-host/bin/*-vst2.dll; do
+            objdump -p "$dll" | grep 'DLL Name'
+            if objdump -p "$dll" | grep -Ei 'DLL Name: (libgcc|libstdc\+\+|libwinpthread)'; then echo 'Plugin has external compiler runtime dependency'; exit 1; fi
+          done
+      - name: Package host-effect DLLs without installation
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path voice-host-kit | Out-Null
+          Copy-Item build-voice-host/bin/VoxForgeMono-vst2.dll,build-voice-host/bin/VoxForgeStereo-vst2.dll,voice-host-plugin/README-RU.txt voice-host-kit/
+          Copy-Item android-lab/app/src/main/assets/licenses voice-host-kit/licenses -Recurse
+          Copy-Item host-dpf/LICENSE voice-host-kit/licenses/DPF.txt
+          Copy-Item host-dpf/distrho/src/xaymar-vst2/LICENSE voice-host-kit/licenses/Xaymar-VST2.txt
+          "source=$env:GITHUB_SHA;DPF=4238e1c7f0351bbe488d79f0899c540543ac7583" | Set-Content voice-host-kit/BUILD.txt
+          Get-ChildItem voice-host-kit/*.dll | Get-FileHash -Algorithm SHA256 | Format-List | Out-File voice-host-kit/SHA256.txt
+          Compress-Archive -Path voice-host-kit/* -DestinationPath VoxForge-Voice-Host-Preview-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxForge-Voice-Host-Preview-x64
+          path: VoxForge-Voice-Host-Preview-x64.zip
+          if-no-files-found: error

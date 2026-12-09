@@ -17,6 +17,8 @@ from math import gcd
 from level import match_level
 from speech_conditioning import condition_speech,match_active
 from reference_quality import trim_reference_edges
+from speech_detail import mix_detail
+from reference_pool import REFERENCE_MODES,robust_embedding
 
 RATE=22050
 HOP=256
@@ -85,6 +87,7 @@ class VoiceConverter:
         self.speech_mode=False
         self._reference_key=None
         self._reference_embedding=None
+        self._reference_diagnostics=None
         options=ort.SessionOptions()
         options.intra_op_num_threads=self.threads
         options.inter_op_num_threads=1
@@ -101,19 +104,27 @@ class VoiceConverter:
         # Cache only the embedding and exact audio digest in RAM. No voice
         # samples or embeddings are persisted or sent to external services.
         mode=self.reference_mode
-        if mode not in ("whole","pooled"):raise ValueError("Invalid reference mode")
+        if mode not in REFERENCE_MODES:raise ValueError("Invalid reference mode")
         if ref.ndim!=1 or not RATE<=len(ref)<=RATE*MAX_SECONDS+1 or not np.isfinite(ref).all():raise ValueError("Invalid reference")
         if mode=="pooled" and len(ref)<15*RATE:raise ValueError("Для усреднения нужен эталон 15–20 с после обрезки тишины")
         key=(mode,self.speech_mode,hashlib.sha256(ref.tobytes()).digest())
         if key==self._reference_key and self._reference_embedding is not None:
             return self._reference_embedding,True
-        if self.speech_mode:ref,_=condition_speech(ref,RATE)
-        if mode=="pooled":
+        diagnostics=None
+        if mode=="robust":
+            def encode_segment(segment):
+                if self.speech_mode:segment,_=condition_speech(segment,RATE)
+                return self.embed(spectrogram(segment))
+            tgt,diagnostics=robust_embedding(ref,encode_segment,RATE)
+        elif mode=="pooled":
+            if self.speech_mode:ref,_=condition_speech(ref,RATE)
             parts=np.array_split(ref,3)
             if any(float(np.sqrt(np.mean(p*p)))<.003 for p in parts):raise ValueError("Один из фрагментов слишком тихий")
             tgt=np.mean(np.stack([self.embed(spectrogram(p)) for p in parts]),axis=0,dtype=np.float32)
-        else:tgt=self.embed(spectrogram(ref))
-        self._reference_key=key;self._reference_embedding=tgt
+        else:
+            if self.speech_mode:ref,_=condition_speech(ref,RATE)
+            tgt=self.embed(spectrogram(ref))
+        self._reference_key=key;self._reference_embedding=tgt;self._reference_diagnostics=diagnostics
         return tgt,False
     def convert(self,source,reference,seed=0,strength=1.0,match_volume=False,*,noise_scale=1.0):
         # Diagnostic control only. Normal conversion retains exactly the old noise.
@@ -131,6 +142,8 @@ class VoiceConverter:
         stats={"seconds":len(source)/RATE,"source_reference_cosine":similarity,"model_sha256":self.hashes,
                "strength":strength,"reference_mode":self.reference_mode,"reference_cache_hit":cache_hit,"cpu_threads":self.threads,
                "spectrogram_seconds":after_spec-start,"embedding_seconds":after_embed-after_spec}
+        if self.reference_mode=="robust" and getattr(self,"_reference_diagnostics",None) is not None:
+            stats["reference_diagnostics"]=dict(self._reference_diagnostics)
         if strength==0:
             stats["inference_seconds"]=time.perf_counter()-start
             return np.asarray(source,dtype=np.float32).copy(),stats
@@ -231,8 +244,11 @@ def mix_rendered_spectral(source,converted,wet_mix=.5):
     return z.astype(np.float32)
 
 
+MIX_METHODS=("waveform","source_phase_spectral","speech_detail_hybrid")
+
+
 def validate_mix_method(value):
-    if value not in ("waveform","source_phase_spectral"):
+    if value not in MIX_METHODS:
         raise ValueError("Invalid WAV mix method")
     return value
 
@@ -241,6 +257,8 @@ def mix_rendered_by_method(source,converted,wet_mix=1.,mix_method="waveform"):
     method=validate_mix_method(mix_method)
     if method=="source_phase_spectral":
         return mix_rendered_spectral(source,converted,wet_mix)
+    if method=="speech_detail_hybrid":
+        return mix_detail(source,converted,wet_mix)
     return mix_rendered(source,converted,wet_mix)
 
 
@@ -289,6 +307,6 @@ if __name__=="__main__":
     parser.add_argument("--match-volume",action="store_true")
     parser.add_argument("--trim-reference",action="store_true")
     parser.add_argument("--wet-mix",type=float,default=1.,help="Experimental offline dry/wet proportion")
-    parser.add_argument("--mix-method",choices=("waveform","source_phase_spectral"),default="waveform")
+    parser.add_argument("--mix-method",choices=MIX_METHODS,default="waveform")
     args=parser.parse_args()
     print(json.dumps(run(args.source,args.reference,args.output,args.models,args.seed,strength=args.strength,match_volume=args.match_volume,trim_reference=args.trim_reference,wet_mix=args.wet_mix,mix_method=args.mix_method),indent=2))

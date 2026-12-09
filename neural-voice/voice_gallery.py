@@ -28,3 +28,22 @@ def available(root):
     return [(key,label,root/(key+"-reference.wav"),root/(key+"-preview.wav"))
             for key,label,_,_,_ in VOICES
             if (root/(key+"-reference.wav")).is_file() and (root/(key+"-preview.wav")).is_file()]
+
+
+def _extended(path,key,suffix):
+    target=Path(path).with_name(key+"-"+suffix+"-extended.wav")
+    if not target.is_file() or target.is_symlink():raise FileNotFoundError("Не найден расширенный эталон/пример. Нужна полная сборка Neural Studio.")
+    return target
+
+def resolve_reference(voices,path,mode):
+    from reference_pool import reference_mode
+    if reference_mode(mode)=="robust":
+        for key,_,reference,_ in voices:
+            if str(reference)==str(path):
+                return str(_extended(reference,key,"reference"))
+    return str(path)
+
+def resolve_preview(voice,mode):
+    from reference_pool import reference_mode
+    key,_,_,preview=voice
+    return _extended(preview,key,"preview") if reference_mode(mode)=="robust" else preview

@@ -2,7 +2,7 @@
 import threading
 import time
 from native import Engine, FRAME, RATE
-from features import Soundboard, ramp_blend_pcm16, MonitorBuffer, load_clip, validate_preset, MAX_CLIP
+from features import Soundboard, ramp_blend_pcm16, MonitorBuffer, load_clip, validate_preset, MAX_CLIP, variant_names_match
 from contextlib import ExitStack
 from concurrent.futures import Future
 from pathlib import Path
@@ -23,11 +23,21 @@ def monitor_format(audio,device):
     return None,"Мониторинг недоступен: "+last_error
 
 
+class LiveShutdownError(RuntimeError):
+    """Stream closure was not confirmed. Owner must remain alive."""
+    def __init__(self, owner, detail):
+        super().__init__(detail)
+        self.owner=owner
+
+
 class Live:
-    def __init__(self,lib,input_id,output_id,channels,settings,mode,blend=None,monitor=None,*,audio):
+    def __init__(self,lib,input_id,output_id,channels,settings,mode,blend=None,monitor=None,*,audio,route_guard=None):
         self.audio=audio
         self.stop_event=threading.Event()
         self.error=None
+        self.route_guard=route_guard
+        self._route_deadline=0.
+        self._route_due=0.
         self.blocks=0
         self.xruns=0
         self.max_ms=0.
@@ -38,12 +48,14 @@ class Live:
         self.channels=channels
         self.settings=settings
         self.stream=None
+        self._close_failure=None
         self.monitor_stream=None;self.monitor_error=None;self.monitor_xruns=0
         self._output_state=(False,None)
         self.silence=bytes(FRAME*channels*2)
         try:
+            self._refresh_route(force=True)
             if blend is not None:
-                if mode not in (2,4,8,10) or blend[0][1]!=mode:raise ValueError("Микшер требует одинаковый DSP без шумоподавления")
+                if mode not in (2,4,8,10,12) or blend[0][1]!=mode:raise ValueError("Микшер требует одинаковый DSP без шумоподавления")
                 self.second=Engine(lib,mode)
                 if self.second.delay_ms!=self.engine.delay_ms:raise ValueError("Разная задержка голосов")
                 self.secondary_buffer=bytearray(FRAME*channels*2)
@@ -58,18 +70,35 @@ class Live:
                     self.monitor_error=f"Не удалось запустить мониторинг: {exc}"
                     # Optional monitoring may fail independently. If cleanup
                     # itself fails, do not open the primary route.
-                    if self.monitor_stream is not None:
-                        try:
-                            self.monitor_stream.abort()
-                        finally:
-                            self.monitor_stream.close()
-                        self.monitor_stream=None
+                    self._close_stream("monitor_stream")
+            self._refresh_route(force=True)
             self.stream=self.audio.RawStream(device=(input_id,output_id),channels=(1,channels),
                 dtype="int16",samplerate=RATE,blocksize=FRAME,latency="low",callback=self.callback)
+            self._refresh_route(force=True)
             self.stream.start()
-        except BaseException:
-            self.close()
+        except BaseException as exc:
+            try:self.close()
+            except LiveShutdownError as cleanup:raise cleanup from exc
             raise
+    def _refresh_route(self,force=False):
+        if self.route_guard is None:return
+        if self.stop_event.is_set():raise RuntimeError(self.error or "LIVE остановлен")
+        now=time.monotonic()
+        if not force and now<self._route_due:return
+        self.route_guard()
+        # A long verification cannot grant a new lease from its end time.
+        if self.stop_event.is_set() or time.monotonic()>=now+2.:
+            raise RuntimeError("Истекло подтверждение аудиомаршрута")
+        self._route_deadline=now+2.
+        self._route_due=now+.75
+
+    def _route_expired(self):
+        if self.route_guard is None:return False
+        if time.monotonic()<self._route_deadline:return False
+        self.error="Подтверждение аудиомаршрута истекло"
+        self.stop_event.set()
+        return True
+
     @property
     def monitor_buffer(self):return self._output_state[1]
     @property
@@ -94,7 +123,7 @@ class Live:
             self.stop_event.set()
             raise self.audio.CallbackAbort
         outdata[:]=self.silence
-        if self.stop_event.is_set(): raise self.audio.CallbackAbort
+        if self.stop_event.is_set() or self._route_expired(): raise self.audio.CallbackAbort
         try:
             started=time.perf_counter()
             output_state=self._output_state
@@ -113,7 +142,7 @@ class Live:
             elif output_state[1] is not None and not self.monitor_error:
                 try:output_state[1].push(outdata)
                 except Exception as e:self.monitor_error=str(e)
-            if self._output_state is not output_state or self.stop_event.is_set():outdata[:]=self.silence
+            if self._output_state is not output_state or self.stop_event.is_set() or self._route_expired():outdata[:]=self.silence
             self.max_ms=max(self.max_ms,(time.perf_counter()-started)*1000)
             self.blocks+=1
             if status: self.xruns+=1
@@ -127,11 +156,11 @@ class Live:
         if buffer is None or frames!=FRAME or len(outdata)!=len(buffer.silence):
             outdata[:]=bytes(len(outdata));self.monitor_error="Unexpected monitor block size";raise self.audio.CallbackAbort
         outdata[:]=buffer.silence
-        if self.stop_event.is_set() or self.monitor_error:raise self.audio.CallbackAbort
+        if self.stop_event.is_set() or self.monitor_error or self._route_expired():raise self.audio.CallbackAbort
         try:
             if status:self.monitor_xruns+=1
             if not state[0]:outdata[:]=buffer.pull()
-            if self._output_state is not state or self.stop_event.is_set() or self.monitor_error:outdata[:]=buffer.silence
+            if self._output_state is not state or self.stop_event.is_set() or self.monitor_error or self._route_expired():outdata[:]=buffer.silence
         except Exception as e:
             outdata[:]=buffer.silence;self.monitor_error=str(e);raise self.audio.CallbackAbort
     def health(self):
@@ -139,6 +168,14 @@ class Live:
         The primary route fails closed; headphone monitoring is optional.
         Both error states are sticky until the user restarts LIVE.
         """
+        if self._close_failure is not None:
+            return str(self._close_failure),self.monitor_error
+        if not self.error and self.route_guard is not None:
+            try:
+                if not self._route_expired():self._refresh_route()
+            except Exception as exc:
+                self.error=f"Аудиомаршрут больше не подтверждён: {exc}"
+                self.stop_event.set()
         if not self.error:
             try:
                 if self.stream is None or not self.stream.active:
@@ -155,23 +192,33 @@ class Live:
                 self.monitor_error=f"Устройство мониторинга недоступно: {exc}"
         return self.error,self.monitor_error
 
+    def _close_stream(self,attr):
+        stream=getattr(self,attr)
+        if stream is None:return
+        # sounddevice 0.5.3 otherwise ignores native abort/close errors.
+        # A failed close also nulls its PaStream pointer, so never retry it.
+        try:
+            try:stream.abort(ignore_errors=False)
+            except Exception:pass  # successful close is the final ownership barrier
+            stream.close(ignore_errors=False)
+        except Exception as exc:
+            self.stop_event.set()
+            if self._close_failure is None:
+                self._close_failure=LiveShutdownError(self,f"Закрытие аудиопотока не подтверждено: {exc}")
+            raise self._close_failure from exc
+        setattr(self,attr,None)
+
     def close(self):
         self.stop_event.set()
-        try:
-            if self.stream is not None:
-                try: self.stream.abort()
-                finally: self.stream.close()
-        finally:
-            self.stream=None
-            try:
-                if self.monitor_stream is not None:
-                    try:self.monitor_stream.abort()
-                    finally:self.monitor_stream.close()
-            finally:
-                self.monitor_stream=None
-                try:self.engine.close()
-                finally:
-                    if self.second is not None:self.second.close();self.second=None
+        if self._close_failure is not None:raise self._close_failure
+        failure=None
+        for attr in ("stream","monitor_stream"):
+            try:self._close_stream(attr)
+            except LiveShutdownError as exc:failure=exc
+        if failure is not None:raise failure
+        # No DSP destruction while a native callback may still be in process().
+        self.engine.close()
+        if self.second is not None:self.second.close();self.second=None
 
 def start_render_task(operation,*args):
     """Run one bounded file operation away from Tk; never access UI here."""
@@ -183,7 +230,7 @@ def start_render_task(operation,*args):
     threading.Thread(target=work,name="vox-offline-render",daemon=False).start()
     return future
 
-def render_clip(lib,source,preset,blend=None,gain=.25):
+def render_clip(lib,source,preset,blend=None,gain=.25,*,cancel=lambda:False):
     """Render bounded PCM without opening devices; compensate declared DSP delay."""
     import math
     p=validate_preset(preset)
@@ -196,7 +243,7 @@ def render_clip(lib,source,preset,blend=None,gain=.25):
         secondary=None
         if blend is not None:
             extra,ratio=blend;extra=validate_preset(extra)
-            if p[1] not in (2,4,8,10) or extra[1]!=p[1] or type(ratio)!=int or not 0<=ratio<=100:
+            if p[1] not in (2,4,8,10,12) or extra[1]!=p[1] or type(ratio)!=int or not 0<=ratio<=100:
                 raise ValueError("Invalid Classic mixer")
             secondary=stack.enter_context(Engine(lib,p[1]))
             if secondary.delay_ms!=primary.delay_ms:raise ValueError("Incompatible delay")
@@ -210,6 +257,7 @@ def render_clip(lib,source,preset,blend=None,gain=.25):
         total=((n+delay+FRAME-1)//FRAME)*FRAME
         padded=source+bytes(2*(total-n));rendered=bytearray()
         for start in range(0,len(padded),FRAME*2):
+            if cancel():raise InterruptedError("Обработка WAV отменена")
             block=padded[start:start+FRAME*2]
             primary.process(block,out,1,*p[2:],gain)
             if secondary is not None:
@@ -236,34 +284,52 @@ def export_clip(lib,source,output,preset,blend=None,gain=.25):
     return len(data)//2
 
 
-def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=lambda:None):
+def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=lambda:None,comparison=None,comparison_kind="profile"):
     """Bounded in-memory sample or 3 s capture, then processed playback.
     Never open input and output concurrently. No recording saved to disk.
     """
+    if comparison_kind not in ("profile","variant","retune"):raise ValueError("Invalid A/B kind")
+    if comparison is not None:
+        preset=validate_preset(preset);comparison=validate_preset(comparison)
+        same_profile_parameters=((preset[1],comparison[1]) in ((4,10),(5,11),(12,4),(13,5)) and comparison[:1]+comparison[2:]==preset[:1]+preset[2:])
+        same_variant_engine=(preset[1]==comparison[1] and preset[1] not in (0,1) and variant_names_match(preset[0],comparison[0]) and preset[2:]!=comparison[2:])
+        same_retune_parameters=(preset[:2]==comparison[:2] and preset[1] not in (0,1) and preset[4]==comparison[4] and preset[2:]!=comparison[2:])
+        valid={"profile":same_profile_parameters,"variant":same_variant_engine,"retune":same_retune_parameters}[comparison_kind]
+        if (source is None and mic is None) or blend is not None or not valid:
+            raise ValueError("A/B: нужна одна фраза, совместимые пресеты и выключенный микшер.")
     if cancel():raise InterruptedError("Тест отменён")
     if source is None:
         check()
         audio.check_input_settings(device=mic,channels=1,dtype="int16",samplerate=RATE)
+        check()
+        if cancel():raise InterruptedError("Тест отменён")
         parts=[]
         with audio.RawInputStream(device=mic,channels=1,dtype="int16",samplerate=RATE,blocksize=FRAME) as stream:
             for _ in range(300):
                 if cancel():stream.abort();raise InterruptedError("Тест отменён")
                 data,overflow=stream.read(FRAME)
+                if cancel():stream.abort();raise InterruptedError("Тест отменён")
                 if overflow or len(data)!=FRAME*2:raise RuntimeError("Сбой записи микрофона")
                 parts.append(bytes(data))
         pcm=b"".join(parts)
         peak=max(abs(v) for v in array.array("h",pcm))
         if peak<100:raise ValueError("Микрофон почти не слышен. Проверьте разрешение и уровень входа.")
     else:
-        pcm=load_clip(source);peak=None
+        pcm=load_clip(source,cancel=cancel);peak=None
     if cancel():raise InterruptedError("Тест отменён")
-    result=render_clip(lib,pcm,preset,blend,min(.25,gain))
+    result=render_clip(lib,pcm,preset,blend,min(.25,gain),cancel=cancel)
     if cancel():raise InterruptedError("Тест отменён")
+    if comparison is not None:
+        second=render_clip(lib,pcm,comparison,None,min(.25,gain),cancel=cancel)
+        if cancel():raise InterruptedError("Тест отменён")
+        # Same PCM and master gain. 600 ms silence makes the split audible.
+        result+=bytes(int(RATE*.6)*2)+second
     check()
     channels=1
     try:audio.check_output_settings(device=output,channels=1,dtype="int16",samplerate=RATE)
     except audio.PortAudioError:
         channels=2;audio.check_output_settings(device=output,channels=2,dtype="int16",samplerate=RATE)
+    check()
     if cancel():raise InterruptedError("Тест отменён")
     with audio.RawOutputStream(device=output,channels=channels,dtype="int16",samplerate=RATE,blocksize=FRAME) as stream:
         for i in range(0,len(result),FRAME*2):
@@ -272,5 +338,9 @@ def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=
             if channels==2:
                 mono=array.array("h",block)
                 block=array.array("h",(v for v in mono for _ in range(2))).tobytes()
-            if stream.write(block):raise RuntimeError("Сбой воспроизведения")
-    return {"seconds":len(pcm)/2/RATE,"input_peak":peak}
+            underflow=stream.write(block)
+            if cancel():stream.abort();raise InterruptedError("Тест отменён")
+            if underflow:raise RuntimeError("Сбой воспроизведения")
+    report={"seconds":len(pcm)/2/RATE,"input_peak":peak}
+    if comparison is not None:report["comparison_seconds"]=len(result)/2/RATE
+    return report

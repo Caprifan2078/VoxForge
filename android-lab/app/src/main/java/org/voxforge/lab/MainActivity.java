@@ -104,6 +104,13 @@ public final class MainActivity extends Activity {
         routeButton.setOnClickListener(v->chooseRoute(false));
         studio.setOnClickListener(v->{if(worker==null){stopDemo();startActivity(new android.content.Intent(this,StudioActivity.class).putExtra("voice",voiceIndex));}});
         start.setOnClickListener(v->requestStart());stop.setOnClickListener(v->halt());
+        Button otherApps=new Button(this);otherApps.setText("Discord / другие приложения");UiStyle.action(otherApps,false,false);root.addView(otherApps);
+        otherApps.setOnClickListener(v->{
+            if(worker!=null){status.setText("Сначала остановите LIVE.");return;}
+            UiStyle.sheet(this,"Голос в других приложениях",
+                "LIVE на обычном Android меняет звук только внутри VoxForge. Android не предоставляет APK возможность заменить микрофон Discord или игр. Для записи с эффектом откройте Студию, обработайте голос и нажмите «Поделиться». Системный режим пока не поддерживается.",
+                null,"Закрыть","Открыть студию",()->{if(worker==null){stopDemo();startActivity(new android.content.Intent(this,StudioActivity.class).putExtra("voice",voiceIndex));}});
+        });
         meter=text("DSP · микрофон выключен",11,0xffb7c8d8);meter.setMaxLines(2);liveCard.addView(meter);
         inputLevel=text("Микрофон · нет сигнала",12,0xffb7c8d8);liveCard.addView(inputLevel);
         inputSignal=levelBar(liveCard,"Уровень микрофона",0xff8ba9ed);
@@ -364,7 +371,7 @@ public final class MainActivity extends Activity {
         AudioDeviceInfo d=t.getRoutedDevice();return d!=null&&d.getId()==target.getId();
     }
     private void loop(int selected,AudioDeviceInfo target,boolean useOboe,boolean speaker){
-        AudioRecord rec=null;AudioTrack out=null;android.media.audiofx.AcousticEchoCanceler aec=null;long h=0, second=0, capture=0;
+        AudioRecord rec=null;CaptureHealth health=null;AudioTrack out=null;android.media.audiofx.AcousticEchoCanceler aec=null;long h=0, second=0, capture=0;
         String end="Остановлено";
         try{
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
@@ -412,6 +419,7 @@ public final class MainActivity extends Activity {
             }
             if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
                 throw new SecurityException("Разрешение микрофона отозвано");
+            health=new CaptureHealth(rec);
             if(rec!=null)rec.startRecording();
             else if(!startOboe(capture))throw new IllegalStateException("Oboe: микрофон не запустился");
             short[] in=new short[FRAME], wet=new short[FRAME], zeros=new short[FRAME], other=new short[FRAME];
@@ -420,13 +428,14 @@ public final class MainActivity extends Activity {
             RouteGuard.Overload overload=new RouteGuard.Overload();
             long lastInput=System.nanoTime();
             while(running){
+                health.check();
                 int n=capture!=0?readOboe(capture,in,pos,FRAME-pos):rec.read(in,pos,FRAME-pos,AudioRecord.READ_NON_BLOCKING);
                 if(n<0)throw new IllegalStateException("Ошибка микрофона: "+n);
                 if(n==0){
                     if(System.nanoTime()-lastInput>3_000_000_000L)throw new IllegalStateException("Нет данных микрофона");
                     Thread.sleep(1);continue;
                 }
-                lastInput=System.nanoTime();
+                lastInput=System.nanoTime();health.check();
                 pos+=n;if(pos<FRAME)continue;pos=0;
                 for(short sample:in)inputPeak=Math.max(inputPeak,Math.abs((int)sample));
                 if(speaker&&overload.observe(in)){
@@ -482,6 +491,7 @@ public final class MainActivity extends Activity {
             }
             if(out!=null){try{out.pause();out.flush();}catch(RuntimeException ignored){}try{out.release();}catch(RuntimeException ignored){}}
             if(aec!=null){try{aec.release();}catch(RuntimeException ignored){}}
+            if(health!=null)health.close();
             if(rec!=null){try{rec.stop();}catch(RuntimeException ignored){}try{rec.release();}catch(RuntimeException ignored){}}
             if(capture!=0)closeOboe(capture);
             if(second!=0)destroy(second);
