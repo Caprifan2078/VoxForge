@@ -9,7 +9,7 @@ from scipy.signal import resample_poly
 from vosk import Model, KaldiRecognizer, SetLogLevel
 from features import effective_preset, RATE
 from live import render_clip
-from voice_quality import retuned_pairs
+from voice_quality import latest_retuned_pairs
 
 REVISION="8d6448449ef85cacf10301f85c215be519e08061"
 URL=f"https://huggingface.co/datasets/google/fleurs/resolve/{REVISION}/ru_ru/test-00000-of-00001.parquet"
@@ -68,15 +68,15 @@ def main():
     data_file(a.dataset);SetLogLevel(-1);model=Model(a.asr)
     tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))
     catalog=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="PRESETS" for t in n.targets))
-    pairs=retuned_pairs(catalog)[4:]
-    report={"scope":"FLEURS Russian public recorded speech; ASR WER proxy only, not character likeness","revision":REVISION,"dataset_sha256":SHA,"selection":"Rows 384–767, first six eligible unique IDs per gender; source WER <= .25, 3–10s, >=5 words","profile":"fast","gain":.5,"clips":[],"screened":[]}
+    pairs=latest_retuned_pairs(catalog)
+    report={"scope":"FLEURS Russian public recorded speech; ASR WER proxy only, not character likeness","revision":REVISION,"dataset_sha256":SHA,"selection":"Rows 448–767, first six eligible unique IDs per gender; source WER <= .25, 3–10s, >=5 words","profile":"fast","gain":.5,"clips":[],"screened":[]}
     seen=set();counts={"0":0,"1":0};index=-1
     with tempfile.TemporaryDirectory() as tmp:
         source=Path(tmp)/"source.audio"
         for batch in pq.ParquetFile(a.dataset).iter_batches(batch_size=8,columns=["id","audio","transcription","gender"]):
             for row in batch.to_pylist():
                 index+=1
-                if index<384:continue
+                if index<448:continue
                 if index>=768 or min(counts.values())==6:break
                 gender=str(row["gender"]);ident=str(row["id"])
                 truth=norm(row["transcription"]);data=row["audio"]["bytes"]
@@ -91,7 +91,7 @@ def main():
                 counts[gender]+=1
                 rec={"row":index,"id":ident,"gender":gender,"source_sha256":hashlib.sha256(data).hexdigest(),"words":len(truth),"baseline_errors":errors,"conditions":[]}
                 for before,after in pairs:
-                    condition={"name":before[0]}
+                    condition={"name":before[0],"parameters_before":before,"parameters_after":after}
                     for label,v in (("before",before),("after",after)):
                         output=render_clip(a.lib,pcm,effective_preset(v,"fast"),None,.5)
                         if len(output)!=len(pcm):raise ValueError("duration drift")

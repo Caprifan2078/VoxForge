@@ -293,7 +293,7 @@ def quick_audition(lib,preset,blend,gain,source,mic,output,cancel,*,audio,check=
         preset=validate_preset(preset);comparison=validate_preset(comparison)
         same_profile_parameters=((preset[1],comparison[1]) in ((4,10),(5,11),(12,4),(13,5)) and comparison[:1]+comparison[2:]==preset[:1]+preset[2:])
         same_variant_engine=(preset[1]==comparison[1] and preset[1] not in (0,1) and preset[0].endswith(" · стиль") and comparison[0]==preset[0][:-len(" · стиль")]+" · проба" and preset[2:]!=comparison[2:])
-        same_retune_parameters=(preset[:-1]==comparison[:-1] and preset[1] not in (0,1) and preset[-1]!=comparison[-1])
+        same_retune_parameters=(preset[:2]==comparison[:2] and preset[1] not in (0,1) and preset[4]==comparison[4] and preset[2:]!=comparison[2:])
         valid={"profile":same_profile_parameters,"variant":same_variant_engine,"retune":same_retune_parameters}[comparison_kind]
         if (source is None and mic is None) or blend is not None or not valid:
             raise ValueError("A/B: нужна одна фраза, совместимые пресеты и выключенный микшер.")
