@@ -40,6 +40,11 @@ jobs:
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
+          name: VoxForge-Quality-Native-Linux
+          path: build-desktop/voxdesktop.so
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
           name: VoxForge-Classic-Test-Speech
           path: test-voice.wav
           if-no-files-found: error
@@ -129,4 +134,53 @@ jobs:
           path: |
             VoxForge-LIVE-Windows-x64.zip
             SHA256-Windows.txt
+          if-no-files-found: error
+
+  existing-voice-quality:
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoxForge-Quality-Native-Linux
+          path: quality-native
+      - run: python -m pip install --disable-pip-version-check numpy==2.2.6 scipy==1.15.3 vosk==0.3.45 pyarrow==19.0.1
+      - uses: actions/cache@v4
+        with:
+          path: vosk-model-small-ru-0.22
+          key: vox-qa-vosk-small-ru-0.22-v1
+      - uses: actions/cache@v4
+        with:
+          path: .quality-data/fleurs-ru-test.parquet
+          key: vox-quality-fleurs-ru-1e5bbee150c05a21
+      - name: Prepare offline speech recognizer
+        run: |
+          set -euo pipefail
+          if [ ! -f vosk-model-small-ru-0.22/am/final.mdl ]; then
+            curl --fail --location --retry 3 --max-time 180 -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
+            python - <<'PY'
+          import zipfile
+          from pathlib import Path
+          with zipfile.ZipFile("vosk.zip") as z:
+              for f in z.infolist():
+                  p=Path(f.filename)
+                  if p.is_absolute() or ".." in p.parts or not p.parts or p.parts[0]!="vosk-model-small-ru-0.22":raise ValueError("Unexpected model archive member")
+              if sum(f.file_size for f in z.infolist())>200_000_000:raise ValueError("Oversized model archive")
+              z.extractall(".")
+          PY
+          fi
+          test -s vosk-model-small-ru-0.22/am/final.mdl
+      - run: sudo apt-get update -q && sudo apt-get install -y ffmpeg
+      - name: Compare existing voices on held-out recorded Russian speech
+        run: python desktop-lab/voice_quality_human.py quality-native/voxdesktop.so vosk-model-small-ru-0.22 .quality-data/fleurs-ru-test.parquet voice-quality-human.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VoxForge-Existing-Voice-Quality-RU
+          path: voice-quality-human.json
           if-no-files-found: error

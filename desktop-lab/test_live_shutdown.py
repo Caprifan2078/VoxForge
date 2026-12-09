@@ -108,7 +108,7 @@ class ShutdownTests(unittest.TestCase):
         def check():now[0]+=2.1
         a=Audio(Stream())
         with patch("live.time.monotonic",side_effect=lambda:now[0]):
-            with self.assertRaisesRegex(RuntimeError,"истекло"):
+            with self.assertRaisesRegex(RuntimeError,"(?i)истекло"):
                 self.make(a,route_guard=check)
         self.assertEqual(a.opens,0)
 if __name__=="__main__":unittest.main()

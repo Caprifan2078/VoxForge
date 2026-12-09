@@ -104,6 +104,16 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(mixer_candidates([a,b,gentle],gentle,"tracked"),[a,b,gentle])
         self.assertEqual(mixer_candidates([a,b,gentle],a,"studio"),[a,b])
         self.assertEqual(mixer_candidates([a,b,gentle],("Dry",0,0,0,0,0)),[])
+    def test_existing_voice_retunes(self):
+        import ast
+        from voice_quality import BASELINE, retuned_pairs
+        tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))
+        catalog=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="PRESETS" for t in n.targets))
+        self.assertEqual(len(catalog),55)
+        for before,after in retuned_pairs(catalog):
+            self.assertEqual(before[:-1],after[:-1])
+            self.assertNotEqual(before[-1],after[-1])
+        self.assertEqual(len(BASELINE),4)
     def test_character_variants(self):
         import ast
         tree=ast.parse(Path(__file__).with_name("app.py").read_text(encoding="utf-8"))

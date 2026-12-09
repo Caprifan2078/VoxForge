@@ -502,7 +502,7 @@ class DesktopDSP(unittest.TestCase):
             self.assertEqual(b"".join(collected),render_clip(LIB,pcm,ultra,None,.25)+bytes(28800*2)+a)
             self.assertAlmostEqual(report["comparison_seconds"],2.6)
             collected.clear()
-            orig=("Йода · стиль",4,3,-5,0,7);alt=("Йода · проба",4,1,-4,0,12)
+            orig=("Йода · стиль",4,3,-5,0,12);alt=("Йода · проба",4,1,-4,0,12)
             report=quick_audition(LIB,orig,None,1,source,None,1,lambda:False,audio=audio,comparison=alt,comparison_kind="variant")
             self.assertAlmostEqual(report["comparison_seconds"],2.6)
             self.assertEqual(b"".join(collected),render_clip(LIB,pcm,orig,None,.25)+bytes(28800*2)+render_clip(LIB,pcm,alt,None,.25))
@@ -526,7 +526,7 @@ class DesktopDSP(unittest.TestCase):
             def write(self,b):collected.append(bytes(b));return False
         self_outer=self;audio=Mock();audio.PortAudioError=RuntimeError
         audio.RawInputStream.return_value=Input();audio.RawOutputStream.return_value=Output()
-        orig=("Йода · стиль",4,3,-5,0,7);alt=("Йода · проба",4,1,-4,0,12)
+        orig=("Йода · стиль",4,3,-5,0,12);alt=("Йода · проба",4,1,-4,0,12)
         report=quick_audition(LIB,orig,None,1,None,0,1,lambda:False,audio=audio,comparison=alt,comparison_kind="variant")
         source=pcm*300
         self.assertEqual(b"".join(collected),render_clip(LIB,source,orig,None,.25)+bytes(28800*2)+render_clip(LIB,source,alt,None,.25))
