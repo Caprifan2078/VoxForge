@@ -853,4 +853,25 @@ class LiveTimingTests(unittest.TestCase):
         self.assertEqual(result['hops'], 3)
         self.assertFalse(stream.active)
 
+    def test_low_latency_policy_requests_low_device_latency(self):
+        import sys, time
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        import streaming as st
+        for low_latency, expected in ((False, "high"), (True, "low")):
+            with self.subTest(low_latency=low_latency):
+                raw = Mock(side_effect=RuntimeError("OPEN_SENTINEL"))
+                sd = SimpleNamespace(query_devices=lambda _: {"hostapi": 0},
+                    check_input_settings=lambda **_: None,
+                    check_output_settings=lambda **_: None,
+                    RawStream=raw, PortAudioError=RuntimeError)
+                model = SimpleNamespace(reference_embedding=lambda _: None)
+                with patch.dict(sys.modules, {"sounddevice": sd}), patch.object(
+                        st, "preflight_model_profile", return_value={"eligible": True}):
+                    with self.assertRaisesRegex(RuntimeError, "OPEN_SENTINEL"):
+                        st.live_session(model, np.ones(st.RATE, dtype=np.float32), 0, 1,
+                            lambda: False, config=st.RAPID, low_latency=low_latency)
+                raw.assert_called_once()
+                self.assertEqual(raw.call_args.kwargs["latency"], expected)
+
 if __name__=="__main__":unittest.main()
