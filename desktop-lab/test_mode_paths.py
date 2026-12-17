@@ -22,9 +22,10 @@ class ModePaths(unittest.TestCase):
             events.append("catalog")
             raise RuntimeError("widget destroyed")
         l=SimpleNamespace(close=lambda:events.append("audio closed"))
-        app=SimpleNamespace(live=l,active_voice=1,visible_indices=[],
+        app=SimpleNamespace(live=l,active_voice=1,visible_indices=[],idle_caption="idle",
             category=SimpleNamespace(set=set_value),search=SimpleNamespace(set=set_value),
-            status=SimpleNamespace(set=set_value),update_catalog=fail_catalog)
+            status=SimpleNamespace(set=set_value),telemetry=SimpleNamespace(set=set_value),
+            update_catalog=fail_catalog)
         with self.assertRaisesRegex(RuntimeError,"widget destroyed"):scope["stop"](app)
         self.assertEqual(events,["audio closed","catalog"])
         self.assertIsNone(app.live);self.assertIsNone(app.active_voice)
@@ -43,8 +44,8 @@ class ModePaths(unittest.TestCase):
             def status(value):
                 events.append("status")
                 raise RuntimeError("widget destroyed")
-            app=SimpleNamespace(live=SimpleNamespace(close=close),active_voice=1,
-                                status=SimpleNamespace(set=status))
+            app=SimpleNamespace(live=SimpleNamespace(close=close),active_voice=1,idle_caption="idle",
+                                status=SimpleNamespace(set=status),telemetry=SimpleNamespace(set=lambda value:None))
             with self.assertRaisesRegex(RuntimeError,"widget destroyed"):scope["stop"](app)
             self.assertEqual(events,["audio closed","status"])
             self.assertIsNone(app.live);self.assertIsNone(app.active_voice)
@@ -69,6 +70,53 @@ class ModePaths(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"widget destroyed"):app.poll()
         self.assertEqual(events,["audio closed",("after",250)])
         self.assertIsNone(app.live)
+
+    def test_poll_keeps_status_and_updates_telemetry_only(self):
+        from types import SimpleNamespace
+        tree=ast.parse((ROOT/"desktop-lab/app.py").read_text(encoding="utf-8"))
+        node=next(m for n in tree.body if isinstance(n,ast.ClassDef)
+                  for m in n.body if isinstance(m,ast.FunctionDef) and m.name=="poll")
+        scope={}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),"app.py","exec"),scope)
+        telemetry=[];status=[]
+        live=SimpleNamespace(health=lambda:(None,None),input_peak=.2,
+                             engine=SimpleNamespace(delay_ms=140),max_ms=1.25,xruns=0,
+                             monitor_error=None,monitor_buffer=None,muted=False)
+        app=SimpleNamespace(live=live,meter={},telemetry=SimpleNamespace(set=telemetry.append),
+                            status=SimpleNamespace(set=status.append),idle_caption="idle",
+                            root=SimpleNamespace(after=lambda ms,fn:None))
+        app.poll=lambda:scope["poll"](app)
+        app.poll()
+        self.assertEqual(status,[])
+        self.assertEqual(telemetry,["DSP 140 мс • обработка до 1.25 мс • сбои 0"])
+        self.assertEqual(app.meter["value"],20)
+
+    def test_change_profile_reports_actual_engine_delay(self):
+        from types import SimpleNamespace
+        from features import effective_preset, dsp_mode_label
+        tree=ast.parse((ROOT/"desktop-lab/app.py").read_text(encoding="utf-8"))
+        node=next(m for n in tree.body if isinstance(n,ast.ClassDef)
+                  for m in n.body if isinstance(m,ast.FunctionDef) and m.name=="change_profile")
+        scope={"effective_preset":effective_preset,"dsp_mode_label":dsp_mode_label}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),"app.py","exec"),scope)
+        presets=[("Оригинал",0,0,0,0,0),("Глубокий бас",4,-5,-3,0,0),("F0-голос",8,0,0,0,0)]
+        def run(index,selection=(0,)):
+            status=[]
+            app=SimpleNamespace(live=None,wav_job=None,show_voice=lambda:None,
+                profile_choice=SimpleNamespace(set=lambda v:None,get=lambda:"Студия"),
+                profile_labels={"Студия":"studio"},dsp_profile="fast",
+                preset=SimpleNamespace(curselection=lambda:selection),presets=presets,
+                selected_index=lambda:index,status=SimpleNamespace(set=status.append),
+                reconcile_mix=lambda:False)
+            app.change_profile=lambda:scope["change_profile"](app)
+            app.change_profile()
+            return status
+        self.assertEqual(run(0),
+            ["Активно: Оригинал · DSP 0 мс · у этого голоса свой режим · без учёта устройств"])
+        self.assertEqual(run(1),["Активно: Студия · DSP 140 мс · без учёта устройств"])
+        self.assertEqual(run(2),
+            ["Активно: F0 · DSP 50 мс · у этого голоса свой режим · без учёта устройств"])
+        self.assertEqual(run(0,selection=()),["Выбери голос, чтобы увидеть задержку алгоритма."])
 
     def test_quit_destroys_window_even_when_stop_fails(self):
         from types import SimpleNamespace
