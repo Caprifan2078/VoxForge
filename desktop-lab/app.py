@@ -190,7 +190,10 @@ class App:
         ttk.Button(board,text="Стоп",command=self.stop_clip).pack(side="left",padx=3)
         self.clip_gain=tk.DoubleVar(value=25)
         ttk.Scale(board,from_=0,to=50,variable=self.clip_gain,length=85).pack(side="left",padx=(8,0))
-        ttk.Label(frame,text="DSP · 48 кГц · без облака    |    Для Discord требуется виртуальный аудиокабель.",foreground="#9fb4cb").pack(anchor="w",pady=(8,0))
+        self.idle_caption="DSP · 48 кГц · без облака    |    Для Discord требуется виртуальный аудиокабель."
+        self.telemetry=tk.StringVar(value=self.idle_caption)
+        footer=ttk.Label(frame,textvariable=self.telemetry,foreground="#9fb4cb");footer.pack(anchor="w",pady=(8,0))
+        frame.bind("<Configure>",lambda e:footer.configure(wraplength=max(240,e.width-36)),add="+")
         for slot in range(1,13):root.bind(f"<F{slot}>",lambda event,n=slot:self.quick_voice(n,event))
         if not qa:self.refresh();root.after(250,self.poll)
     def change_profile(self):
@@ -201,10 +204,13 @@ class App:
         self.dsp_profile=selected;self.show_voice()
         if self.reconcile_mix():
             self.status.set("Профиль изменён. Второй голос отключён: несовместимый DSP.");return
-        self.status.set({"fast":"Быстрый DSP: 50 мс для Classic без шумоподавления.",
-                         "tracked":"F0: экспериментальное отслеживание основной частоты.",
-                         "studio":"Студия: длинное окно анализа, 140 мс; предпочтительно для WAV, качество проверяется.",
-                         "balanced":"Баланс: 90 мс для Classic без очистки; точность низкого тона проверена на синтетической речи."}[selected])
+        if not self.preset.curselection():
+            self.status.set("Выбери голос, чтобы увидеть задержку алгоритма.")
+            return
+        p=self.presets[self.selected_index()]
+        actual=effective_preset(p,selected)[1]
+        suffix="" if p[1] in (4,5) else " · у этого голоса свой режим"
+        self.status.set("Активно: "+dsp_mode_label(actual)+suffix+" · без учёта устройств")
 
     def voice_test(self):
         if self.live is not None or self.wav_job is not None:return
@@ -243,7 +249,11 @@ class App:
             inputs={k:i for k,i in inputs.items() if not virtual(i)}
             outputs={k:i for k,i in outputs.items() if not virtual(i)}
             if not outputs or (mode=="record" and not inputs):raise ValueError("Не найден физический микрофон или выход. Проверьте устройства Windows.")
-            sheet=Sheet(self.root,"Прослушивание без кабеля","Запись будет только в памяти. Выход ограничен 25%.")
+            test_gain=min(0.25,max(0.0,float(gain)))
+            if test_gain==0:
+                self.status.set("Громкость 0%. Для прослушивания поднимите ползунок.")
+                return
+            sheet=Sheet(self.root,"Прослушивание без кабеля",("Запись только в памяти. " if mode=="record" else "Без микрофона. ")+f"Выход: {test_gain:.1%} (максимум 25%).")
             if mode=="record":
                 ttk.Label(sheet.body,text="Микрофон").pack(anchor="w")
                 mic=Choice(sheet.body,values=list(inputs),title="Микрофон")
@@ -265,7 +275,7 @@ class App:
                     if i is not None and (i>=len(current) or rows[i]!=current[i]):
                         raise RuntimeError("Устройство изменилось. Повторите выбор.")
             event=threading.Event()
-            self.wav_job=start_render_task(lambda:quick_audition(self.lib,preset,blend,.25,source,input_id,output_id,event.is_set,audio=sd,check=check))
+            self.wav_job=start_render_task(lambda:quick_audition(self.lib,preset,blend,test_gain,source,input_id,output_id,event.is_set,audio=sd,check=check))
             self.audition_cancel=event
             for w in (self.wav_test_btn,self.start_btn,self.preview_btn,self.profile_choice):w.configure(state="disabled")
             self.stop_btn.configure(state="normal")
@@ -676,7 +686,7 @@ class App:
             if live is not None and previous is not None and previous not in self.visible_indices:
                 self.category.set("Все");self.search.set("");self.update_catalog(previous)
         finally:
-            self.live=None;self.active_voice=None
+            self.live=None;self.active_voice=None;self.telemetry.set(self.idle_caption)
         for w in (self.input,self.output):w.configure(state="readonly")
         self.preset.configure(state="normal");self.discord_btn.configure(state="normal");self.safe_cb.configure(state="normal");self.meter["value"]=0;self.mic_state.set("Микрофон выключен")
         self.start_btn.configure(state="normal");self.refresh_btn.configure(state="normal");self.stop_btn.configure(state="disabled");self.mute_btn.configure(state="disabled",text="Без звука")
@@ -697,7 +707,7 @@ class App:
                     elif l.monitor_buffer is not None:
                         b=l.monitor_buffer;status+=f" • монитор: сбои {l.monitor_xruns+b.underruns+b.overruns}"
                     if l.muted:status+=" • выходы без звука"
-                    self.status.set(status)
+                    self.telemetry.set(status)
         except Exception:
             # A broken UI must not leave the microphone running or silently
             # disable the next health poll. Preserve the original exception.

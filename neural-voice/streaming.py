@@ -527,7 +527,7 @@ def live_session(model,reference,input_id,output_id,cancel,strength=1.,gain=.25,
     if cancel():return {"hops":0,"max_compute_seconds":0.}
     with sd.RawStream(device=(input_id,output_id),channels=(1,channels),
                       dtype="int16",samplerate=DEVICE_RATE,blocksize=BLOCK,
-                      latency="high",callback=callback) as stream:
+                      latency=("low" if low_latency else "high"),callback=callback) as stream:
         try:
             while not cancel():
                 if buffers.error:raise RuntimeError(buffers.error)

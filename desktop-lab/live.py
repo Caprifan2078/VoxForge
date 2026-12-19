@@ -41,6 +41,7 @@ class Live:
         self.monitor_stream=None;self.monitor_error=None;self.monitor_xruns=0
         self._output_state=(False,None)
         self.silence=bytes(FRAME*channels*2)
+        self._silent_input=bytes(FRAME*2)  # DSP input is always mono.
         try:
             if blend is not None:
                 if mode not in (2,4,8,10) or blend[0][1]!=mode:raise ValueError("Микшер требует одинаковый DSP без шумоподавления")
@@ -101,10 +102,14 @@ class Live:
             samples=memoryview(indata).cast('h')
             self.input_peak=max(abs(min(samples)),abs(max(samples)))/32768
             settings=self.settings
-            self.engine.process(indata,outdata,self.channels,*settings)
+            # Mute gates newly captured frames BEFORE both stateful DSPs.
+            # Continue ticking them to drain pre-mute history, and leave the
+            # input meter live. An in-flight callback may predate the change.
+            dsp_input=self._silent_input if output_state[0] or self._output_state is not output_state else indata
+            self.engine.process(dsp_input,outdata,self.channels,*settings)
             if self.second is not None:
                 p,percent=self.blend
-                self.second.process(indata,self.secondary_buffer,self.channels,*p[2:],settings[-1])
+                self.second.process(dsp_input,self.secondary_buffer,self.channels,*p[2:],settings[-1])
                 ramp_blend_pcm16(outdata,self.secondary_buffer,self.channels,self.last_blend,percent)
                 self.last_blend=percent
             self.board.mix(outdata,self.channels,master_gain=settings[-1])
